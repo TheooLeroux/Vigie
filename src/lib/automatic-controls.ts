@@ -1,4 +1,5 @@
 import { get, list, log, requireProject } from "./db";
+import { recordWatchFailure } from "./watch-incident";
 import { observedProjectDetail } from "./project-observations";
 import { projectHostingInstallationsByProject } from "./hosting-discovery";
 import { vercelState } from "./vercel";
@@ -64,19 +65,26 @@ async function readCurrentControlProject(project: Project, provider: UpdateTarge
   return { detail: prepared.detail, targets: prepared.targets.qualify(reports), reports };
 }
 
+function observationBlocked(target: UpdateTarget, detail: ProjectObservationDetail) {
+  if (target.mode === "wordpress") return detail.hosting?.some(site => site.id === target.remoteId && site.connectionId === target.connectionId && site.inventory?.error);
+  if (target.provider === "vercel") return detail.vercel?.some(item => item.connectionId === target.connectionId && item.connectionError);
+  if (target.provider === "railway") return detail.railway?.some(item => item.connectionId === target.connectionId && item.connectionError);
+  return false;
+}
+
 function imageToCheck(target: UpdateTarget, detail: ProjectObservationDetail) {
   const image = railpackImageIdentity(target, detail.railway);
   return image && (image.caddy !== "minimal-static" || minimalStaticWitnessId(target)) ? image : null;
 }
 
-async function planAutomaticControls(projects: Project[], provider?: UpdateTarget["provider"], force?: boolean, revision?: string) {
+async function planAutomaticControls(projects: Project[], provider?: UpdateTarget["provider"], force?: boolean, revision?: string, forceKnown = true) {
   if (!projects.length) return [];
   const batch = await readControlProjects(projects, provider);
   const checks = await readControlSchedules(batch);
   const now = Date.now();
   return batch.map(project => project && {
     detail: project.detail,
-    targets: project.targets.targets.filter(target => checks(project.detail, target, now, force, revision)),
+    targets: project.targets.targets.filter(target => checks(project.detail, target, now, force, revision, now, forceKnown)),
   });
 }
 
@@ -86,9 +94,11 @@ async function readControlSchedules(batch: Awaited<ReturnType<typeof readControl
     readRailpackScans(batch.flatMap(project =>
       project?.targets.targets.filter(target => imageToCheck(target, project.detail)).map(target => target.id) ?? [])),
   ]);
-  return (detail: ProjectObservationDetail, target: UpdateTarget, now: number, force?: boolean, revision?: string, sourceAt = now) => {
+  return (detail: ProjectObservationDetail, target: UpdateTarget, now: number, force?: boolean, revision?: string, sourceAt = now, forceKnown = true) => {
     const identity = controlSource(target, detail, sourceAt)?.identity || "unavailable";
-    if (automaticControlDue(schedules.get(target.id) ?? null, identity, now, force, revision)) return true;
+    const previous = schedules.get(target.id) ?? null;
+    if (identity === "unavailable" && observationBlocked(target, detail)) return false;
+    if (automaticControlDue(previous, identity, now, force && (forceKnown || !previous?.error), revision)) return true;
     const image = imageToCheck(target, detail);
     return !!image && railpackScanDue(image, scans.get(target.id), now, force, revision);
   };
@@ -101,7 +111,7 @@ export async function scheduledControlDeadlines() {
   const now = Date.now();
   return batch.flatMap(project => project!.targets.targets.map(target => {
     // Search the monotonic deadline using the same rules as the worker.
-    let earliest = now, latest = now + 60 * 60_000;
+    let earliest = now, latest = now + 6 * 60 * 60_000;
     while (earliest < latest) {
       const middle = Math.floor((earliest + latest) / 2);
       if (due(project!.detail, target, middle, false, undefined, now)) latest = middle;
@@ -112,7 +122,7 @@ export async function scheduledControlDeadlines() {
 }
 
 export async function automaticControlsNeeded(provider: UpdateTarget["provider"], force = false, projectId?: string, forceRevision?: string, projectIds?: readonly string[]) {
-  const plan = await planAutomaticControls(await activeProjects(projectId, projectIds), provider, force, forceRevision);
+  const plan = await planAutomaticControls(await activeProjects(projectId, projectIds), provider, force, forceRevision, !projectIds || !!projectId);
   // A failed preparation should reach the worker instead of being treated as up to date.
   return plan.some(project => !project || project.targets.length > 0);
 }
@@ -145,13 +155,13 @@ type ControlDependencies = Omit<typeof defaultControls, "scanRailpack"> & { scan
 
 export async function reconcileAutomaticControls(options: { force?: boolean; forceRevision?: string; provider?: UpdateTarget["provider"]; projectId?: string; projectIds?: readonly string[] } = {}, dependencies?: ControlDependencies) {
   const controls = dependencies ?? defaultControls;
-  const result = { checked: 0, failed: 0, deferred: 0, limited: 0 };
+  const result = { checked: 0, failed: 0, deferred: 0, limited: 0, known: 0 };
   const attemptRevision = options.forceRevision || (/^[a-f0-9]{40}$/i.test(process.env.GITHUB_SHA || "") ? process.env.GITHUB_SHA : undefined);
   const projects = dependencies
     ? (await dependencies.projects()).filter(project => project.lifecycle === "active" &&
       (!options.projectId || project.id === options.projectId) && (!options.projectIds || options.projectIds.includes(project.id)))
     : await activeProjects(options.projectId, options.projectIds);
-  const plan = dependencies ? null : await planAutomaticControls(projects, options.provider, options.force, options.forceRevision);
+  const plan = dependencies ? null : await planAutomaticControls(projects, options.provider, options.force, options.forceRevision, !options.projectIds || !!options.projectId);
   await mapConcurrent(projects, 3, async (project, index) => {
     try {
       const planned = plan?.[index];
@@ -178,29 +188,38 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
           } else previous = await controls.read(target.id);
           const railpack = controls.scanRailpack && imageToCheck(target, detail);
           if (railpack) {
-            const image = await controls.scanRailpack!(target, railpack, options.force, attemptRevision).catch(() => "failed" as const);
+            const image = await controls.scanRailpack!(target, railpack, options.force, options.force ? options.forceRevision : attemptRevision).catch(() => "failed" as const);
             if (image) result[image]++;
           }
           const source = controlSource(target, detail);
           const identity = source?.identity || "unavailable";
-          if (!automaticControlDue(previous, identity, Date.now(), options.force, options.forceRevision)) continue;
+          if (!source && observationBlocked(target, detail)) { result.deferred++; continue; }
+          const force = options.force && (!previous?.error || !options.projectIds || !!options.projectId);
+          if (!automaticControlDue(previous, identity, Date.now(), force, options.forceRevision)) continue;
           const attemptedAt = new Date().toISOString();
+          let infrastructure = false;
           try {
             if (target.mode !== "wordpress" && !target.repository && !source?.image && !source?.deploymentId && !source?.hosting) throw new CoverageLimit(["database", "network", "image"].includes(target.capability?.family || "") ? "Image externe : une image publique accessible et une empreinte identique sur les déploiements actifs sont nécessaires au contrôle." : "Sources non disponibles ; relier un dépôt ou un inventaire vérifiable au déploiement.");
             if (!source) throw new ApiError("Le relevé de l’hébergeur ou l’inventaire actuel est manquant, périmé ou non vérifiable.");
             const observation = await controls.scan(target, source);
             // A deployment or inventory may change while the scanner is running.
+            infrastructure = true;
             const freshProject = dependencies
               ? { detail: await controls.detail(project.id, "live"), targets: await controls.targets(project.id) }
               : await readCurrentControlProject(await requireProject(project.id, "live"), target.provider);
+            infrastructure = false;
             if (!freshProject) throw new ApiError("Le relevé a changé pendant le contrôle. Une reprise automatique est prévue.");
             const { detail: fresh, targets: currentTargets } = freshProject;
             const current = currentTargets.find(item => item.id === target.id);
             if (fresh.project.lifecycle !== "active" || !current || controlSource(current, fresh)?.identity !== identity) throw new ApiError("Le déploiement a changé pendant le contrôle. Une reprise automatique est prévue.");
+            if (previous?.error && observation.coverage === "partial" && !observation.checks.length) throw new CoverageLimit(observation.warnings[0] || "Contrôle encore incomplet.");
+            infrastructure = true;
             await controls.write({ targetId: target.id, identity, attemptedAt, attemptRevision, checkedAt: new Date().toISOString(), ...observation });
+            if (previous?.error) await controls.log("live", "hosting.control_recovered", `Contrôle rétabli sur ${target.name}.`, project.id);
             result.checked++;
           } catch (error) {
-            if (error instanceof CoverageLimit) {
+            if (infrastructure) throw error;
+            if (error instanceof CoverageLimit && !previous?.error) {
               await controls.write({ targetId: target.id, identity, attemptedAt, attemptRevision, checkedAt: attemptedAt, coverage: "partial", checks: [], updates: [], warnings: [error.message], ...(error instanceof SourceQualificationError ? { sourceQualification: error.sourceQualification } : {}) });
               result.limited++; continue;
             }
@@ -209,15 +228,20 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
               const kind = error instanceof Error && /^[A-Za-z]{1,60}$/.test(error.name) ? error.name : "UnknownError";
               const frames = error instanceof Error ? error.stack?.split("\n").filter(line => /^\s+at /.test(line)).slice(0, 6) : [];
               console.error(JSON.stringify({ targetId: target.id, kind, frames }));
+              throw error;
             }
-            const message = error instanceof ApiError ? error.message : "Le contrôle automatique n’a pas abouti. Nouvelle tentative au prochain passage ; consultez les accès et l’inventaire du projet.";
-            await controls.write({ ...(previous?.identity === identity ? previous : { checks: [], updates: [], warnings: [] }), ...(error instanceof SourceQualificationError ? { sourceQualification: error.sourceQualification } : {}), targetId: target.id, identity, attemptedAt, attemptRevision, error: message });
-            result.failed++;
+            const message = error.message;
+            const failure = recordWatchFailure(previous, message, Date.parse(attemptedAt), error.retryAfter);
+            await controls.write({ ...(previous?.identity === identity ? previous : { checks: [], updates: [], warnings: [] }), incident: failure.incident, ...(error instanceof SourceQualificationError ? { sourceQualification: error.sourceQualification } : {}), targetId: target.id, identity, attemptedAt, attemptRevision, error: message });
+            if (failure.opened) {
+              await controls.log("live", "hosting.control_failed", `Contrôle impossible sur ${target.name} : ${message}`, project.id);
+              result.failed++;
+            } else result.known++;
           }
         } finally { await release(); }
       }
     } catch { result.failed++; }
   });
-  if (result.checked || result.failed || result.limited) await controls.log("live", "hosting.automatic_control", `Contrôle automatique : ${result.checked} analyse(s) réussie(s), ${result.limited} couverture(s) limitée(s), ${result.failed} échec(s), ${result.deferred} différé(s).`);
+  if (result.checked || result.limited) await controls.log("live", "hosting.automatic_control", `Contrôle automatique : ${result.checked} analyse(s) réussie(s), ${result.limited} couverture(s) limitée(s).`);
   return result;
 }

@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { automaticControlDue, automaticControlFresh, controlInterval, controlRenewalInterval, controlSource, hasVerifiedSecurityControl, type AutomaticControl } from "../src/lib/automatic-control-state";
 import { automaticControlsNeeded, claimAutomaticControl, readAutomaticControl, reconcileAutomaticControls, writeAutomaticControl } from "../src/lib/automatic-controls";
+import { ApiError } from "../src/lib/http";
 import { healthCheck, healthFixture, healthUpdates } from "./project-health-fixture";
 import { projectHealth } from "../src/lib/project-health";
 import type { UpdateTarget } from "../src/lib/updates/types";
@@ -56,7 +57,10 @@ test("Railpack : le scan image suit sa propre cadence et réutilise uniquement l
   assert.equal(await refreshRailpackImage(target, identity, false, undefined, scan), null);
   assert.equal(await refreshRailpackImage(target, identity, true, undefined, scan), "checked");
   assert.deepEqual(received, [undefined, inventory]);
-  assert.equal(await refreshRailpackImage(target, identity, true, undefined, async () => { throw Error("Trivy indisponible"); }), "failed");
+  const unavailable = async () => { throw new ApiError("Inventaire de l’image indisponible.", 502); };
+  assert.equal(await refreshRailpackImage(target, identity, true, undefined, unavailable), "failed");
+  assert.equal(await refreshRailpackImage(target, identity, true, undefined, unavailable), "known");
+  await assert.rejects(refreshRailpackImage(target, identity, true, undefined, async () => { throw Error("Trivy absent"); }), /Trivy absent/);
   assert.equal((await readRailpackScan(target.id))?.report?.check.checkedAt, check.checkedAt);
   assert.equal(await refreshRailpackImage(target, { ...identity, deploymentId: "nouveau" }, false, undefined, scan), "checked");
   assert.equal(received.at(-1), undefined);
@@ -144,23 +148,28 @@ test("Contrôle autonome : exécution sans interface, conservation des résultat
     projects: async () => [detail.project, { ...detail.project, id: "archived", lifecycle: "archived" as const }],
     detail: async () => detail,
     targets: async () => targets,
-    scan: async (item: UpdateTarget) => { scanned.push(item.id); if (item.id === target.id) throw Error("private credential must not appear"); return { checks: [], updates: [], warnings: [] }; },
+    scan: async (item: UpdateTarget) => { scanned.push(item.id); if (item.id === target.id) throw new ApiError("Le dépôt ne répond pas.", 502); return { checks: [], updates: [], warnings: [] }; },
     read: readAutomaticControl, write: writeAutomaticControl, claim: claimAutomaticControl,
     log: async () => {},
   };
-  assert.deepEqual(await reconcileAutomaticControls({}, dependencies), { checked: 1, failed: 1, deferred: 0, limited: 0 });
+  assert.deepEqual(await reconcileAutomaticControls({}, dependencies), { checked: 1, failed: 1, known: 0, deferred: 0, limited: 0 });
   assert.deepEqual(scanned, [target.id, "healthy"]);
   const failed = (await readAutomaticControl(target.id))!;
   assert.deepEqual(failed.checks, report.checks, "la dernière preuve reste conservée avec son ancienne date");
   assert.ok(failed.error);
-  assert.ok(!JSON.stringify(failed).includes("private credential"));
+  assert.equal(failed.incident?.reason, "Le dépôt ne répond pas.");
   assert.equal(automaticControlFresh(failed), false);
   scanned.length = 0;
-  assert.deepEqual(await reconcileAutomaticControls({}, dependencies), { checked: 0, failed: 0, deferred: 0, limited: 0 });
+  assert.deepEqual(await reconcileAutomaticControls({}, dependencies), { checked: 0, failed: 0, deferred: 0, limited: 0, known: 0 });
   assert.deepEqual(scanned, [], "aucun nouveau scan avant son échéance");
   const release = await claimAutomaticControl("healthy"); assert.ok(release);
-  assert.deepEqual(await reconcileAutomaticControls({ force: true }, dependencies), { checked: 0, failed: 1, deferred: 1, limited: 0 });
+  assert.deepEqual(await reconcileAutomaticControls({ force: true }, dependencies), { checked: 0, failed: 0, known: 1, deferred: 1, limited: 0 });
   await release();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const engine = await reconcileAutomaticControls({ force: true }, { ...dependencies, targets: async () => [target], scan: async () => { throw new Error("engine"); } });
+    assert.equal(engine.failed, 1);
+    assert.equal(engine.known, 0);
+  }
 });
 
 test("Contrôle autonome : un déploiement qui change pendant le scan ne reçoit pas le rapport précédent", async () => {
@@ -249,7 +258,7 @@ test("Contrôle réel depuis la base : les observations hébergeur sont chargée
   assert.equal(await automaticControlsNeeded("vercel", false, project.id), false);
   assert.equal(await automaticControlsNeeded("vercel", true, project.id, "a".repeat(40)), true);
   assert.deepEqual(await reconcileAutomaticControls({ provider: "vercel", projectId: project.id }),
-    { checked: 0, failed: 0, deferred: 0, limited: 0 });
+    { checked: 0, failed: 0, deferred: 0, limited: 0, known: 0 });
   remote.production!.id = "same-commit-redeployed";
   await applyVercelSnapshot(connection.id, [remote]);
   assert.equal(await automaticControlsNeeded("vercel", false, project.id), true);

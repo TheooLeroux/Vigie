@@ -20,7 +20,7 @@ import { eligible } from "./updates/wordpress-agent-setup";
 import { agentControlHealthy, agentHealthKey, recordAgentHealth } from "./updates/wordpress-agent-health";
 import { wordpressAgentPackageVersion } from "./updates/wordpress-agent-package";
 import { wordpressSecurityVersions } from "./updates/wordpress-security-key";
-import { deploymentObservationLifetime, observationIsFresh, wordpressObservationLifetime } from "./observation-freshness";
+import { deploymentObservationLifetime, observationIsFresh, wordpressInventoryRetryAt, wordpressObservationLifetime } from "./observation-freshness";
 import type { MaintenancePlan } from "./maintenance-plan";
 import { vercelExcluded } from "./vercel-client-mapping";
 
@@ -36,11 +36,11 @@ type WordPressProbe = {
   agentRetryAt: number;
 };
 type HostingCredentials = Pick<HostingConnection, "id" | "name" | "endpoint" | "username" | "authMode"> & { secret: string };
-type WordPressScope = Pick<WordPressProbe, "id" | "projectId">;
+type WordPressScope = Pick<WordPressProbe, "id" | "projectId"> & { inventoryRetryAt?: number };
 
 export type MaintenanceProbes = {
-  vercel: ({ teamId: string; token: string; digest: string; observedAt: string | null; error: boolean } | null)[];
-  railway: ({ workspaceId: string; token: string; digest: string; observedAt: string | null; error: boolean } | null)[];
+  vercel: ({ teamId: string; token: string; digest: string; observedAt: string | null; error: boolean; retryAt?: string } | null)[];
+  railway: ({ workspaceId: string; token: string; digest: string; observedAt: string | null; error: boolean; retryAt?: string } | null)[];
   hosting: ({
     credentials: HostingCredentials;
     digest: string;
@@ -78,7 +78,7 @@ function hostingDigest(installations: DiscoveredInstallation[]) {
 async function wordpressProbe(site: HostingInstallationView): Promise<WordPressProbe | WordPressScope> {
   const scope = { id: site.id, projectId: site.project!.id };
   const current = site.inventory;
-  if (!current?.observedAt || current.source !== "wordpress-observer" || current.collectionMode === "early" || current.error) return scope;
+  if (!current?.observedAt || current.source !== "wordpress-observer" || current.collectionMode === "early" || current.error) return { ...scope, inventoryRetryAt: wordpressInventoryRetryAt(current) };
   const state = (await readUpdateSource(`wordpress:${site.id}`))?.settings;
   const agent = state?.localAgent;
   const setup = state?.agentInstallation;
@@ -109,13 +109,13 @@ export async function readMaintenanceProbes(): Promise<MaintenanceProbes> {
   const [vercelProbes, railwayProbes, hostingProbes] = await Promise.all([
     Promise.all(vercel.connections.filter(item => item.configured).map(item =>
       withVercelCredentials(item.id, async (token, teamId) => ({
-        teamId, token, observedAt: item.lastSuccessAt, error: !!item.error,
+        teamId, token, observedAt: item.lastSuccessAt, error: !!item.error, retryAt: item.incident?.retryAt,
         digest: digest(vercel.projects.filter(project => project.connectionId === item.id && !project.missingSince && !project.excluded)
           .map(project => [project.id, project.name, project.production?.id ?? null])),
       })).catch(() => null))),
     Promise.all(railway.connections.filter(item => item.configured).map(item =>
       withRailwayCredentials(item.id, async (token, workspaceId) => ({
-        workspaceId, token, observedAt: item.lastSuccessAt, error: !!item.error,
+        workspaceId, token, observedAt: item.lastSuccessAt, error: !!item.error, retryAt: item.incident?.retryAt,
         digest: railwayDigest(railway.projects.filter(project => project.connectionId === item.id && !project.missingSince)),
       })).catch(() => null))),
     Promise.all(hosting.filter(item => item.configured).map(async item => {
@@ -153,6 +153,7 @@ export async function probeMaintenance(probes: MaintenanceProbes, plan: Maintena
   };
   const [vercel, railway, hosting] = await Promise.all([
     Promise.all(probes.vercel.map(async item => {
+      if (item?.error && item.retryAt && Date.parse(item.retryAt) > now) return { unchanged: true, fresh: true };
       if (!item || item.error) return { unchanged: false, fresh: false };
       const pointers = (await readVercelProductionPointers(item.teamId, item.token, transport))
         .filter(project => !vercelExcluded(item.teamId, project.name));
@@ -162,6 +163,7 @@ export async function probeMaintenance(probes: MaintenanceProbes, plan: Maintena
       };
     })).catch(() => [{ unchanged: false, fresh: false }]),
     Promise.all(probes.railway.map(async item => {
+      if (item?.error && item.retryAt && Date.parse(item.retryAt) > now) return { unchanged: true, fresh: true };
       if (!item || item.error) return { unchanged: false, fresh: false };
       const projects = await readRailwayInventory(item.workspaceId, item.token, transport, signal);
       return { unchanged: railwayDigest(projects) === item.digest, fresh: current(item.observedAt) };
@@ -175,9 +177,11 @@ export async function probeMaintenance(probes: MaintenanceProbes, plan: Maintena
         await Promise.all([
           mapConcurrent(item.wordpress, 4, async proof => {
             if (!("url" in proof)) {
-              add(plan.wordpress, proof.id);
-              add(plan.agents, proof.id);
-              add(plan.security.o2switch, proof.projectId);
+              if (now >= (proof.inventoryRetryAt ?? 0)) {
+                add(plan.wordpress, proof.id);
+                add(plan.security.o2switch, proof.projectId);
+                add(plan.agents, proof.id);
+              }
               return;
             }
             const inventory = await collectObserver(proof.url, proof.site.documentRoot, proof.secret, undefined, undefined, false, { refresh: false, signal }).catch(() => null);

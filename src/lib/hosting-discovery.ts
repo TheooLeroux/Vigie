@@ -3,6 +3,7 @@ import { z } from "zod";
 import { hostingStorage } from "./hosting-storage";
 import { createProject, get, list, log, save, transaction } from "./db";
 import { createProjectSchema, accessSchema } from "./validation";
+import { recordWatchFailure, type WatchIncident } from "./watch-incident";
 import { ApiError } from "./http";
 import { isPostgres } from "./storage";
 import {
@@ -36,6 +37,7 @@ type ConnectionIdentity = Pick<
   "id" | "name" | "endpoint" | "username"
 >;
 type Run = {
+  incident?: WatchIncident;
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;
   error: string | null;
@@ -395,6 +397,7 @@ export async function recordDiscoveryFailure(
     )
     .get(host.id, scope(host))) as { data: string } | undefined;
   const previous = record ? (JSON.parse(record.data) as Run) : null;
+  const { opened, incident } = recordWatchFailure(previous, message, Date.now());
   (await (await hostingStorage())
     .prepare(
       "INSERT INTO hosting_discovery_runs VALUES (?,?,?) ON CONFLICT(connection_id,scope) DO UPDATE SET data=excluded.data",
@@ -403,11 +406,13 @@ export async function recordDiscoveryFailure(
       host.id,
       scope(host),
       JSON.stringify({
-        lastAttemptAt: new Date().toISOString(),
+        incident,
+        lastAttemptAt: incident.lastAttemptAt,
         lastSuccessAt: previous?.lastSuccessAt || null,
         error: message,
       }),
     ));
+  return opened;
 }
 export const installationLinkSchema = z.object({
   projectId: z.string().min(1),

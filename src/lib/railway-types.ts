@@ -74,6 +74,7 @@ export type RailwayConnection = {
   name: string;
   workspaceId: string;
   configured: boolean;
+  incident?: import("./watch-incident").WatchIncident;
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;
   error: string | null;

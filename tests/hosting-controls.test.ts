@@ -17,7 +17,7 @@ test("Contrôles hébergeurs : isoler les pannes et ignorer les comptes déconne
       },
     });
     assert.deepEqual(visited, ["failed", "busy", "limited", "healthy"]);
-    assert.deepEqual(result, { checked: 1, failed: 1, deferred: 2 });
+    assert.deepEqual(result, { checked: 1, failed: 1, known: 0, deferred: 2 });
   }
 });
 

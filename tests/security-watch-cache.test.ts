@@ -64,7 +64,7 @@ test("Le cache donne aux workers un plan sans Neon et conserve la reprise par pr
   assert.equal(await cache.plan(), null);
 });
 
-test("Un cycle planifié sans travail traverse le cron et le worker sans réservation SQL", async t => {
+test("Un plan vide se termine dans Vigie et le secours reprend après expiration", async t => {
   const directory = await mkdtemp(join(tmpdir(), "vigie-maintenance-"));
   const eventPath = join(directory, "event.json");
   const environment = {
@@ -108,19 +108,21 @@ test("Un cycle planifié sans travail traverse le cron et le worker sans réserv
   const prepare = t.mock.method(database, "prepare");
   assert.equal((await run()).status, 204);
   assert.equal(prepare.mock.callCount(), 0);
-  assert.equal(sent.length, 2);
-  const id = sent[1].request_id;
+  assert.equal(sent.length, 1);
+  const id = initialId;
   assert.ok(id && maintenanceSignature(id));
   await writeFile(eventPath, JSON.stringify({ inputs: { security_only: true, request_id: id } }));
   const transport: typeof fetch = async (input, options) => readPlan(new Request(input, options));
   const plan = await readWorkerMaintenancePlan(transport);
-  assert.equal(maintenanceHasWork(plan), false);
+  assert.deepEqual(plan, fullMaintenancePlan);
   assert.equal(prepare.mock.callCount(), 0);
   assert.deepEqual(await (await readPlan(new Request("https://vigie-azure.vercel.app/api/maintenance/plan?fallback=1"))).json(), { recent: true });
   assert.equal((await readPlan(new Request(`https://vigie-azure.vercel.app/api/maintenance/plan?id=${id}`))).status, 401);
   assert.deepEqual(await readWorkerMaintenancePlan(async () => new Response(null, { status: 503 })), fullMaintenancePlan);
-  t.mock.timers.tick(4 * 60_000);
-  assert.deepEqual(await readWorkerMaintenancePlan(transport), fullMaintenancePlan);
+  t.mock.timers.tick(7 * 60_000);
+  assert.deepEqual(await (await readPlan(new Request("https://vigie-azure.vercel.app/api/maintenance/plan?fallback=1"))).json(), { recent: false });
+  assert.equal((await run()).status, 204);
+  assert.equal(sent.length, 2);
 });
 
 test("Le secours GitHub passe son tour uniquement si le dernier cycle récent a couvert tout le parc", async () => {

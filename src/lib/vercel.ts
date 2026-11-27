@@ -11,6 +11,8 @@ import {
 } from "./db";
 import { createProjectSchema, accessSchema } from "./validation";
 import { resolveProjectClient } from "./db";
+import { clearWatchAlert, queueWatchAlert } from "./watch-alerts";
+import { HostingObservationFailure, recordWatchFailure } from "./watch-incident";
 import { ApiError } from "./http";
 import { sealConnectorSecret, openConnectorSecret } from "./connector-secrets";
 import { collectVercel } from "./connectors/vercel";
@@ -280,10 +282,15 @@ export async function applyVercelSnapshot(
           ...connection(r),
           lastAttemptAt: observedAt,
           lastSuccessAt: observedAt,
+          incident: undefined,
           error: null,
         }),
         id,
       ));
+    if (connection(r).error) {
+      await clearWatchAlert("vercel", id);
+      await log("live", "hosting.control_recovered", `Relevé Vercel rétabli sur ${connection(r).name}.`);
+    }
     (await log(
       "live",
       "Vercel synchronisé",
@@ -295,6 +302,7 @@ export async function applyVercelSnapshot(
 export async function synchronizeVercel(
   id: string,
   transport: typeof fetch = fetch,
+  origin?: "workflow" | "background",
 ) {
   const release = await claimHostingObservation(`vercel:${id}`);
   if (!release)
@@ -303,21 +311,31 @@ export async function synchronizeVercel(
   try {
     const r = await row(id), c = connection(r);
     if (!r.secret_cipher) throw new ApiError("Jeton Vercel manquant.");
+    if (origin && c.error && c.incident && Date.parse(c.incident.retryAt) > Date.now())
+      throw new HostingObservationFailure(c.error, 503, false);
     if (c.lastAttemptAt && Date.now() - Date.parse(c.lastAttemptAt) < 30_000)
       throw new ApiError("Attendez 30 secondes entre deux relevés Vercel.", 429);
     await (await storage())
       .prepare("UPDATE vercel_connections SET data=? WHERE id=?")
       .run(JSON.stringify({ ...c, lastAttemptAt: new Date().toISOString() }), id);
+    const token = openConnectorSecret(r.secret_cipher, context(r));
+    let projects: Awaited<ReturnType<typeof collectVercel>>;
     try {
-      const projects = await collectVercel(r.team_id, openConnectorSecret(r.secret_cipher, context(r)), transport);
-      return await applyVercelSnapshot(id, projects);
+      projects = await collectVercel(r.team_id, token, transport);
     } catch (e) {
       const message = e instanceof ApiError ? e.message : "Le relevé Vercel a échoué. Le dernier relevé est conservé.";
-      await (await storage())
-        .prepare("UPDATE vercel_connections SET data=? WHERE id=?")
-        .run(JSON.stringify({ ...connection(await row(id)), error: message }), id);
-      throw new ApiError(message, e instanceof ApiError ? e.status : 502);
+      const failure = recordWatchFailure(c, message, Date.now(), e instanceof ApiError ? e.retryAfter : undefined);
+      await transaction(async () => {
+        await (await storage()).prepare("UPDATE vercel_connections SET data=? WHERE id=?")
+          .run(JSON.stringify({ ...connection(await row(id)), error: message, incident: failure.incident }), id);
+        if (failure.opened) {
+          await log("live", "hosting.control_failed", `Relevé Vercel impossible sur ${c.name} : ${message}`);
+          if (origin !== "workflow") await queueWatchAlert("vercel", id);
+        }
+      });
+      throw new HostingObservationFailure(message, e instanceof ApiError ? e.status : 502, failure.opened);
     }
+    return await applyVercelSnapshot(id, projects);
   } finally {
     running.delete(id);
     await release();

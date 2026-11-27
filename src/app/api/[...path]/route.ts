@@ -20,7 +20,7 @@ import { requireSession } from "@/lib/auth";
 import { projectUpdates, startProjectUpdate, configureUpdateSource, configureWordPressRemoval, closeInterruptedUpdate } from "@/lib/updates/service";
 import { readUpdateSource } from "@/lib/updates/storage";
 import { updateTargets } from "@/lib/updates/targets";
-import { refreshProjectHosting } from "@/lib/updates/refresh-hosting";
+import { refreshProjectHosting, retryProjectControls } from "@/lib/updates/refresh-hosting";
 import { projectSummaries } from "@/lib/project-summaries";
 import { invalidateMaintenanceCache } from "@/lib/scheduled-maintenance-cache";
 import { loadSecurityWatchSnapshot } from "@/lib/security-watch-cache";
@@ -156,7 +156,13 @@ async function handleRequest(request: Request, context: Context) {
     if (method === "POST" && root === "updates" && id === "refresh" && path.length === 2) {
       const input = z.object({ projectId: z.string().uuid(), force: z.boolean().optional() }).parse(await body(request));
       const refresh = await refreshProjectHosting(input.projectId, undefined, { wordpress: true, force: input.force });
-      return Response.json({ ...refresh, state: await projectUpdates(input.projectId) }, { headers: { "Cache-Control": "private, no-store" } });
+      const state = await projectUpdates(input.projectId);
+      let queued = false;
+      if (input.force && state.automaticControls?.some(control => control.error)) {
+        try { queued = await retryProjectControls(input.projectId); }
+        catch { refresh.errors.push("La relance des analyses GitHub n’a pas pu être confirmée."); }
+      }
+      return Response.json({ ...refresh, queued, state }, { headers: { "Cache-Control": "private, no-store" } });
     }
     if (method === "GET") {
       if (root === "security-watch" && path.length === 1) {

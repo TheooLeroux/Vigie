@@ -1,3 +1,4 @@
+import { HostingObservationFailure } from "./watch-incident";
 import { ApiError } from "./http";
 import { hostingConnections, discoverHostingConnection } from "./hosting-connections";
 import { vercelState, synchronizeVercel } from "./vercel";
@@ -11,18 +12,21 @@ type Dependencies = {
   synchronize: (id: string) => Promise<unknown>;
 };
 const providers: Record<ControlProvider, Dependencies> = {
-  o2switch: { connections: hostingConnections, synchronize: discoverHostingConnection },
-  vercel: { connections: async () => (await vercelState({ projectIds: [] })).connections, synchronize: synchronizeVercel },
-  railway: { connections: async () => (await railwayState({ projectIds: [] })).connections, synchronize: synchronizeRailway },
+  o2switch: { connections: hostingConnections, synchronize: id => discoverHostingConnection(id, fetch, true) },
+  vercel: { connections: async () => (await vercelState({ projectIds: [] })).connections, synchronize: id => synchronizeVercel(id, fetch, "workflow") },
+  railway: { connections: async () => (await railwayState({ projectIds: [] })).connections, synchronize: id => synchronizeRailway(id, fetch, "workflow") },
 };
 // Refresh provider control independently of site deployments. A failed account must
 // not prevent other accounts from being checked; existing observations stay dated.
 export async function reconcileHostingConnections(provider: ControlProvider, dependencies = providers[provider]) {
-  const result = { checked: 0, failed: 0, deferred: 0 };
+  const result = { checked: 0, failed: 0, known: 0, deferred: 0 };
   for (const connection of (await dependencies.connections()).filter(item => item.configured)) {
     try { await dependencies.synchronize(connection.id); result.checked++; }
     catch (error) {
-      if (error instanceof ApiError && [409, 429].includes(error.status)) result.deferred++;
+      if (error instanceof HostingObservationFailure) {
+        if (error.opened) result.failed++;
+        else result.known++;
+      } else if (error instanceof ApiError && [409, 429].includes(error.status)) result.deferred++;
       else result.failed++;
     }
   }

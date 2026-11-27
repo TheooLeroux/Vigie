@@ -38,8 +38,9 @@ async function claimAgentFailureAlerts(failures: AgentFailure[], requestId?: str
       const current = await readUpdateSource(targetId), setup = current?.settings.agentInstallation;
       if (requestId && setup?.requestId !== requestId) continue;
       const reason = preparationError ?? (setup?.state === "failed" ? setup.error || "Installation à vérifier." : undefined);
-      if (!reason || current?.settings.agentReportedFailure === reason) continue;
+      if (!reason || current?.settings.agentReportedFailure) continue;
       await writeUpdateSource(targetId, projectId, { ...current?.settings, agentReportedFailure: reason, agentStateChangedAt: new Date().toISOString() });
+      await log("live", "hosting.agent_failed", `Agent sur ${site.domains[0]} : ${reason}`, projectId);
       newFailures++;
     }
     return newFailures;
@@ -147,7 +148,6 @@ export async function processAgentInstallation(id: string, requestId?: string, d
       const current = await readUpdateSource(targetId);
       if (current?.settings.agentInstallation?.requestId !== claimed.requestId) return;
       await writeUpdateSource(targetId, site.project!.id, { ...current.settings, agentStateChangedAt: new Date().toISOString(), ...(current.settings.localAgent ? { localAgent: { ...current.settings.localAgent, ready: false } } : {}), agentInstallation: { ...claimed, state: "failed", leaseUntil: undefined, nextAttemptAt: new Date(Date.now() + Math.min(60, 5 * 2 ** Math.min(claimed.attempts - 1, 4)) * 60_000).toISOString(), error: message } });
-      await log("live", "hosting.agent_failed", `Agent sur ${site.domains[0]} : ${message}`, site.project!.id);
     });
     return false;
   }
@@ -170,11 +170,11 @@ export async function reconcileAgentInstallations(dependencies: { healthy?: type
   const pending: { site: HostingInstallationView; attempts: number }[] = [];
   async function recordPreparationFailure(site: HostingInstallationView, error: unknown) {
     failures.push({ site, preparationError: error instanceof ApiError ? error.message : "La préparation de l’agent a échoué." });
-    await log("live", "hosting.agent_failed", `La préparation de l’agent sur ${site.domains[0]} sera réessayée au prochain contrôle.`, site.project!.id);
   }
   for (const connection of (await hostingConnections()).filter(connection => connection.configured)) {
     const sites = (await hostingDiscovery(connection.id)).installations.filter(site => eligible(site) && (!installationIds || installationIds.includes(site.id)));
     for (const site of sites) {
+      if (site.observerConfigured && site.inventory?.error) continue;
       try {
         const previous = (await readUpdateSource(`wordpress:${site.id}`))?.settings;
         if (previous?.localAgent?.ready && (!previous.agentInstallation || previous.agentInstallation.state === "ready")) {

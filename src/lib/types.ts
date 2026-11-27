@@ -60,6 +60,7 @@ export type WordPressComponent = UpdateInfo & {
   template: string | null;
 };
 export type SiteInventory = {
+  incident?: import("./watch-incident").WatchIncident;
   localAgent?: { detected: true; lastSeenAt: string };
   source: "cpanel-files" | "wordpress-observer";
   collectionMode?: "normal" | "early";
@@ -108,6 +109,7 @@ export type SiteInventory = {
   warnings: string[];
 };
 export type HostingDiscovery = {
+  incident?: import("./watch-incident").WatchIncident;
   connectionId: string;
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;

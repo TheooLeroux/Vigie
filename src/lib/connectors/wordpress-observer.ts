@@ -328,10 +328,12 @@ export async function collectObserver(
           checked[0].address,
           Date.now() + Math.max(60, Math.min(seconds || 60, 300)) * 1000,
         );
-      throw new ApiError(
+      const error = new ApiError(
         "Le site limite temporairement les requêtes. Réessayez après le délai du serveur (au moins une minute).",
         429,
       );
+      if (Number.isFinite(seconds) && seconds > 0) error.retryAfter = Date.now() + Math.min(seconds, (8e15 - Date.now()) / 1000) * 1000;
+      throw error;
     }
     if (response.status >= 500 && !early) {
       let failure: SiteInventory["loadFailure"];

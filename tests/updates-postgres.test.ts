@@ -23,6 +23,15 @@ test("PostgreSQL isolé : migration et concurrence réelle des mises à jour", {
   const pool = postgresPool();
   try {
     for (const name of (await readdir(new URL("../migrations/", import.meta.url))).filter(name => name.endsWith(".sql")).sort()) await pool.query(await readFile(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
+    const { claimWatchAlerts, queueWatchAlert } = await import("../src/lib/watch-alerts");
+    const { readAutomaticControlSchedules, writeAutomaticControl } = await import("../src/lib/automatic-control-storage");
+    const { recordWatchFailure } = await import("../src/lib/watch-incident");
+    await queueWatchAlert("wordpress", "site", "project");
+    const claims = await Promise.all([claimWatchAlerts("wordpress", "project"), claimWatchAlerts("wordpress")]);
+    assert.deepEqual(claims.sort(), [0, 1]);
+    const { incident } = recordWatchFailure(null, "HTTP 405", Date.now());
+    await writeAutomaticControl({ targetId: "site", identity: "version", attemptedAt: incident.lastAttemptAt, error: incident.reason, incident, checks: [], updates: [], warnings: [] });
+    assert.equal((await readAutomaticControlSchedules(["site"])).get("site")?.retryAt, incident.retryAt);
     const { createProject } = await import("../src/lib/db");
     const { createProjectSchema } = await import("../src/lib/validation");
     const { saveVercelConnection, applyVercelSnapshot, linkVercelProject } = await import("../src/lib/vercel");

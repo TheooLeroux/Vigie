@@ -1,6 +1,7 @@
 import { ZodError } from "zod";
 import { trustedRequestOrigin } from "./request-origin";
 export class ApiError extends Error {
+  retryAfter?: number;
   constructor(
     message: string,
     public status = 400,

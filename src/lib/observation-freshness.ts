@@ -29,9 +29,19 @@ export function deploymentObservationNeedsRefresh(item: { observedAt: string; co
   return !!item.connectionError || !observationIsFresh(item.observedAt, deploymentObservationLifetime - 5 * 60_000, now);
 }
 
+// A method refusal persists until routing or the observer changes. Give the
+// operator time to fix it while keeping the recorded inventory in error.
+export function wordpressInventoryRetryAt(inventory: HostingInstallationView["inventory"] | undefined, now = Date.now()) {
+  if (inventory?.error && inventory.incident) return Date.parse(inventory.incident.retryAt) || 0;
+  if (!inventory?.error?.includes("(HTTP 405)")) return 0;
+  const attempted = Date.parse(inventory.lastAttemptAt);
+  return Number.isFinite(attempted) && attempted <= now + 30_000 ? attempted + 30 * 60_000 : 0;
+}
+
 export function wordpressObservationNeedsRefresh(site: HostingInstallationView, now = Date.now()) {
   if (site.ignored || site.missingSince || !site.observerConfigured || site.kind !== "wordpress") return false;
   const inventory = site.inventory;
+  if (wordpressInventoryRetryAt(inventory, now) > now) return false;
   return !inventory || !!inventory.error || !observationIsFresh(inventory.observedAt, wordpressObservationLifetime - 10 * 60_000, now);
 }
 
@@ -59,6 +69,7 @@ export function projectObservations(detail: ProjectObservationDetail, now = Date
           : wordpress && (inventory?.collectionMode === "early" || inventory?.source !== "wordpress-observer") ? "partial" : "fresh";
       return {
         id: `o2switch:${site.id}`, label: `${wordpress ? "WordPress" : "o2switch"} · ${site.domains[0] || site.connectionName}`,
+        incident: wordpress ? inventory?.incident : undefined,
         at, status, expiredCatalogs, refreshable: wordpress && site.observerConfigured && !site.missingSince,
         lifetime: wordpressObservationLifetime,
         due: wordpressObservationNeedsRefresh(site, now),

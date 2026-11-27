@@ -5,6 +5,8 @@ import {
   randomUUID,
 } from "node:crypto";
 import { log, transaction } from "./db";
+import { clearWatchAlert, queueWatchAlert } from "./watch-alerts";
+import { HostingObservationFailure } from "./watch-incident";
 import { ApiError } from "./http";
 import {
   hostingConnectionSchema,
@@ -12,7 +14,7 @@ import {
   type ProbeResult,
 } from "./connectors/o2switch";
 import type { HostingConnection } from "./types";
-import { hostingStorage } from "./hosting-storage";
+import { claimHostingObservation, hostingStorage } from "./hosting-storage";
 import { collectO2switchInstallations } from "./connectors/o2switch-discovery";
 import {
   applyDiscoverySnapshot,
@@ -253,21 +255,25 @@ async function recordHostingProbe(
     (await (await store())
       .prepare("UPDATE hosting_connections SET data=? WHERE id=?")
       .run(JSON.stringify(updated), id));
-    (await log(
+    if (result.ok || !connection.error) await log(
       "live",
       result.ok ? "hosting.connected" : "hosting.failed",
       result.ok
         ? `Connexion « ${connection.name} » validée : ${result.domains.length} domaines lus.`
         : `Connexion « ${connection.name} » refusée ou indisponible (${result.code}).`,
-    ));
+    );
     return publicConnection(updated, Boolean(current.secret_cipher));
   };
   return withinTransaction ? (await commit()) : (await transaction(commit));
 }
-export async function discoverHostingConnection(
-  id: string,
-  transport: typeof fetch = fetch,
-) {
+export async function discoverHostingConnection(id: string, transport: typeof fetch = fetch, scheduled = false) {
+  const release = await claimHostingObservation(`discovery:${id}`);
+  if (!release) throw new ApiError("Une découverte est déjà en cours pour ce compte.", 409);
+  try { return await discoverAccount(id, transport, scheduled); }
+  finally { await release(); }
+}
+
+async function discoverAccount(id: string, transport: typeof fetch, scheduled: boolean) {
   const stored = (await row(id)),
     connection: Metadata = JSON.parse(stored.data);
   if (!stored.secret_cipher)
@@ -279,7 +285,9 @@ export async function discoverHostingConnection(
       "Une vérification est déjà en cours pour ce compte.",
       409,
     );
-  const previous = (await hostingDiscovery(id));
+  const previous = await hostingDiscovery(id);
+  if (scheduled && previous.error && previous.incident && Date.parse(previous.incident.retryAt) > Date.now())
+    throw new HostingObservationFailure(previous.error, 503, false);
   if (
     previous.lastAttemptAt &&
     Date.now() - Date.parse(previous.lastAttemptAt) < 10_000
@@ -290,10 +298,19 @@ export async function discoverHostingConnection(
     );
   running.add(id);
   try {
-    const result = await collectO2switchInstallations(
-      { ...connection, secret: decrypt(stored.secret_cipher, connection) },
-      transport,
-    );
+    const credentials = { ...connection, secret: decrypt(stored.secret_cipher, connection) };
+    const result = await collectO2switchInstallations(credentials, transport).catch(async error => {
+      const message = error instanceof ApiError ? error.message : "La recherche a échoué. Le dernier relevé a été conservé.";
+      const opened = await transaction(async () => {
+        const current = await row(id);
+        if (current.data !== stored.data || current.secret_cipher !== stored.secret_cipher) throw new ApiError("La configuration a changé pendant la découverte.", 409);
+        await recordHostingProbe(id, { ok: false, code: "api", message }, stored, true);
+        const opened = await recordDiscoveryFailure(connection, message);
+        if (opened && !scheduled) await queueWatchAlert("o2switch", id);
+        return opened;
+      });
+      throw new HostingObservationFailure(message, error instanceof ApiError ? error.status : 502, opened);
+    });
     (await transaction(async () => {
       const domains = result.installations
         .flatMap((item) => item.domains)
@@ -304,32 +321,16 @@ export async function discoverHostingConnection(
             ("addon" as const),
         }));
       (await recordHostingProbe(id, { ok: true, domains }, stored, true));
-      (await applyDiscoverySnapshot(connection, result));
+      await applyDiscoverySnapshot(connection, result);
+      if (previous.error) {
+        await clearWatchAlert("o2switch", id);
+        await log("live", "hosting.control_recovered", `Découverte o2switch rétablie sur ${connection.name}.`);
+      }
     }));
     return {
       connection: (await hostingConnections()).find((c) => c.id === id)!,
       discovery: (await hostingDiscovery(id)),
     };
-  } catch (error) {
-    const message =
-      error instanceof ApiError
-        ? error.message
-        : "La recherche a échoué. Le dernier relevé a été conservé.";
-    (await transaction(async () => {
-      const current = (await row(id));
-      if (
-        current.data === stored.data &&
-        current.secret_cipher === stored.secret_cipher
-      )
-        (await recordHostingProbe(
-          id,
-          { ok: false, code: "api", message },
-          stored,
-          true,
-        ));
-      (await recordDiscoveryFailure(connection, message));
-    }));
-    throw error instanceof ApiError ? error : new ApiError(message, 502);
   } finally {
     running.delete(id);
   }

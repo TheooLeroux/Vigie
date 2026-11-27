@@ -24,6 +24,18 @@ function wordpressFixture() {
   return { detail, inventory, state };
 }
 
+test("L’inventaire HTTP 405 reste en erreur pendant le délai de reprise", () => {
+  const { detail, inventory } = wordpressFixture();
+  const now = Date.parse(inventory.lastAttemptAt);
+  inventory.error = "Le connecteur WordPress n’est pas joignable (HTTP 405).";
+  const [during] = projectObservations(detail, now + 5 * 60_000);
+  assert.equal(during.status, "error");
+  assert.equal(during.due, false);
+  assert.equal(projectObservations(detail, now + 30 * 60_000)[0].due, true);
+  inventory.error = "Erreur temporaire";
+  assert.equal(projectObservations(detail, now + 5 * 60_000)[0].due, true);
+});
+
 test("WordPress : succès avec extension privée et deux thèmes restants explique les trois interventions", () => {
   const { detail, state } = wordpressFixture(), health = projectHealth(detail, state);
   assert.equal(health.updates.length, 3);

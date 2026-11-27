@@ -1,6 +1,7 @@
 import { appendFile } from "node:fs/promises";
 import { automaticControlsNeeded, reconcileAutomaticControls } from "../src/lib/automatic-controls";
 import { forcedControlRevision } from "../src/lib/control-force";
+import { reportWatchResult } from "./watch-workflow-result";
 import { postgresPool } from "../src/lib/storage";
 import { readWorkerMaintenancePlan } from "./maintenance-plan";
 
@@ -32,8 +33,7 @@ async function main() {
       return;
     }
     const result = await reconcileAutomaticControls({ provider, force: scanDue, forceRevision, projectId, projectIds });
-    console.log(JSON.stringify(result));
-    if (result.failed) process.exitCode = 1;
+    process.exitCode = await reportWatchResult(`Analyses ${provider}`, result);
   } finally { await postgresPool().end(); }
 }
 main().catch(() => { console.error("Contrôle automatique incomplet. Les résultats précédents restent datés et le prochain passage réessaiera."); process.exitCode = 1; });

@@ -39,6 +39,22 @@ test("Route de contrôle : un corps signé mais mal formé donne une erreur de s
   assert.equal((await response.json()).error, "JSON invalide.");
 });
 
+test("Le runner reconnaît un incident connu uniquement pour l’observation signée de la bonne installation", async t => {
+  const old = process.env.VIGIE_WORDPRESS_CONTROL_URL;
+  process.env.VIGIE_WORDPRESS_CONTROL_URL = "https://vigie.example.test";
+  t.after(() => { if (old) process.env.VIGIE_WORDPRESS_CONTROL_URL = old; else delete process.env.VIGIE_WORDPRESS_CONTROL_URL; });
+  const site = { remoteId: randomUUID() };
+  let installationId = site.remoteId;
+  let status = 200;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: false, installationId, outcome: "known" }, { status }));
+  assert.equal(await refreshWordPressWeb(site, "observe"), "known");
+  for (const action of ["preflight", "postflight", "inventory"] as const) await assert.rejects(refreshWordPressWeb(site, action));
+  installationId = randomUUID();
+  await assert.rejects(refreshWordPressWeb(site, "observe"));
+  status = 503;
+  await assert.rejects(refreshWordPressWeb(site, "observe"));
+});
+
 test("Contrôle local : les actions de maintenance vérifient le rattachement avant de contacter le site", async () => {
   const controlUrl = process.env.VIGIE_WORDPRESS_CONTROL_URL;
   delete process.env.VIGIE_WORDPRESS_CONTROL_URL;

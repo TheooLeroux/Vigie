@@ -1,3 +1,4 @@
+import { isPostgres } from "./storage";
 import { randomUUID } from "node:crypto";
 import { hostingStorage, readCatalogReports } from "./hosting-storage";
 import type { AutomaticControl, AutomaticControlSchedule } from "./automatic-control-state";
@@ -27,18 +28,18 @@ export async function readAutomaticControlSchedules(ids: string[]) {
         json_extract(data,'$.attemptedAt') AS attempted_at,
         json_extract(data,'$.attemptRevision') AS attempt_revision,
         json_extract(data,'$.checkedAt') AS checked_at,
-        json_extract(data,'$.error') AS error
+        json_extract(data,'$.error') AS error, ${isPostgres() ? "data::jsonb->'incident'->>'retryAt'" : "json_extract(data,'$.incident.retryAt')"} AS retry_at
       FROM wordpress_catalog WHERE cache_key IN (${batch.map(() => "?").join(",")})
     `).all(...batch) as {
       cache_key: string; identity: string; attempted_at: string; attempt_revision: string | null;
-      checked_at: string | null; error: string | null;
+      checked_at: string | null; error: string | null; retry_at: string | null;
     }[];
     for (const row of rows) schedules.set(keys.get(row.cache_key)!, {
       identity: row.identity,
       attemptedAt: row.attempted_at,
       attemptRevision: row.attempt_revision ?? undefined,
       checkedAt: row.checked_at ?? undefined,
-      error: row.error ?? undefined,
+      error: row.error ?? undefined, retryAt: row.retry_at ?? undefined,
     });
   }
   return schedules;

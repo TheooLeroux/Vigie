@@ -190,10 +190,11 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
   const lastObservationAttempt = useRef(0);
   const { subscribe } = useProjectRealtime();
   const [refreshingHosting, setRefreshingHosting] = useState(false), [hostingError, setHostingError] = useState("");
+  const [retryQueued, setRetryQueued] = useState(false);
   const refreshHosting = useCallback(async (force = false) => {
     if (refreshing.current) return;
     lastObservationAttempt.current = Date.now();
-    refreshing.current = true; setRefreshingHosting(true);
+    refreshing.current = true; setRefreshingHosting(true); setRetryQueued(false);
     setHostingError("");
     try {
       const response = await request("updates/refresh", "POST", { projectId, force });
@@ -202,6 +203,7 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
       setError("");
       onState?.(projectId, response.state);
       setHostingError(response.errors.join(" "));
+      setRetryQueued(Boolean(response.queued));
       await onObservationsRefreshed?.(projectId);
     } catch (error) { if (alive.current) setHostingError(error instanceof Error ? error.message : "Actualisation non confirmée."); }
     finally { refreshing.current = false; if (alive.current) setRefreshingHosting(false); }
@@ -293,14 +295,17 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
         {available.filter(target => target.mode === "image").map(target => <p className="updates-note" key={target.id}><button className="button secondary" disabled={busy || refreshingHosting || !!active || assessmentActive || !state?.enabled} onClick={() => void startUpdate([target.id])}>Mettre à jour l’image de {target.name}</button></p>)}
         {detail && observations.length > 0 && <details className="updates-details"><summary>Relevés d’hébergement</summary>
           <div className="updates-scope">
-                  {observations.length ? <ul>
+            {observations.length ? <ul>
               {observations.map(item => <li key={item.id}>
                 {item.label} · <span className={`badge ${item.status === "fresh" ? "sage" : "warning"}`}>{observationLabels[item.status]}</span>
                 {item.at && Number.isFinite(Date.parse(item.at)) && <> · Dernière lecture réussie le {formatDate(item.at)}</>}
+                {"incident" in item && item.incident && <p>{item.incident.reason} · Incident ouvert le {formatDate(item.incident.openedAt)} · {item.incident.attempts} tentative(s) · Dernière tentative le {formatDate(item.incident.lastAttemptAt)} · Prochaine tentative le {formatDate(item.incident.retryAt)}. Analyse de sécurité en attente de l’inventaire.</p>}
                 {item.expiredCatalogs > 0 && <> · {item.expiredCatalogs} vérification(s) de mises à jour expirée(s)</>}
               </li>)}
             </ul> : <p>Aucun relevé d’hébergement associé à ce projet.</p>}
-            {detail.project.lifecycle === "active" && observations.some(item => item.refreshable) && <button className="text-button" disabled={refreshingHosting} onClick={() => void refreshHosting(true)}>{refreshingHosting ? "Actualisation des relevés…" : "Actualiser les relevés"}</button>}
+            {state?.automaticControls?.filter(control => control.incident && !(detail.hosting || []).some(site => control.targetId === `wordpress:${site.id}` && site.inventory?.error)).map(control => <p key={control.targetId}>{state.targets.find(target => target.id === control.targetId)?.name} · {control.incident!.reason} · Incident ouvert le {formatDate(control.incident!.openedAt)} · {control.incident!.attempts} tentative(s) · Dernière tentative le {formatDate(control.incident!.lastAttemptAt)} · Prochaine tentative le {formatDate(control.incident!.retryAt)}.</p>)}
+            {detail.project.lifecycle === "active" && observations.some(item => item.refreshable) && <button className="text-button" disabled={refreshingHosting} onClick={() => void refreshHosting(true)}>{refreshingHosting ? "Actualisation des relevés…" : "Revérifier maintenant"}</button>}
+            {retryQueued && <p role="status">Vérification du projet demandée à GitHub.</p>}
             {hostingError && <p role="alert" className="updates-error">{hostingError}</p>}
           </div>
         </details>}

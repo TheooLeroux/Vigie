@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { database, list, get, transaction, log, createProject } from "./db";
+import { clearWatchAlert, queueWatchAlert } from "./watch-alerts";
+import { HostingObservationFailure, recordWatchFailure } from "./watch-incident";
 import { ApiError } from "./http";
 import { sealConnectorSecret, openConnectorSecret } from "./connector-secrets";
 import { collectRailway } from "./connectors/railway";
@@ -254,11 +256,16 @@ export async function applyRailwaySnapshot(
       ...publicConnection(connection),
       lastAttemptAt: observedAt,
       lastSuccessAt: observedAt,
+      incident: undefined,
       error: null,
     };
     (await (await storage())
       .prepare("UPDATE railway_connections SET data=? WHERE id=?")
       .run(JSON.stringify(value), connectionId));
+    if (publicConnection(connection).error) {
+      await clearWatchAlert("railway", connectionId);
+      await log("live", "hosting.control_recovered", `Relevé Railway rétabli sur ${value.name}.`);
+    }
     (await log(
       "live",
       "Railway synchronisé",
@@ -270,6 +277,7 @@ export async function applyRailwaySnapshot(
 export async function synchronizeRailway(
   id: string,
   transport: typeof fetch = fetch,
+  origin?: "workflow" | "background",
 ) {
   const release = await claimHostingObservation(`railway:${id}`);
   if (!release)
@@ -278,21 +286,31 @@ export async function synchronizeRailway(
   try {
     const r = await row(id), c = publicConnection(r);
     if (!r.secret_cipher) throw new ApiError("Jeton Railway manquant.");
+    if (origin && c.error && c.incident && Date.parse(c.incident.retryAt) > Date.now())
+      throw new HostingObservationFailure(c.error, 503, false);
     if (c.lastAttemptAt && Date.now() - Date.parse(c.lastAttemptAt) < 30_000)
       throw new ApiError("Attendez 30 secondes entre deux relevés Railway.", 429);
     await (await storage())
       .prepare("UPDATE railway_connections SET data=? WHERE id=?")
       .run(JSON.stringify({ ...c, lastAttemptAt: new Date().toISOString() }), id);
+    const token = openConnectorSecret(r.secret_cipher, context(r));
+    let projects: Awaited<ReturnType<typeof collectRailway>>;
     try {
-      const projects = await collectRailway(r.workspace_id, openConnectorSecret(r.secret_cipher, context(r)), transport);
-      return await applyRailwaySnapshot(id, projects);
+      projects = await collectRailway(r.workspace_id, token, transport);
     } catch (e) {
       const message = e instanceof ApiError ? e.message : "Le relevé Railway a échoué. Le dernier relevé est conservé.";
-      await (await storage())
-        .prepare("UPDATE railway_connections SET data=? WHERE id=?")
-        .run(JSON.stringify({ ...publicConnection(await row(id)), error: message }), id);
-      throw new ApiError(message, e instanceof ApiError ? e.status : 502);
+      const failure = recordWatchFailure(c, message, Date.now(), e instanceof ApiError ? e.retryAfter : undefined);
+      await transaction(async () => {
+        await (await storage()).prepare("UPDATE railway_connections SET data=? WHERE id=?")
+          .run(JSON.stringify({ ...publicConnection(await row(id)), error: message, incident: failure.incident }), id);
+        if (failure.opened) {
+          await log("live", "hosting.control_failed", `Relevé Railway impossible sur ${c.name} : ${message}`);
+          if (origin !== "workflow") await queueWatchAlert("railway", id);
+        }
+      });
+      throw new HostingObservationFailure(message, e instanceof ApiError ? e.status : 502, failure.opened);
     }
+    return await applyRailwaySnapshot(id, projects);
   } finally {
     running.delete(id);
     await release();

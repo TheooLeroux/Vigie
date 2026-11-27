@@ -1,4 +1,5 @@
 import { checkRequestedAgentInstallation, reconcileAgentInstallations } from "../src/lib/updates/wordpress-agent-setup";
+import { reportWatchResult } from "./watch-workflow-result";
 import { postgresPool } from "../src/lib/storage";
 import { readWorkerMaintenancePlan } from "./maintenance-plan";
 
@@ -13,8 +14,10 @@ async function main() {
   try {
     const result = id ? await checkRequestedAgentInstallation(id, process.env.VIGIE_AGENT_REQUEST_ID || undefined)
       : await reconcileAgentInstallations({}, agents === "all" ? undefined : agents);
-    console.log(JSON.stringify(result));
-    if (result.newFailures > 0) throw new Error("Installation à vérifier.");
+    const failed = "failed" in result ? result.failed : result.newFailures;
+    process.exitCode = await reportWatchResult("Agents WordPress", {
+      checked: Number(result.ready), failed: result.newFailures, known: failed - result.newFailures, deferred: 0,
+    });
   } finally { await postgresPool().end(); }
 }
 main().catch(() => { console.error("L’installation des agents doit être vérifiée dans Vigie. Aucun ordre de mise à jour n’a été envoyé."); process.exitCode = 1; });

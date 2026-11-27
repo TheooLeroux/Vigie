@@ -1,3 +1,5 @@
+import { ApiError } from "../http";
+import { recordWatchFailure, type WatchIncident } from "../watch-incident";
 import { controlRenewalInterval } from "../automatic-control-state";
 import { hostingStorage, readCatalogReports } from "../hosting-storage";
 import type { UpdateCheck, UpdateRun, UpdateTarget } from "./types";
@@ -6,6 +8,7 @@ import { scanRailpackImage, type RailpackInventory } from "./railpack-image-scan
 import { readRailpackImageReports } from "./storage";
 
 type Scan = RailpackImageIdentity & {
+  incident?: WatchIncident;
   attemptedAt: string;
   attemptRevision?: string;
   report?: RailpackImageReport;
@@ -71,6 +74,7 @@ export async function cachedRailpackInventory(identity: RailpackImageIdentity) {
 export function railpackScanDue(identity: RailpackImageIdentity, previous: Scan | undefined, now = Date.now(), force = false, revision?: string) {
   if (!previous || !sameRailpackImage(previous, identity) || force && (!revision || previous.attemptRevision !== revision)) return true;
   const age = now - Date.parse(previous.attemptedAt);
+  if (previous.error && previous.incident) return now >= Date.parse(previous.incident.retryAt);
   return !Number.isFinite(age) || age < 0 || age >= (previous.error ? 5 * 60_000 : controlRenewalInterval);
 }
 
@@ -79,6 +83,7 @@ export async function refreshRailpackImage(target: UpdateTarget, identity: Railp
   if (!railpackScanDue(identity, previous, Date.now(), force, revision)) return null;
   const attempt = { ...identity, attemptedAt: new Date().toISOString(), attemptRevision: revision };
   const cached = await cachedRailpackInventory(identity);
+  let persisting = false;
   try {
     if (identity.caddy === "minimal-static") {
       const { scanMinimalStaticImage } = await import("./minimal-static");
@@ -90,18 +95,23 @@ export async function refreshRailpackImage(target: UpdateTarget, identity: Railp
       const { serviceInstance } = await readRailwayInstance(target);
       const [active] = serviceInstance.activeDeployments || [];
       if (serviceInstance.activeDeployments?.length !== 1 || active.id !== identity.deploymentId ||
-        normalizeImageDigest(deploymentEvidence(active.meta)?.imageDigest) !== identity.imageDigest) throw Error("Image active modifiée pendant le scan.");
+        normalizeImageDigest(deploymentEvidence(active.meta)?.imageDigest) !== identity.imageDigest) throw new ApiError("Image active modifiée pendant le scan.", 409);
       const check = securityCheck("Trivy", "after", "Image statique minimale déployée sur Railway", findings);
+      persisting = true;
       await write(scanKey(target.id), { ...attempt, report: { ...identity, check } });
       return "checked" as const;
     }
     const { check, inventory: scanned } = await scan(target, identity, cached);
+    persisting = true;
     if (!cached) await write(inventoryKey(target.id), { ...identity, inventory: scanned });
     await write(scanKey(target.id), { ...attempt, report: { ...identity, check } });
     return "checked" as const;
-  } catch {
+  } catch (error) {
+    if (persisting || !(error instanceof ApiError)) throw error;
     const report = previous && sameRailpackImage(previous, identity) ? previous.report : undefined;
-    await write(scanKey(target.id), { ...attempt, report, error: "Le scan de l’image active n’a pas pu être renouvelé. Un nouveau contrôle est prévu." });
-    return "failed" as const;
+    const reason = error.message;
+    const { incident, opened } = recordWatchFailure(previous, reason, Date.now());
+    await write(scanKey(target.id), { ...attempt, report, incident, error: reason });
+    return opened ? "failed" as const : "known" as const;
   }
 }

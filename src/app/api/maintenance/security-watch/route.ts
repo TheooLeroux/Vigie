@@ -14,6 +14,12 @@ async function dispatchSecurityControls() {
   if (!runner) throw new ApiError("Le contrôle automatique n’est pas configuré.", 503);
   const cache = productionMaintenanceCache(runner);
   const decision = await cache?.plan();
+  if (cache && decision && !maintenanceHasWork(decision.plan)) {
+    try {
+      await cache.recordIdle(decision);
+      return;
+    } catch { console.warn("Vigie : cycle sans travail non confirmé au secours."); }
+  }
   let requestId: string | undefined;
   if (cache) {
     const id = `maintenance-${Date.now()}-${randomBytes(16).toString("hex")}`;
@@ -23,20 +29,18 @@ async function dispatchSecurityControls() {
     }
     catch { console.warn("Vigie : plan GitHub non mis en cache."); }
   }
-  const noWork = !!requestId && !!decision && !maintenanceHasWork(decision.plan);
-  if (!noWork) await cache?.clearIdle().catch(() => {});
-  const lease = noWork ? undefined : await claimScheduledMaintenance("primary").catch(() => {
+  await cache?.clearIdle().catch(() => {});
+  const lease = await claimScheduledMaintenance("primary").catch(() => {
     console.warn("Vigie : réservation du cycle automatique indisponible.");
     return undefined;
   });
   if (lease === null) return;
   try {
-    console.info("Vigie : cycle automatique", { mode: requestId ? noWork ? "no-work" : "scoped" : "full" });
+    console.info("Vigie : cycle automatique", { mode: requestId && decision ? "scoped" : "full" });
     await githubRequest(`/repos/${runner.repository}/actions/workflows/vigie-wordpress-agents.yml/dispatches`, runner.token, "POST", {
       ref: runner.ref,
       inputs: { security_only: true, ...(requestId && { request_id: requestId }) },
     });
-    if (noWork && decision) await cache?.recordIdle(decision).catch(() => console.warn("Vigie : cycle sans travail non mis en cache."));
   } catch (error) {
     await lease?.().catch(() => console.warn("Vigie : réservation du cycle non libérée."));
     throw error;

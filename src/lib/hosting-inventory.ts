@@ -2,6 +2,9 @@ import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { clearWatchAlert, queueWatchAlert } from "./watch-alerts";
+import { recordWatchFailure } from "./watch-incident";
+import { wordpressInventoryRetryAt } from "./observation-freshness";
 import { claimHostingObservation, hostingStorage } from "./hosting-storage";
 import {
   withHostingCredentials,
@@ -85,12 +88,12 @@ export async function collectHostingInventories(
   catalogTransport: typeof fetch = fetch,
   installationId?: string,
   resolveDns = lookup,
-  options: { readOnlyProjectId?: string } = {},
+  options: { readOnlyProjectId?: string; origin?: "workflow" | "background" } = {},
 ) {
   const scope = options.readOnlyProjectId && installationId ? installationId : connectionId;
-  if (running.has(scope))
-    throw new ApiError("Une collecte est déjà en cours sur ce compte.", 409);
-  let installations = (await hostingDiscovery(connectionId)).installations.filter(
+  const discovery = await hostingDiscovery(connectionId);
+  const deferredResult = { success: 0, failed: 0, opened: 0, deferred: 1, discovery };
+  let installations = discovery.installations.filter(
     (i) =>
       i.kind === "wordpress" &&
       !i.ignored &&
@@ -109,158 +112,121 @@ export async function collectHostingInventories(
         i.inventory &&
         Date.now() - Date.parse(i.inventory.lastAttemptAt) < 10_000,
     )
-  )
+  ) {
+    if (options.origin) return deferredResult;
     throw new ApiError(
       "Attendez quelques secondes avant de relancer la collecte.",
       429,
     );
+  }
   installations = installations.filter(
     (i) =>
       !i.inventory ||
       Date.now() - Date.parse(i.inventory.lastAttemptAt) >= 10_000,
   );
-  if (running.has(scope))
+  if (running.has(scope)) {
+    if (options.origin) return deferredResult;
     throw new ApiError("Une collecte est déjà en cours sur ce compte.", 409);
+  }
   running.add(scope);
   const collectionId = randomUUID();
   try {
     return await withHostingCredentials(connectionId, async (input) => {
       const client = cpanelReadClient(input, transport);
-      let cursor = 0,
-        success = 0,
-        failed = 0;
+      let cursor = 0, success = 0, failed = 0, opened = 0, deferred = 0;
       async function worker() {
         while (cursor < installations.length) {
           const item = installations[cursor++];
           const release = await claimHostingObservation(`wordpress:${item.id}`);
           if (!release) {
+            if (options.origin) { deferred++; continue; }
             if (installationId) throw new ApiError("Une collecte est déjà en cours pour ce site.", 409);
             failed++;
             continue;
           }
-          let snapshot: SiteInventory;
           try {
-            const observer = (await observerRow(item.id));
-            if (observer) {
-              try {
-                snapshot = await collectObserver(await inventoryUrl(item), item.documentRoot,
-                  openConnectorSecret(observer.secret_cipher, observerContext(item)), transport, resolveDns);
-              } catch (error) {
-                // A database registration does not prove that a restored site still has our file.
-                // Repair only linked active sites; ownership/hash checks still apply before writing.
-                if (options.readOnlyProjectId || !item.project || item.project.lifecycle !== "active") throw error;
-                const repaired = await installObserverOnAccount(await observerPlan(item.id), item, transport, resolveDns);
-                snapshot = repaired.installation.inventory!;
+            const latest = await assertCurrent(item);
+            if (options.origin && (wordpressInventoryRetryAt(latest.inventory) > Date.now() || latest.inventory?.lastAttemptAt !== item.inventory?.lastAttemptAt)) { deferred++; continue; }
+            const observer = await observerRow(item.id);
+            const url = observer ? await inventoryUrl(item) : null;
+            const secret = observer ? openConnectorSecret(observer.secret_cipher, observerContext(item)) : null;
+            let snapshot: SiteInventory;
+            try {
+              if (observer) {
+                try {
+                  snapshot = await collectObserver(url!, item.documentRoot, secret!, transport, resolveDns);
+                } catch (error) {
+                  // A database registration does not prove that a restored site still has our file.
+                  // Repair only linked active sites; ownership/hash checks still apply before writing.
+                  if (options.readOnlyProjectId || !item.project || item.project.lifecycle !== "active") throw error;
+                  const repaired = await installObserverOnAccount(await observerPlan(item.id), item, transport, resolveDns, true);
+                  snapshot = repaired.installation.inventory!;
+                }
+              } else if (options.readOnlyProjectId) {
+                throw new ApiError("Connecteur WordPress indisponible.", 409);
+              } else if (item.project?.lifecycle === "active") {
+                const installed = await installObserverOnAccount(await observerPlan(item.id), item, transport, resolveDns, true);
+                snapshot = installed.installation.inventory!;
+              } else {
+                snapshot = await collectWordPressFiles(client, item.documentRoot, catalogTransport);
               }
-            } else if (options.readOnlyProjectId) {
-              throw new ApiError("Connecteur WordPress indisponible.", 409);
-            } else if (item.project?.lifecycle === "active") {
-              const installed = await installObserverOnAccount(await observerPlan(item.id), item, transport, resolveDns);
-              snapshot = installed.installation.inventory!;
-            } else {
-              snapshot = await collectWordPressFiles(client, item.documentRoot, catalogTransport);
+              if (latest.inventory?.error && (!snapshot.observedAt || snapshot.collectionMode === "early"))
+                throw new ApiError("Le connecteur répond, mais l’inventaire WordPress complet reste indisponible.", 502);
+              if (snapshot.source === "wordpress-observer") snapshot = await refreshExpiredWordPressCatalogs(snapshot, catalogTransport);
+              snapshot = await enrichPhpRelease(snapshot, catalogTransport);
+            } catch (e) {
+              const message = e instanceof ApiError ? e.message : "La collecte a échoué. Le dernier inventaire est conservé.";
+              await transaction(async () => {
+                const current = await assertCurrent(item);
+                if (await persistInventoryFailure(current, message, options.origin === "workflow", e instanceof ApiError ? e.retryAfter : undefined)) opened++;
+              });
+              failed++;
+              continue;
             }
-            if (snapshot.source === "wordpress-observer") snapshot = await refreshExpiredWordPressCatalogs(snapshot, catalogTransport);
-            snapshot = await enrichPhpRelease(snapshot, catalogTransport);
-            (await transaction(async () => {
-              (await assertCurrent(item));
+            await transaction(async () => {
+              const current = await assertCurrent(item);
+              if (current.inventory?.error) await clearWatchAlert("wordpress", item.id);
               (await writeInventory(item.id, snapshot));
               (await log(
                 "live",
-                "hosting.inventory",
+                current.inventory?.error ? "hosting.inventory_recovered" : "hosting.inventory",
                 `Inventaire ${snapshot.source === "wordpress-observer" ? "WordPress" : "des fichiers WordPress"} relevé sur ${item.domains[0]} : ${snapshot.plugins.length} extensions, ${snapshot.themes.length} thèmes.`,
                 item.project?.id || null,
                 collectionId,
               ));
-            }));
+            });
             if (item.project && !options.readOnlyProjectId) await enqueueLocalAgent(item.id);
             success++;
-          } catch (e) {
-            const message =
-              e instanceof ApiError
-                ? e.message
-                : "La collecte a échoué. Le dernier inventaire est conservé.";
-            (await transaction(async () => {
-              const current = (await assertCurrent(item)),
-                now = new Date().toISOString();
-              if (current.inventory)
-                (await writeInventory(item.id, {
-                  ...current.inventory,
-                  lastAttemptAt: now,
-                  error: message,
-                }));
-              else
-                (await writeInventory(item.id, {
-                  source: "cpanel-files",
-                  observedAt: null,
-                  lastAttemptAt: now,
-                  error: message,
-                  wordpress: null,
-                  php: null,
-                  site: null,
-                  configuration: null,
-                  database: null,
-                  plugins: [],
-                  themes: [],
-                  warnings: [],
-                }));
-              (await log(
-                "live",
-                "hosting.inventory_failed",
-                `Collecte impossible sur ${item.domains[0]} : ${message}`,
-                item.project?.id || null,
-              ));
-            }));
-            failed++;
           } finally { await release(); }
         }
       }
       await Promise.all([worker(), worker(), worker()]);
-      return { success, failed, discovery: (await hostingDiscovery(connectionId)) };
+      return { success, failed, opened, deferred, discovery: (await hostingDiscovery(connectionId)) };
     });
   } finally {
     running.delete(scope);
   }
 }
 const observerFile = "vigie-observer.php";
+async function persistInventoryFailure(item: HostingInstallationView, reason: string, workflow: boolean, retryAfter?: number) {
+  const { incident, opened } = recordWatchFailure(item.inventory, reason, Date.now(), retryAfter);
+  const previous = item.inventory ?? {
+    source: "cpanel-files" as const, observedAt: null, wordpress: null, php: null, site: null,
+    configuration: null, database: null, plugins: [], themes: [], warnings: [],
+  };
+  await writeInventory(item.id, { ...previous, lastAttemptAt: incident.lastAttemptAt, error: reason, incident });
+  if (opened) {
+    await log("live", "hosting.inventory_failed", `Collecte impossible sur ${item.domains[0]} : ${reason}`, item.project?.id || null);
+    if (!workflow && item.project?.id) await queueWatchAlert("wordpress", item.id, item.project.id);
+  }
+  return opened;
+}
+
 async function recordObserverFailure(id: string, error: unknown) {
-  const message =
-    error instanceof ApiError
-      ? error.message
-      : "Installation du connecteur impossible.";
-  (await transaction(async () => {
-    const item = (await hostingInstallation(id)),
-      now = new Date().toISOString();
-    (await writeInventory(
-      id,
-      item.inventory
-        ? {
-            ...item.inventory,
-            lastAttemptAt: now,
-            error: `Connecteur : ${message}`,
-          }
-        : {
-            source: "cpanel-files",
-            observedAt: null,
-            lastAttemptAt: now,
-            error: `Connecteur : ${message}`,
-            wordpress: null,
-            php: null,
-            site: null,
-            configuration: null,
-            database: null,
-            plugins: [],
-            themes: [],
-            warnings: [],
-          },
-    ));
-    (await log(
-      "live",
-      "hosting.observer_failed",
-      `Connecteur sur ${item.domains[0]} : ${message}`,
-      item.project?.id || null,
-    ));
-  }));
+  const reason = error instanceof ApiError ? error.message : "Installation du connecteur impossible.";
+  await transaction(async () => {
+    await persistInventoryFailure(await hostingInstallation(id), `Connecteur : ${reason}`, false);
+  });
 }
 export async function provisionLinkedObservers(
   connectionId: string,
@@ -361,6 +327,7 @@ async function installObserverOnAccount(
   item: HostingInstallationView,
   transport: typeof fetch,
   resolveDns: typeof lookup,
+  collecting = false,
 ) {
   const id = item.id;
   return withHostingCredentials(item.connectionId, async (input) => {
@@ -507,8 +474,14 @@ async function installObserverOnAccount(
         transport,
       );
       (await transaction(async () => {
-        (await assertCurrent(item));
-        (await writeInventory(id, snapshot));
+        const current = await assertCurrent(item);
+        if (!collecting && !(current.inventory?.error && snapshot.collectionMode === "early")) {
+          await writeInventory(id, snapshot);
+          if (current.inventory?.error) {
+            await clearWatchAlert("wordpress", id);
+            await log("live", "hosting.inventory_recovered", `Inventaire WordPress rétabli sur ${item.domains[0]}.`, item.project!.id);
+          }
+        }
         (await (await hostingStorage())
           .prepare(
             "UPDATE hosting_observers SET data=? WHERE installation_id=?",
@@ -529,7 +502,7 @@ async function installObserverOnAccount(
         ));
       }));
       return {
-        installation: (await hostingInstallation(id)),
+        installation: collecting ? { ...await hostingInstallation(id), inventory: snapshot } : await hostingInstallation(id),
         discovery: (await hostingDiscovery(item.connectionId)),
       };
     });

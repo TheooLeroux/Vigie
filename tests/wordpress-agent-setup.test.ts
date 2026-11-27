@@ -221,7 +221,7 @@ test("Preuve de santé WordPress : expiration et changement d’état indépenda
   assert.equal(await readAgentHealth(key, cache), null);
 });
 
-test("Alertes agent : un échec répété reste visible, une autre cause ou une rechute déclenche une alerte", async () => {
+test("Alertes agent : une alerte par installation jusqu’au rétablissement, même si le diagnostic évolue", async () => {
   const first = await fixture(), second = await fixture();
   const errors = new Map([[first.site.id, "Contrôle web indisponible."]]);
   const deps = {
@@ -248,7 +248,8 @@ test("Alertes agent : un échec répété reste visible, une autre cause ou une 
   assert.equal((await reconcileAgentInstallations(deps)).newFailures, 1);
   errors.set(first.site.id, "Version PHP incompatible.");
   await retry(first.site);
-  assert.equal((await reconcileAgentInstallations(deps)).newFailures, 1);
+  assert.equal((await reconcileAgentInstallations(deps)).newFailures, 0);
+  assert.equal((await readUpdateSource(first.targetId))!.settings.agentInstallation!.error, "Version PHP incompatible.");
 
   errors.delete(first.site.id);
   await retry(first.site);

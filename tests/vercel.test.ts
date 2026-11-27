@@ -583,6 +583,15 @@ test("Vercel : secret chiffré, échecs sans perte, absence conservée et décon
     async () => (await synchronizeVercel(c.id, fakeApi(c.teamId, { fail: 503 }).transport)),
     /impossible/,
   );
+  const { claimWatchAlerts } = await import("../src/lib/watch-alerts");
+  assert.equal(await claimWatchAlerts("vercel"), 1);
+  const { HostingObservationFailure } = await import("../src/lib/watch-incident");
+  const outage = fakeApi(c.teamId, { fail: 503 });
+  await assert.rejects(synchronizeVercel(c.id, outage.transport, "workflow"), e => e instanceof HostingObservationFailure && !e.opened);
+  assert.equal(outage.calls.length, 0);
+  await expire(c.id);
+  await assert.rejects(synchronizeVercel(c.id, outage.transport), e => e instanceof HostingObservationFailure && !e.opened);
+  assert.equal(await claimWatchAlerts("vercel"), 0);
   assert.equal(
     (await vercelState()).connections.find((v) => v.id === c.id)!.lastSuccessAt,
     success,
