@@ -71,7 +71,7 @@ test("Statique : la preuve de build Railway et l’absence de fonctions Vercel r
   const vercel = { ...target, provider: "vercel" as const, url: "https://site.example/" };
   const cap = maintenanceCapability(vercel, { framework: "vite", runtimes: [] });
   assert.equal(cap.status, "qualify"); assert.equal(cap.adapter, null);
-  assert.equal(maintenanceCapability(vercel, { framework: "vite", runtimes: ["nodejs24.x"] }).adapter, "node-web");
+  assert.equal(maintenanceCapability(vercel, { framework: "vite", runtimes: ["nodejs24.x"] }).status, "manual");
   assert.equal(maintenanceCapability(vercel, { framework: "nextjs", runtimes: ["nodejs24.x", "python3.13"] }).status, "qualify");
   assert.equal(maintenanceCapability(vercel, { framework: "nextjs", runtimes: ["edge"] }).adapter, null);
   assert.equal(maintenanceCapability(vercel, { commit, source: source(), runtimes: [] }).status, "qualify");

@@ -10,15 +10,11 @@ import { activeUpdateStages, type UpdateRun, type UpdateState } from "./types";
 import { currentSourceDeployment } from "./providers";
 import { isPostgres } from "../storage";
 import { cpanelAgentFiles, assertAgentRunStopped } from "./wordpress-agent";
-import { requestAgentInstallation } from "./wordpress-agent-setup";
 import { withHostingCredentials } from "../hosting-connections";
 import type { SourceSettings } from "./types";
 import { currentWordPressSecurity } from "./wordpress-current-security";
-import { closedWordPressPlugin } from "./wordpress-free-security";
-import { allowedWordPressRemovals } from "./wordpress-maintenance";
-import { wordpressPluginSlug } from "./wordpress-security";
 import { readAutomaticControl } from "../automatic-control-storage";
-import { allowsAutomaticMaintenance } from "./capabilities";
+import { allowsAutomaticMaintenance, wordpressSuspended, vercelNodeSuspended } from "./capabilities";
 import { refreshProjectHosting } from "./refresh-hosting";
 import { observedProjectDetail } from "../project-observations";
 import { controlSource } from "../automatic-control-state";
@@ -50,20 +46,16 @@ export async function projectUpdates(projectId: string): Promise<UpdateState> {
   const blockedScopes = new Set(pending.flatMap(attentionScopes));
   const identities = targets.map(target => railpackImageIdentity(target, projects)).filter(identity => identity !== null);
   const wordpressTargets = targets.filter(target => target.mode === "wordpress");
-  const [railpackImageReports, automaticControls, currentSecurity, wordpressSources] = await Promise.all([
+  const [railpackImageReports, automaticControls, currentSecurity] = await Promise.all([
     projectRailpackReports(projectId, identities, runs),
     Promise.all(targets.map(target => readAutomaticControl(target.id))),
     Promise.all(wordpressTargets.map(target => currentWordPressSecurity(target, { cacheOnly: true }))),
-    Promise.all(wordpressTargets.map(target => readUpdateSource(target.id))),
   ]);
-  const wordpressSettings = wordpressTargets.map((target, index) => {
-    const allowed = allowedWordPressRemovals(target, wordpressSources[index]?.settings);
+  const wordpressSettings = wordpressTargets.map(target => {
     const history = [...runs, ...(assessment ? [assessment] : [])].flatMap(run => run.results.filter(result => result.targetId === target.id));
     const licenses = history.flatMap(result => result.wordpressLicenses ? [result.wordpressLicenses] : [])
       .sort((first, second) => second.checkedAt.localeCompare(first.checkedAt))[0];
-    const lastSignedPlan = licenses && history.find(result => result.wordpressLicenses === licenses && result.manualUpdates);
-    const closed = new Set(currentSecurity[index].closedPlugins ?? lastSignedPlan?.manualUpdates?.filter(item => item.closed).map(item => item.package.slice("plugins/".length)));
-    return { targetId: target.id, licenses, removablePlugins: [...new Set([...closed, ...allowed])].map(slug => ({ slug, allowed: allowed.includes(slug), listedAsClosed: closed.has(slug) })) };
+    return { targetId: target.id, licenses };
   });
   return { assessment, wordpressSettings, enabled: updatesEnabled(), disabledReason: updatesDisabledReason(), targets, railpackImageReports, automaticControls: automaticControls.filter(item => item !== null), currentSecurity, runs,
     blockedTargetIds: targets.filter(target => blockedScopes.has(updateScope(target))).map(target => target.id),
@@ -81,6 +73,7 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
     if (!target) throw new ApiError("Ce service ne fait pas partie de ce projet.", 404);
     return target;
   }) : all.filter(allowsAutomaticMaintenance);
+  if (!options.assessment && !targets.length && all.length === 1 && all[0].unavailable) throw new ApiError(all[0].unavailable, 409);
   if ((!targets.length && !options.assessment) || targets.length > 30 || new Set(targets.map(target => target.id)).size !== targets.length || targets.some(target => target.unavailable)) throw new ApiError(targets.find(target => target.unavailable)?.unavailable || "Choisissez entre 1 et 30 services distincts pouvant être mis à jour.");
   const now = new Date().toISOString();
   const candidate: UpdateRun = { id: randomUUID(), projectId: input.projectId, stage: "queued", createdAt: now, updatedAt: now, actor: auditActor() || { name: "Équipe Vigie", email: "" }, targets, results: [], excludedTargets: all.filter(target => !targets.some(selected => selected.id === target.id)).map(target => ({ targetId: target.id, name: target.name, reason: target.unavailable || (input.targetIds ? "Service non sélectionné pour cette maintenance." : target.capability?.reason) || "Service non sélectionné." })), message: "La mise à jour des services compatibles va démarrer." };
@@ -103,10 +96,6 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
   const { run, created } = await transaction(async () => {
     if (isPostgres()) await db.prepare("SELECT id FROM projects WHERE id=? FOR UPDATE").get(input.projectId);
     if ((await requireProject(input.projectId, "live")).lifecycle !== "active") throw new ApiError("Projet archivé.", 409);
-    for (const target of targets.filter(target => target.mode === "wordpress")) {
-      const setup = (await readUpdateSource(target.id))?.settings.agentInstallation;
-      if (setup && setup.state !== "ready") throw new ApiError("L’installation automatique de l’agent doit se terminer avant la mise à jour. Rechargez le suivi.", 409);
-    }
     const rows = await db.prepare("SELECT data FROM update_runs WHERE project_id=?").all(input.projectId) as { data: string }[];
     const recorded = rows.map(row => JSON.parse(row.data) as UpdateRun);
     const existing = recorded.find(run => activeUpdateStages.includes(run.stage));
@@ -155,19 +144,16 @@ const settingsSchema = z.object({
   targetId: z.string().min(1).max(300),
   archive: z.string().max(2_800_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(),
   filename: z.string().max(120).optional(),
-  localAgent: z.boolean().optional(),
 });
 export async function configureUpdateSource(projectId: string, raw: unknown, readDeployment = currentSourceDeployment) {
   const input = settingsSchema.parse(raw);
   const target = (await updateTargets(projectId)).find(target => target.id === input.targetId);
   if (!target) throw new ApiError("Service introuvable.", 404);
   if (target.provider === "o2switch" && target.mode !== "wordpress") throw new ApiError("Cette application demande un parcours de maintenance dédié ; ses sources ne sont pas traitées comme une archive Node.", 422);
+  if (target.provider === "vercel" && target.capability?.family === "node" && target.capability.workload === "web") throw new ApiError(vercelNodeSuspended, 409);
   if (target.mode === "git") throw new ApiError("Les sources de ce service sont gérées par GitHub.");
   if (target.mode === "image") throw new ApiError("L’image et ses accès sont gérés par le connecteur Railway ; aucune archive source n’est nécessaire.", 422);
-  if (target.mode === "wordpress") {
-    if (!input.localAgent) throw new ApiError("Utilisez l’agent local pour configurer la maintenance WordPress.", 422);
-    return { configured: false, ...(await requestAgentInstallation(target.remoteId, undefined, true)) };
-  }
+  if (target.mode === "wordpress") throw new ApiError(wordpressSuspended, 409);
   const archive = Buffer.from(input.archive || "", "base64");
   if (archive.length > 2_000_000 || !archive.subarray(0, 2).equals(Buffer.from("PK"))) throw new ApiError("Fournissez une archive ZIP des sources, limitée à 2 Mo, sans node_modules ni secrets.");
   const scope = updateScope(target), db = await updateStorage();
@@ -184,38 +170,6 @@ export async function configureUpdateSource(projectId: string, raw: unknown, rea
     await log("live", "updates.source_configured", `Accès de mise à jour configuré pour ${target.name}.`, projectId);
   });
   return { configured: true };
-}
-export async function configureWordPressRemoval(projectId: string, raw: unknown) {
-  const input = z.object({ targetId: z.string().min(1).max(300), slug: wordpressPluginSlug, allowed: z.boolean() }).parse(raw);
-  const target = (await updateTargets(projectId)).find(target => target.id === input.targetId && target.mode === "wordpress");
-  if (!target?.root) throw new ApiError("Site WordPress introuvable dans ce projet.", 404);
-  const root = target.root;
-  if (input.allowed) {
-    const observation = await currentWordPressSecurity(target);
-    const current = observation.closedPlugins === undefined && !observation.error ? await currentWordPressSecurity(target, { fresh: true }) : observation;
-    if (!current.closedPlugins?.includes(input.slug) || !await closedWordPressPlugin(input.slug)) {
-      throw new ApiError("Le contrôle actuel doit confirmer que cette extension installée est fermée sur WordPress.org.", 422);
-    }
-  }
-  const db = await updateStorage();
-  await transaction(async () => {
-    if (isPostgres()) {
-      await db.prepare("SELECT id FROM projects WHERE id=? FOR UPDATE").get(projectId);
-      await db.prepare("SELECT target_id FROM update_sources WHERE target_id=? FOR UPDATE").get(target.id);
-    }
-    if (await db.prepare("SELECT scope FROM update_locks WHERE scope=?").get(updateScope(target))) {
-      throw new ApiError("Attendez la fin de la maintenance pour modifier les autorisations de retrait.", 409);
-    }
-    const settings = (await readUpdateSource(target.id))?.settings || {};
-    const allowed = new Set(allowedWordPressRemovals(target, settings));
-    if (allowed.has(input.slug) === input.allowed) return;
-    if (input.allowed) allowed.add(input.slug);
-    else allowed.delete(input.slug);
-    await writeUpdateSource(target.id, projectId, { ...settings, wordpressAutoRemoval: { projectId, root, slugs: [...allowed] } });
-    await log("live", "updates.wordpress_removal_configured",
-      `${input.allowed ? "Retrait automatique autorisé" : "Autorisation de retrait automatique révoquée"} pour ${input.slug} sur ${target.name}.`, projectId);
-  });
-  return { allowed: input.allowed };
 }
 export async function closeInterruptedUpdate(id: string, raw: unknown) {
   z.object({ confirmed: z.literal(true) }).parse(raw);

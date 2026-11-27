@@ -132,7 +132,7 @@ test("Le secours GitHub passe son tour uniquement si le dernier cycle récent a 
     status: "completed", conclusion: "success",
   };
   const fleet = [
-    "agents", "wordpress-observations", "wordpress-security",
+    "wordpress-observations", "wordpress-security",
     "observations (o2switch)", "observations (railway)", "observations (vercel)",
     "providers (railway)", "providers (vercel)",
   ].map(name => ({ name, conclusion: "success" }));

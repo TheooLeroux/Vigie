@@ -1,3 +1,4 @@
+import { qualifyStaticFixture } from "./static-update-fixture";
 import "./auth-fixture";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -61,6 +62,7 @@ test("Exécuteur : une proposition encore vulnérable arrête définitivement la
   const project=await createProject("live",createProjectSchema.parse({name:"Blocked update",url:"https://blocked.example.test"}));
   const connection=await saveVercelConnection({name:"Fixture",teamId:`team_${randomUUID().replaceAll("-","")}`,secret:"unit-test-only"});
   const remote:VercelProject={id:`prj_${randomUUID().replaceAll("-","")}`,name:project.name,teamId:connection.teamId,teamSlug:"qa",teamName:"QA",framework:"nextjs",nodeBranch:"24.x",rootDirectory:null,repository:"qa/blocked",productionBranch:"main",domains:[],production:null,latest:null,excluded:false,clientSuggestion:null};
+  await qualifyStaticFixture(connection.id, remote);
   await applyVercelSnapshot(connection.id,[remote]);await linkVercelProject(connection.id,remote.id,project.id);
   const run=await startProjectUpdate({projectId:project.id},async()=>{});
   let attempts=0, afterComplete=0;
@@ -70,7 +72,7 @@ test("Exécuteur : une proposition encore vulnérable arrête définitivement la
     results[0].checks=[check];
     requireSecurityPass(check);
     results[0].commit="must-never-publish";
-  },async()=>{},async()=>{afterComplete++;});
+  },async()=>{afterComplete++;});
   assert.equal(result,true);
   const stopped=(await readUpdateRun(run.id))!;
   assert.equal(stopped.stage,"failed");

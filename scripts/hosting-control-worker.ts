@@ -16,7 +16,7 @@ async function refreshWordPressObservations(installationIds?: readonly string[])
     .flat().filter(site => site.project?.lifecycle === "active" && (!projectId || site.project.id === projectId) &&
       (installationIds ? installationIds.includes(site.id) && wordpressInventoryRetryAt(site.inventory) <= Date.now() && !site.ignored && !site.missingSince && site.observerConfigured && site.kind === "wordpress" : wordpressObservationNeedsRefresh(site)));
   const results = await mapConcurrent(sites, 3, async site => {
-    try { return await refreshWordPressWeb({ remoteId: site.id }, "observe"); }
+    try { return await refreshWordPressWeb({ remoteId: site.id }); }
     catch { return "failed" as const; }
   });
   return { checked: results.filter(r => r === "checked").length, failed: results.filter(r => r === "failed" || r === "opened").length,

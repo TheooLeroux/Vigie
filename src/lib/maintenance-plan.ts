@@ -6,14 +6,13 @@ export const maintenancePlanSchema = z.object({
   observations: z.object({ vercel: z.boolean(), railway: z.boolean(), o2switch: z.boolean() }),
   security: z.object({ vercel: scope, railway: scope, o2switch: scope }),
   wordpress: scope,
-  agents: scope,
 });
 export type MaintenancePlan = z.infer<typeof maintenancePlanSchema>;
 export type MaintenanceScope = z.infer<typeof scope>;
 export const fullMaintenancePlan: MaintenancePlan = {
   observations: { vercel: true, railway: true, o2switch: true },
   security: { vercel: "all", railway: "all", o2switch: "all" },
-  wordpress: "all", agents: "all",
+  wordpress: "all",
 };
 
 export const maintenanceRequestId = /^maintenance-\d{10,14}-[a-f0-9]{32}$/;
@@ -33,5 +32,5 @@ export function authenticateMaintenancePlan(id: string, signature: string) {
 
 export function maintenanceHasWork(plan: MaintenancePlan) {
   return Object.values(plan.observations).some(Boolean) ||
-    [...Object.values(plan.security), plan.wordpress, plan.agents].some(scope => scope === "all" || scope.length > 0);
+    [...Object.values(plan.security), plan.wordpress].some(scope => scope === "all" || scope.length > 0);
 }

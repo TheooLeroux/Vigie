@@ -144,7 +144,7 @@ test("Sonde Node : le diagnostic distingue une mauvaise identité d’une versio
 function instance(imageDigest = digest) { return { serviceInstance: { rootDirectory: "app", activeDeployments: [{ id: deploymentId, status: "SUCCESS", meta: { repo: target.repository, branch: target.branch, rootDirectory: "/app", commitHash: commit, imageDigest } }] } }; }
 test("Preuve Docker : un Node installé corrigé ne suffit pas si l’application utilise encore un ancien binaire", async () => {
   const h = harness({ running: ["24.21.0", "24.22.1"] });
-  const check = await verifyDeployedNode(target, { deploymentId, commit }, "24.22.1", { railway: async () => instance(), vercel: async () => { throw Error(); }, runtime: (t, id, image) => readDockerNode(t, id, image, h.dependencies) });
+  const check = await verifyDeployedNode(target, { deploymentId, commit }, "24.22.1", { railway: async () => instance(), runtime: (t, id, image) => readDockerNode(t, id, image, h.dependencies) });
   assert.equal(check.status, "blocked");
   assert.match(check.message, /24.21.0/);
 });
@@ -153,11 +153,11 @@ test("Preuve Docker : l’image et le commit actifs sont revérifiés après la 
   for (const changed of [false, true]) {
     let reads = 0;
     const h = harness();
-    const check = await verifyDeployedNode(target, { deploymentId, commit }, "24.22.1", { railway: async () => instance(changed && ++reads > 1 ? "sha256:" + "c".repeat(64) : digest), vercel: async () => { throw Error(); }, runtime: (t, id, image) => readDockerNode(t, id, image, h.dependencies) });
+    const check = await verifyDeployedNode(target, { deploymentId, commit }, "24.22.1", { railway: async () => instance(changed && ++reads > 1 ? "sha256:" + "c".repeat(64) : digest), runtime: (t, id, image) => readDockerNode(t, id, image, h.dependencies) });
     assert.equal(check.status, changed ? "blocked" : "passed");
   }
   const h = harness();
-  const check = await verifyDeployedNode(target, { deploymentId, commit: "d".repeat(40) }, "24.22.1", { railway: async () => instance(), vercel: async () => { throw Error(); }, runtime: (t, id, image) => readDockerNode(t, id, image, h.dependencies) });
+  const check = await verifyDeployedNode(target, { deploymentId, commit: "d".repeat(40) }, "24.22.1", { railway: async () => instance(), runtime: (t, id, image) => readDockerNode(t, id, image, h.dependencies) });
   assert.equal(check.status, "blocked");
   assert.deepEqual(h.calls, [], "aucun accès ouvert pour une mauvaise source");
 });
@@ -177,7 +177,7 @@ test("Un contrôle bloquant ne saute pas les autres services et ne devient jamai
 
 test("Railway : un Dockerfile auto-détecté reste vérifié même si le builder configuré indique RAILPACK", async () => {
   const h = harness();
-  const check = await verifyDeployedNode({ ...target, builder: "RAILPACK" }, { deploymentId, commit }, "24.22.1", { railway: async () => instance(), vercel: async () => { throw Error(); }, runtime: (t, id, image) => readDockerNode(t, id, image, h.dependencies) });
+  const check = await verifyDeployedNode({ ...target, builder: "RAILPACK" }, { deploymentId, commit }, "24.22.1", { railway: async () => instance(), runtime: (t, id, image) => readDockerNode(t, id, image, h.dependencies) });
   assert.equal(check.status, "passed");
   assert.equal(check.nodeEvidence?.source, "container");
   assert.deepEqual(check.nodeEvidence?.instances, [replica]);
@@ -187,7 +187,7 @@ test("Railway : un Dockerfile auto-détecté reste vérifié même si le builder
 test("Un manifeste Railpack ne conserve aucune preuve de succès si la lecture du runtime échoue", async () => {
   const data = instance();
   Object.assign(data.serviceInstance.activeDeployments[0].meta, { railpackInfo: { railpackVersion: "0.43.0", resolvedPackages: { node: { resolvedVersion: "24.22.1" } } } });
-  const check = await verifyDeployedNode({ ...target, builder: "RAILPACK" }, { deploymentId, commit }, "24.22.1", { railway: async () => data, vercel: async () => { throw Error(); }, runtime: async () => { throw new ApiError("Sonde indisponible", 502); } });
+  const check = await verifyDeployedNode({ ...target, builder: "RAILPACK" }, { deploymentId, commit }, "24.22.1", { railway: async () => data, runtime: async () => { throw new ApiError("Sonde indisponible", 502); } });
   assert.equal(check.status, "blocked");
   assert.equal(check.nodeEvidence, undefined);
 });

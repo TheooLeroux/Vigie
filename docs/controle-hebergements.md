@@ -6,7 +6,7 @@ Une tâche Vercel appelle `/api/maintenance/security-watch` toutes les cinq minu
 
 L’option manuelle `fallback_only` applique la même réservation que le cron GitHub et permet de vérifier sa décision sans attendre le prochain passage planifié.
 
-Le bilan du tableau de bord est calculé environ toutes les quinze minutes et réutilise les lectures par lot des synthèses de projets. Le tableau de bord lit le dernier relevé publié et le recharge quand sa révision change. Le workflow vérifie les agents après les inventaires WordPress. Une sonde en incident met en attente les analyses et la préparation de l’agent qui en dépendent. Les scans réussis deviennent renouvelables après cinquante minutes et restent valides une heure. Renseigner `CRON_SECRET` dans l’environnement de production Vercel avant le déploiement.
+Le bilan du tableau de bord est calculé environ toutes les quinze minutes et réutilise les lectures par lot des synthèses de projets. Le tableau de bord lit le dernier relevé publié et le recharge quand sa révision change. Le workflow renouvelle les inventaires WordPress et vérifie leur sécurité. Une sonde en incident met en attente les analyses qui en dépendent. Les scans réussis deviennent renouvelables après cinquante minutes et restent valides une heure. Renseigner `CRON_SECRET` dans l’environnement de production Vercel avant le déploiement.
 
 Le workflow `vigie-wordpress-agents.yml` programme un contrôle toutes les cinq minutes, sans ouvrir Vigie. Il utilise les accès chiffrés existants et l’environnement GitHub `vigie-maintenance`. Le même workflow passe après toute publication sur `main`, après un événement GitHub `deployment_status` réussi sur cette branche provenant d’un autre environnement que `vigie-maintenance` et peut être lancé manuellement. La fréquence est une cadence demandée : les délais GitHub Actions, une panne réseau ou une installation longue peuvent retarder le passage. Ce dispositif ne garantit pas une disponibilité sans interruption.
 
@@ -31,7 +31,7 @@ Le workflow `vigie-daily-assessments.yml` programme chaque jour à 03 h 17 UTC (
 Le workflow réutilise `vigie-updates.yml` avec une finalité `assessment` vérifiée avant l’exécution. Le moteur suit les mêmes étapes de préparation, puis s’arrête avant l’installation :
 
 - Node : récupération des sources, recherche de versions stables, résolution des dépendances et replis de compatibilité, scans de sécurité, constructions et scripts de tests disponibles en conteneurs isolés. Les fichiers candidats ne sont ni committés, ni déployés, ni conservés comme sources installées. La validation lourde n’est pas remplacée par un ancien reçu dans ce bilan.
-- WordPress : inspection du plan par l’agent existant ou SSH, vérification des prérequis et scans des versions candidates. Aucune demande de sauvegarde, installation ou restauration n’est envoyée. La recette métier de la candidate reste à faire sur une copie ; une comparaison de prérequis n’est pas présentée comme un test intégral du site.
+- WordPress sur o2switch reste suivi par son inventaire et ses contrôles de sécurité. Les bilans de mise à jour par agent sont suspendus.
 - Image Tailscale qualifiée : contrôle de la configuration et du réseau actuel, comparaison de l’empreinte stable, scan de l’image et lecture isolée de sa version. Aucun remplacement, déploiement, snapshot ni renouvellement d’autorisation n’est demandé. La reconnexion de la candidate sera contrôlée lors d’une installation explicite.
 
 Les bilans et les installations restent séparés dans l’API et l’interface. Les mêmes verrous de sources empêchent leur exécution simultanée ; un bilan interrompu sans battement depuis deux heures est libéré au prochain plan quotidien. Les blocs manuels ou non qualifiés restent signalés, sans succès inventé. Un échec d’un groupe ne supprime pas le résultat des autres.
@@ -108,7 +108,7 @@ Une panne de connexion conserve le dernier relevé daté et son erreur. Un relev
 
 ## Exécution et validation
 
-Le contrôle nécessite la publication du code et du workflow sur la branche principale, ainsi que les secrets déjà utilisés par l’installation des agents (`VIGIE_UPDATES_DATABASE_URL`, `VIGIE_UPDATES_ENCRYPTION_KEY`). Aucun nouveau secret ni migration n’est ajouté. Les contrôles web WordPress du worker passent par `VIGIE_WORDPRESS_CONTROL_URL`, configuré sur le serveur Vigie. La collecte web peut réparer uniquement le connecteur d’inventaire autorisé ; les opérations de maintenance restent réservées à l’agent privé.
+Le contrôle nécessite la publication du code et du workflow sur la branche principale, ainsi que les secrets de surveillance existants (`VIGIE_UPDATES_DATABASE_URL`, `VIGIE_UPDATES_ENCRYPTION_KEY`). Aucun nouveau secret ni migration n’est ajouté. Les contrôles web WordPress du worker passent par `VIGIE_WORDPRESS_CONTROL_URL`, configuré sur le serveur Vigie. La collecte web peut réparer uniquement le connecteur d’inventaire autorisé ; les mises à jour WordPress sont suspendues.
 
 Les tests simulent notamment la suppression du dossier MU-plugins après restauration, la conservation de la clé, le refus d’un fichier modifié, l’expiration des preuves, un PHP ou domaine différent et l’isolation des pannes entre comptes. Le test Docker du lanceur vérifie le renouvellement d’une inspection devenue fausse malgré une configuration inchangée.
 

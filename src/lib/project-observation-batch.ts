@@ -50,7 +50,7 @@ export async function readProjectObservationBatch(projects: Project[], workspace
     const preparation = prepared[index];
     if (!preparation) return [];
     try {
-      const targets = preparation.qualify(controls);
+      const targets = preparation.qualify(controls, vercel.projects);
       const identities = targets.map(target => railpackImageIdentity(target, detail.railway)).filter(identity => identity !== null);
       return [{ detail, targets, identities }];
     } catch { return []; }

@@ -236,11 +236,11 @@ test("Intégration : image sans Git/URL/ZIP sélectionnée et verrouillée indé
   const run = await startProjectUpdate({ projectId: project.id, targetIds: [image.id] }, async () => { dispatches++; });
   assert.equal((await startProjectUpdate({ projectId: project.id }, async () => { dispatches++; })).id, run.id); assert.equal(dispatches, 1);
   const h = harness();
-  await executeUpdate(run.id, async () => { throw new Error("must not use Node"); }, async () => { throw new Error("must not use WordPress"); }, async () => {}, async (run, selected, result, progress) => { images++; await executeRailwayImage(run, selected, result, progress, h.dependencies); });
+  await executeUpdate(run.id, async () => { throw new Error("must not use Node"); }, async () => {}, async (run, selected, result, progress) => { images++; await executeRailwayImage(run, selected, result, progress, h.dependencies); });
   const completed = await readUpdateRun(run.id); assert.equal(images, 1); assert.equal(completed?.stage, "completed");
   assert.match(completed!.message, /restent visibles dans le compteur/); assert.equal(completed?.results[0].imageUpdate?.remainingFindings, 1);
   const failed = await startProjectUpdate({ projectId: project.id }, async () => {}), recovery = harness({ networkFailure: true }); let refreshes = 0;
-  await executeUpdate(failed.id, undefined, undefined, async targets => { refreshes++; assert.equal(targets[0].id, image.id); }, (run, selected, result, progress) => executeRailwayImage(run, selected, result, progress, recovery.dependencies));
+  await executeUpdate(failed.id, undefined, async targets => { refreshes++; assert.equal(targets[0].id, image.id); }, (run, selected, result, progress) => executeRailwayImage(run, selected, result, progress, recovery.dependencies));
   assert.equal((await readUpdateRun(failed.id))?.stage, "attention"); assert.equal(refreshes, 1, "rafraîchir aussi l’inventaire après une récupération, sans faux succès");
 });
 
@@ -273,7 +273,7 @@ test("Railway : Caddy reste qualifié après un échec npm du dépôt, sauf publ
       await executeUpdate(run.id, async (_run, _targets, results) => {
         if (published) results[0].commit = "a".repeat(40);
         throw new ApiError("Résolution npm interrompue.", 422);
-      }, undefined, async () => {}, undefined, async (front, back) => {
+      }, async () => {}, undefined, async (front, back) => {
         attempts++;
         assert.equal(front.remoteId, frontendId);
         assert.equal(back.remoteId, backendId);

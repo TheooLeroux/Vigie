@@ -10,7 +10,6 @@ import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import { maintenanceCapability, qualifySources } from "../src/lib/updates/capabilities";
-import { nodeValidationPlan } from "../src/lib/updates/managed-node";
 import { assertStaticDeployment, buildStaticCandidate, inspectStaticOutput, qualifyStaticSources, staticProfile, verifyStaticDeployment, type StaticBuild } from "../src/lib/updates/vercel-static";
 import { nodeValidationRuntime } from "../src/lib/updates/node";
 import { runCommand } from "../src/lib/updates/process";
@@ -38,13 +37,6 @@ test("Statique Vercel : l’absence de runtime seule ne qualifie pas les sources
   assert.equal(maintenanceCapability(target, { ...evidence, source: { ...source, lock: null } }).status, "qualify");
   assert.equal(maintenanceCapability(target, { ...evidence, runtimes: ["edge"] }).status, "qualify");
   assert.equal(maintenanceCapability(target, { ...evidence, framework: "nextjs" }).status, "qualify");
-});
-
-test("Statique Vercel : Node est choisi pour le build isolé sans inventer une preuve de runtime serveur", async () => {
-  const capability = maintenanceCapability(target, { framework: "vite", runtimes: [], source: qualifySources(target, commit, ["package.json", "package-lock.json"], manifest), commit });
-  const plan = await nodeValidationPlan([{ ...target, capability }], [null], "24.22.1", async () => { throw Error("ne pas interroger un runtime inexistant"); });
-  assert.equal(plan.version, "24.22.1"); assert.equal(plan.managed.size, 0);
-  await assert.rejects(nodeValidationPlan([{ ...target, capability }, target], [null, null], "24.22.1"), /mesurée/);
 });
 
 test("Qualification statique : serveur, adaptateur SSR, sortie committée et sortie personnalisée demandent un autre parcours", () => {

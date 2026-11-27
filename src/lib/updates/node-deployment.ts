@@ -1,10 +1,10 @@
 import { stableVersion } from "./versions";
 import { deploymentEvidence } from "../connectors/railway-evidence";
-import { readRailwayInstance, vercelUpdateRequest } from "./providers";
+import { readRailwayInstance } from "./providers";
 import { ApiError } from "../http";
 import type { UpdateCheck, UpdateResult, UpdateStage, UpdateTarget } from "./types";
 import { readDockerNode, type DockerNodeProof } from "./docker-node";
-import { readVercelRuntime } from "./vercel-runtime";
+import { vercelNodeSuspended } from "./capabilities";
 
 export type NodeDeploymentReference = { deploymentId: string; commit?: string };
 type ActiveDeployment = { id: string; status: string; meta?: unknown };
@@ -42,7 +42,7 @@ export function deployedNodeCheck(target: UpdateTarget, reference: NodeDeploymen
   return { ...base, status: "passed", nodeEvidence: { version: expected, deploymentId: reference.deploymentId, imageDigest: evidence.imageDigest, source: "railpack", usage: evidence.staticSite ? "build" : "runtime" }, message: `Node ${expected} confirmé par le manifeste de construction de l’image active ${reference.deploymentId} (${evidence.staticSite ? "construction du site statique, sans runtime Node attesté" : "runtime déclaré"}). Cette attestation hébergeur n’est pas une commande exécutée dans le conteneur.` };
 }
 
-export async function verifyDeployedNode(target: UpdateTarget, reference: NodeDeploymentReference, expected: string, readers: { railway: typeof readRailwayInstance; vercel: typeof vercelUpdateRequest; runtime?: typeof readDockerNode; vercelRuntime?: typeof readVercelRuntime } = { railway: readRailwayInstance, vercel: vercelUpdateRequest }): Promise<UpdateCheck> {
+export async function verifyDeployedNode(target: UpdateTarget, reference: NodeDeploymentReference, expected: string, readers: { railway: typeof readRailwayInstance; runtime?: typeof readDockerNode } = { railway: readRailwayInstance }): Promise<UpdateCheck> {
   if (target.provider === "railway") {
     const { serviceInstance } = await readers.railway(target);
     if ((serviceInstance.rootDirectory || "").replace(/^\/+|\/+$/g, "") !== target.root.replace(/^\/+|\/+$/g, "")) return deployedNodeCheck(target, reference, expected, []);
@@ -66,13 +66,7 @@ export async function verifyDeployedNode(target: UpdateTarget, reference: NodeDe
       return { ...check, status: "blocked", nodeEvidence: undefined, message: `Node ${expected} non confirmé dans l’image déployée : ${error instanceof ApiError ? error.message : "la lecture du runtime a échoué"}` };
     }
   }
-  if (target.provider !== "vercel") return deployedNodeCheck(target, reference, expected, []);
-  const base = { tool: "Node" as const, phase: "after" as const, scope: target.root || "racine", checkedAt: new Date().toISOString(), findings: [] };
-  try {
-    const proof = await (readers.vercelRuntime || readVercelRuntime)(target, reference, { vercel: readers.vercel });
-    if (!stableVersion(expected) || proof.node !== expected) throw new ApiError(`Node ${expected} testé, Node ${proof.node} observé dans la fonction Vercel. Le correctif exécuté diffère ; validation non confirmée.`, 422);
-    return { ...base, status: "passed", nodeEvidence: { version: proof.node, deploymentId: proof.deploymentId, source: "vercel-function", usage: "runtime", projectId: proof.projectId, commit: proof.commit, region: proof.region }, message: `Node ${proof.node} mesuré par la sonde signée de la fonction Vercel (${proof.region}), liée au projet, au commit et au déploiement actif ${proof.deploymentId}. Le build, les fonctions Edge et toutes les répliques ne sont pas attestés par cette mesure.` };
-  } catch (error) { return { ...base, status: "blocked", message: `Node ${expected} non confirmé sur Vercel : ${error instanceof ApiError ? error.message : "preuve de runtime absente ou inexploitable"}` }; }
+  return { tool: "Node", phase: "after", scope: target.root || "racine", checkedAt: new Date().toISOString(), findings: [], status: "blocked", message: vercelNodeSuspended };
 }
 
 export async function confirmDeployedNode(target: UpdateTarget, result: UpdateResult, reference: NodeDeploymentReference, expected: string, progress: (stage: UpdateStage, message: string) => Promise<void>, verify = verifyDeployedNode) {
@@ -84,14 +78,8 @@ export async function confirmDeployedNode(target: UpdateTarget, result: UpdateRe
   if (check.status !== "passed") throw new ApiError(check.message, 422);
 }
 
-export async function preflightNodeRuntime(target: UpdateTarget, deploymentId: string, expected: string, vercelProbe = readVercelRuntime): Promise<UpdateCheck | null> {
-  if (target.provider === "vercel") {
-    const base = { tool: "Node" as const, phase: "before" as const, scope: target.root || "racine", checkedAt: new Date().toISOString(), findings: [] };
-    try {
-      const proof = await vercelProbe(target, { deploymentId });
-      return { ...base, status: "passed", nodeEvidence: { version: proof.node, deploymentId: proof.deploymentId, source: "vercel-function", usage: "runtime", projectId: proof.projectId, commit: proof.commit, region: proof.region }, message: `Sonde Vercel qualifiée sur le déploiement actuel : Node ${proof.node} mesuré. La version réellement testée sera contrôlée après déploiement ; dernière LTS publiée ${expected}.` };
-    } catch (error) { return { ...base, status: "blocked", message: `Sonde Vercel non qualifiée avant publication : ${error instanceof ApiError ? error.message : "preuve absente ou inexploitable"}. Aucun changement publié.` }; }
-  }
+export async function preflightNodeRuntime(target: UpdateTarget, deploymentId: string, expected: string): Promise<UpdateCheck | null> {
+  if (target.provider === "vercel") throw new ApiError(vercelNodeSuspended, 409);
   if (target.provider !== "railway") return null;
   const base = { tool: "Node" as const, phase: "before" as const, scope: target.root || "racine", checkedAt: new Date().toISOString(), findings: [] };
   try {

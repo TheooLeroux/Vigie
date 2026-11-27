@@ -1,18 +1,17 @@
 import { hostingControlIssue } from "../hosting-controls";
+import { suspendedVercelSibling } from "./source-impact";
 import { vercelState } from "../vercel";
 import { railwayState } from "../railway";
 import { projectHostingInstallations } from "../hosting-discovery";
 import { requireProject } from "../db";
 import { ApiError } from "../http";
 import { githubUpdateToken, repositoryAllowed } from "./github";
-import { readConfiguredUpdateTargets, readUpdateSource } from "./storage";
+import { readConfiguredUpdateTargets } from "./storage";
 import type { UpdateTarget } from "./types";
-import { wordpressAgentPackageVersion } from "./wordpress-agent-package";
 import { maintenanceCapability } from "./capabilities";
 import { readAutomaticControls } from "../automatic-control-storage";
 import type { AutomaticControl } from "../automatic-control-state";
 import type { ProjectObservationDetail } from "../types";
-import { agentHealthCurrent } from "./wordpress-agent-health";
 
 export function sourceRoot(value: string | null) {
   const root = (value || "").replace(/^\/+|\/+$/g, "");
@@ -25,11 +24,11 @@ export function updateScope(target: UpdateTarget) {
 export async function updateTargets(projectId: string, railwaySnapshot?: ReturnType<typeof railwayState>): Promise<UpdateTarget[]> {
   const project = await requireProject(projectId, "live");
   const [vercel, railway, hosting] = await Promise.all([vercelState(), railwaySnapshot ?? railwayState(), projectHostingInstallations(projectId)]);
-  const prepared = await prepareUpdateTargets({ project, vercel: vercel.projects.filter(item => item.projectId === projectId), railway: railway.projects.filter(item => item.projectId === projectId), hosting }, undefined, { verifyAgentOnCacheMiss: true });
-  return prepared.qualify(await readAutomaticControls(prepared.ids));
+  const prepared = await prepareUpdateTargets({ project, vercel: vercel.projects.filter(item => item.projectId === projectId), railway: railway.projects.filter(item => item.projectId === projectId), hosting });
+  return prepared.qualify(await readAutomaticControls(prepared.ids), vercel.projects);
 }
 
-export async function prepareUpdateTargets({ project, vercel = [], railway = [], hosting = [] }: ProjectObservationDetail, configuredTargets?: ReadonlySet<string>, { verifyAgentOnCacheMiss = false } = {}) {
+export async function prepareUpdateTargets({ project, vercel = [], railway = [], hosting = [] }: ProjectObservationDetail, configuredTargets?: ReadonlySet<string>) {
   const projectId = project.id;
   const configured = configuredTargets ?? (await readConfiguredUpdateTargets([projectId])).get(projectId)!;
   const targets: UpdateTarget[] = [];
@@ -47,32 +46,22 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
       targets.push({ id: `hosting:${item.id}`, projectId, name: item.domains[0] || project.name, provider: "o2switch", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: null, branch: null, root: item.documentRoot, url: item.domains[0] ? `https://${item.domains[0]}/` : null, mode: "archive", configured: true, unavailable: "Maintenance spécifique à qualifier.", capability: maintenanceCapability({ provider: "o2switch", repository: null, root: item.documentRoot, url: null, mode: "archive" }, { installation: item.kind }) });
       continue;
     }
-    const source = await readUpdateSource(`wordpress:${item.id}`);
-    const agent = source?.settings.localAgent;
-    const setup = source?.settings.agentInstallation;
-    const controlExpired = !!agent?.ready && agent.bundleVersion === wordpressAgentPackageVersion && (!setup || setup.state === "ready") &&
-      !item.ignored && !item.missingSince && (!!source?.settings.agentReportedFailure || !await agentHealthCurrent(item, agent, {
-        stateChangedAt: source?.settings.agentStateChangedAt, requestId: setup?.requestId,
-        installedAt: setup?.requestedAt, verifyOnMiss: verifyAgentOnCacheMiss,
-      }));
-    const setupMessage = setup?.state === "queued" ? setup.error || "L’installation automatique de l’agent est en attente." : setup?.state === "installing" ? "L’agent local s’installe automatiquement. Son démarrage est en cours de vérification." : setup?.state === "failed" ? setup.error || "L’installation automatique de l’agent sera réessayée." : controlExpired ? "Le contrôle de l’agent a expiré. La vérification et la réparation automatiques sont attendues." : agent && agent.bundleVersion !== wordpressAgentPackageVersion ? "L’agent est en attente de mise à niveau automatique." : null;
     let url = item.domains[0] ? `https://${item.domains[0]}/` : null;
     try {
       const home = new URL(item.inventory?.site?.home || "");
       if (home.protocol === "https:" && !home.username && !home.password && [...item.domains, ...item.aliases].includes(home.hostname)) url = home.href;
     } catch {}
-    targets.push({ id: `wordpress:${item.id}`, projectId, name: item.domains[0] || project.name, provider: "o2switch", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: null, branch: null, root: item.documentRoot, url, mode: "wordpress", configured: !!agent?.ready && (!setup || setup.state === "ready"), unavailable: item.missingSince ? "Installation non retrouvée." : setupMessage || (agent?.environment === "production" && process.env.VIGIE_WORDPRESS_AGENT_PRODUCTION_ENABLED !== "1" ? "Agent installé. Les mises à jour de production attendent la validation du pilote." : item.inventory?.site?.multisite ? "WordPress multisite : intervention spécifique nécessaire." : item.inventory?.configuration?.fileModsDisabled ? "Les mises à jour sont désactivées dans WordPress." : !agent?.ready ? "L’agent local doit être prêt avant la mise à jour." : null) });
-    if (item.ignored) targets[targets.length - 1].unavailable = "Installation exclue du suivi.";
-    else if (item.inventory?.collectionMode === "early") targets[targets.length - 1].unavailable = "Inventaire partiel : le chargement complet de WordPress n’est pas confirmé. Les autres services admissibles restent indépendants.";
+    targets.push({ id: `wordpress:${item.id}`, projectId, name: item.domains[0] || project.name, provider: "o2switch", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: null, branch: null, root: item.documentRoot, url, mode: "wordpress", configured: false, unavailable: null });
   }
-  function qualify(controls: ReadonlyMap<string, AutomaticControl>) {
+  function qualify(controls: ReadonlyMap<string, AutomaticControl>, fleet = vercel) {
     return targets.map(target => {
       const cached = controls.get(target.id);
       const v = vercel.find(item => item.connectionId === target.connectionId && item.id === target.remoteId);
       const r = railway.flatMap(item => item.connectionId === target.connectionId ? item.services : []).find(item => item.id === target.remoteId && item.environmentId === target.environmentId);
       const evidence = r?.activeDeployments[0]?.evidence;
-      const capability = target.capability || maintenanceCapability(target, target.mode === "wordpress" ? { installation: "wordpress" } : v ? { framework: v.production?.framework || v.framework, runtimes: v.production?.analysis?.status === "observed" ? v.production.analysis.runtimes.map(item => item.name) : undefined, commit: v.production?.commit, source: cached?.sourceQualification } : { framework: evidence?.framework, staticSite: evidence?.staticSite, image: r?.image, cron: r?.cronSchedule, commit: evidence?.commit, source: cached?.sourceQualification });
-      return { ...target, capability, unavailable: project.lifecycle !== "active" ? "Projet archivé." : capability.status !== "automatic" ? capability.reason : target.unavailable || (!target.url && capability.adapter !== "node-worker" && capability.adapter !== "railway-image" ? "Renseignez une URL pour vérifier le site après publication." : !target.configured ? "Configurez l’accès de mise à jour une première fois." : target.mode === "git" ? !target.branch ? "Synchronisez l’hébergement pour identifier la branche de production." : !repositoryAllowed(target.repository!) || !githubUpdateToken(target.repository!) ? "Autorisez ce dépôt dans les accès de mise à jour GitHub." : null : target.mode === "archive" && !configured.has(target.id) ? "Ajoutez les sources du projet une première fois." : null) };
+      const capability = target.capability || maintenanceCapability(target, target.mode === "wordpress" ? { installation: "wordpress" } : v ? { framework: v.production?.framework || v.framework, runtimes: v.production?.analysis?.status === "observed" && !v.production.analysis.truncated && !v.production.analysis.refreshFailed ? v.production.analysis.runtimes.map(item => item.name) : undefined, commit: v.production?.commit, source: cached?.sourceQualification } : { framework: evidence?.framework, staticSite: evidence?.staticSite, image: r?.image, cron: r?.cronSchedule, commit: evidence?.commit, source: cached?.sourceQualification });
+      const sibling = capability.status === "automatic" && suspendedVercelSibling(target, fleet);
+      return { ...target, capability, unavailable: project.lifecycle !== "active" ? "Projet archivé." : capability.status !== "automatic" ? capability.reason : sibling ? `Publication suspendue. La branche déploie aussi ${sibling.name} sur Vercel.` : target.unavailable || (!target.url && capability.adapter !== "node-worker" && capability.adapter !== "railway-image" ? "Renseignez une URL pour vérifier le site après publication." : !target.configured ? "Configurez l’accès de mise à jour une première fois." : target.mode === "git" ? !target.branch ? "Synchronisez l’hébergement pour identifier la branche de production." : !repositoryAllowed(target.repository!) || !githubUpdateToken(target.repository!) ? "Autorisez ce dépôt dans les accès de mise à jour GitHub." : null : target.mode === "archive" && !configured.has(target.id) ? "Ajoutez les sources du projet une première fois." : null) };
     });
   }
   return { ids: targets.map(target => target.id), targets, qualify };

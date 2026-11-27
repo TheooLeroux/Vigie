@@ -5,7 +5,6 @@ import { compareAdvisoryVersions, freeWordPressFindings, freeWordPressScanner, s
 import { wordpressPlanSchema } from "../src/lib/updates/wordpress-security";
 import { securityCheck, requireSecurityPass, requireZeroFinalFindings } from "../src/lib/updates/security";
 import type { UpdateResult } from "../src/lib/updates/types";
-import { assertManagedAgentFile, agentFileHash } from "../src/lib/updates/wordpress-agent-package";
 
 const plan = () => wordpressPlanSchema.parse({ wordpress: { current: "6.8.3", target: "7.1.3", requiresPhp: "8.1" }, php: "8.2.35", plugins: [{ slug: "example", current: "1", target: "2", requiresPhp: "8.1", requiresWordPress: "6.8" }], themes: [{ slug: "custom-child", current: "", target: "", requiresPhp: "", requiresWordPress: "" }, { slug: "integer-theme", current: "27", target: "27", requiresPhp: "", requiresWordPress: "" }] });
 const report = (plugin = "example", vulnerabilities: unknown[] | null = []) => ({ error: 0, updated: "1792736835", data: { plugin, name: "Example", link: `https://wordpress.org/plugins/${plugin}/`, closed: 0, vulnerability: vulnerabilities } });
@@ -89,29 +88,4 @@ test("PHP en lecture seule : seules les propositions compatibles sont conservée
   assert.deepEqual(selected.themes, input.themes);
   assert.ok(selected.warnings.some(warning => warning.includes("fourni par l’hébergement")));
   assert.throws(() => wordpressPlanSchema.parse({ ...input, themes: [{ ...input.themes[0], target: "1.0" }] }));
-});
-
-test("Agent géré : migration de fichiers connus, refus d’un autre propriétaire et des fichiers altérés", () => {
-  const oldWorker = "known old worker", oldPlan = "known old plan", base = { protocol: "vigie-local-v1", root: "/home/fixture/site", secret: "a".repeat(64), phpBinary: "/opt/alt/php82/usr/bin/php", wpBinary: "/usr/local/bin/wp", environment: "production" };
-  const old = JSON.stringify({ ...base, workerSha256: agentFileHash(oldWorker), planSha256: agentFileHash(oldPlan) });
-  const next = JSON.stringify({ ...base, workerSha256: agentFileHash("new worker"), planSha256: agentFileHash("new plan") });
-  const hashes = { "agent.php": agentFileHash(oldWorker), "plan.php": agentFileHash(oldPlan) };
-  assert.doesNotThrow(() => assertManagedAgentFile("agent.php", oldWorker, "new worker", next, hashes));
-  assert.doesNotThrow(() => assertManagedAgentFile("config.json", old, next, next, hashes));
-  assert.throws(() => assertManagedAgentFile("agent.php", oldWorker + " altered", "new worker", next, hashes), /aucun écrasement/);
-  assert.throws(() => assertManagedAgentFile("config.json", JSON.stringify({ ...JSON.parse(old), secret: "b".repeat(64) }), next, next, hashes), /aucun écrasement/);
-});
-
-test("Agent géré : paquet v2 publié et lanceur CRLF reconnus sans accepter de fichier altéré", () => {
-  const base = {
-    protocol: "vigie-local-v1", root: "/home/test/site", secret: "a".repeat(64),
-    phpBinary: "/opt/alt/php82/usr/bin/php", wpBinary: "/usr/local/bin/wp",
-    environment: "production", workerSha256: "b".repeat(64), planSha256: "c".repeat(64),
-  };
-  const old = { ...base, workerSha256: "5ec8a854463572ceb3445b0b9fe80e74d8e74347082adc6dc3714c3d22340a6b", planSha256: "fdb815406033d479c048a9de6aee4d009ddde724d24808efb2e733bb43b5646c" };
-  const next = JSON.stringify(base);
-  assert.doesNotThrow(() => assertManagedAgentFile("config.json", JSON.stringify(old), next, next));
-  assert.throws(() => assertManagedAgentFile("config.json", JSON.stringify({ ...old, secret: "d".repeat(64) }), next, next), /aucun écrasement/);
-  assert.doesNotThrow(() => assertManagedAgentFile("bootstrap.php", "a\r\nb\r\n", "a\nb\n", next));
-  assert.throws(() => assertManagedAgentFile("bootstrap.php", "a\r\nc\r\n", "a\nb\n", next), /aucun écrasement/);
 });

@@ -73,24 +73,25 @@ test("Node déployé : Docker sans attestation et Vercel limité à une majeure 
   const docker = active();
   delete (docker.meta as { railpackInfo?: unknown }).railpackInfo;
   assert.equal(deployedNodeCheck({ ...target, builder: "DOCKERFILE" }, reference, expected, [docker]).status, "blocked");
-  const check = await verifyDeployedNode({ ...target, provider: "vercel" }, reference, expected, { railway: async () => { throw Error("wrong provider"); }, vercel: async () => ({ nodeVersion: "24.x", targets: { production: { id } } }) });
+  const check = await verifyDeployedNode({ ...target, provider: "vercel" }, reference, expected, { railway: async () => { throw Error("wrong provider"); } });
   assert.equal(check.status, "blocked");
   assert.match(check.message, /Vercel/);
 });
 
 test("Node déployé : le lecteur vérifie l’instance active, pas simplement le dernier build", async () => {
-  const check = await verifyDeployedNode(target, reference, expected, { railway: async () => ({ serviceInstance: { rootDirectory: "/server", latestDeployment: active(), activeDeployments: [active("24.21.0")] } }), vercel: async () => { throw Error("wrong provider"); } });
+  const check = await verifyDeployedNode(target, reference, expected, { railway: async () => ({ serviceInstance: { rootDirectory: "/server", latestDeployment: active(), activeDeployments: [active("24.21.0")] } }) });
   assert.equal(check.status, "blocked");
   const root = { ...target, root: "" }, deployment = active();
   deployment.meta.rootDirectory = "";
-  const verified = await verifyDeployedNode(root, reference, expected, { railway: async () => ({ serviceInstance: { rootDirectory: null, activeDeployments: [deployment] } }), vercel: async () => { throw Error("wrong provider"); }, runtime: async () => ({ deploymentId: id, imageDigest: deployment.meta.imageDigest, instances: [{ id: "replica", node: expected, running: [expected] }] }) });
+  const verified = await verifyDeployedNode(root, reference, expected, { railway: async () => ({ serviceInstance: { rootDirectory: null, activeDeployments: [deployment] } }), runtime: async () => ({ deploymentId: id, imageDigest: deployment.meta.imageDigest, instances: [{ id: "replica", node: expected, running: [expected] }] }) });
   assert.equal(verified.status, "passed");
 });
 
 test("Node : un forçage hébergeur imprécis ou ancien est refusé avant toute publication", async () => {
   const readers = (variables: Record<string, string>) => ({
+    vercel: async () => { throw Error("wrong provider"); },
     instance: async () => ({ service: { projectId: "remote-project" }, serviceInstance: { rootDirectory: "/server", builder: "RAILPACK", source: { repo: "owner/app" }, latestDeployment: active(), activeDeployments: [active()] } }),
-    railway: async () => ({ variables }), vercel: async () => { throw Error("wrong provider"); },
+    railway: async () => ({ variables }),
   });
   assert.equal(await providerPreflight(target, expected, readers({})), id);
   assert.equal(await providerPreflight(target, expected, readers({ RAILPACK_NODE_VERSION: expected })), id);

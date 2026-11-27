@@ -20,13 +20,6 @@ import { refreshExpiredWordPressCatalogs } from "./connectors/wordpress-catalog"
 import { enrichPhpRelease } from "./connectors/php-releases";
 import type { HostingInstallationView, SiteInventory, Project } from "./types";
 const running = new Set<string>();
-async function enqueueLocalAgent(id: string) {
-  try { await (await import("./updates/wordpress-agent-setup")).requestAgentInstallation(id); }
-  catch {
-    const site = await hostingInstallation(id);
-    await log("live", "hosting.agent_queue_failed", "La préparation automatique de l’agent sera réessayée au prochain contrôle.", site.project?.id || null);
-  }
-}
 type ObserverRow = { secret_cipher: string; data: string };
 async function observerRow(id: string) {
   return (await (await hostingStorage())
@@ -195,7 +188,6 @@ export async function collectHostingInventories(
                 collectionId,
               ));
             });
-            if (item.project && !options.readOnlyProjectId) await enqueueLocalAgent(item.id);
             success++;
           } finally { await release(); }
         }
@@ -254,7 +246,6 @@ export async function provisionLinkedObservers(
       });
     }
   }
-  for (const site of (await hostingDiscovery(connectionId)).installations.filter(i => i.kind === "wordpress" && i.project?.lifecycle === "active" && !i.ignored && !i.missingSince)) await enqueueLocalAgent(site.id);
   return { discovery: (await hostingDiscovery(connectionId)), issues };
 }
 export async function provisionLinkedObserver(
@@ -275,7 +266,6 @@ export async function provisionLinkedObserver(
   } catch (error) {
     (await recordObserverFailure(id, error));
   }
-  await enqueueLocalAgent(id);
 }
 export async function observerPlan(id: string) {
   const item = (await hostingInstallation(id));

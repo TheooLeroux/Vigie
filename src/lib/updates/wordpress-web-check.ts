@@ -4,10 +4,9 @@ import { ApiError } from "../http";
 import { hostingInstallation } from "../hosting-discovery";
 import { collectHostingInventories } from "../hosting-inventory";
 import { observationIsFresh } from "../observation-freshness";
-import { checkPublicSite } from "./providers";
 import type { UpdateTarget } from "./types";
 
-export const wordpressWebCheckBody = z.object({ installationId: z.string().uuid(), action: z.enum(["observe", "inventory", "preflight", "postflight"]) }).strict();
+export const wordpressWebCheckBody = z.object({ installationId: z.string().uuid(), action: z.literal("observe") }).strict();
 type WebCheck = z.infer<typeof wordpressWebCheckBody>;
 type WebCheckTarget = Pick<UpdateTarget, "remoteId"> | Pick<UpdateTarget, "remoteId" | "projectId" | "connectionId" | "root">;
 function signingKey() {
@@ -35,33 +34,30 @@ async function requireWebCheckSite(installationId: string, expected?: WebCheckTa
 export async function runWordPressWebCheck(input: WebCheck, expected?: WebCheckTarget) {
   const site = await requireWebCheckSite(input.installationId, expected);
   const binding = { remoteId: site.id, projectId: site.project.id, connectionId: site.connectionId, root: site.documentRoot };
-  let url = `https://${site.domains[0]}/`;
-  try { const home = new URL(site.inventory?.site?.home || ""); if (home.protocol === "https:" && !home.username && !home.password && [...site.domains, ...site.aliases].includes(home.hostname)) url = home.href; } catch {}
-  if (input.action === "preflight" || input.action === "postflight") await checkPublicSite(url);
-  const collected = await collectHostingInventories(site.connectionId, fetch, fetch, site.id, undefined, { readOnlyProjectId: input.action === "observe" ? site.project.id : undefined, origin: input.action === "observe" ? "workflow" : undefined });
+  const collected = await collectHostingInventories(site.connectionId, fetch, fetch, site.id, undefined, { readOnlyProjectId: site.project.id, origin: "workflow" });
   const fresh = (await requireWebCheckSite(site.id, binding)).inventory;
-  if (input.action === "observe" && (collected.deferred || collected.failed)) {
+  if (collected.deferred || collected.failed) {
     return { ok: false as const, installationId: site.id, outcome: collected.deferred ? "deferred" as const : collected.opened ? "opened" as const : "known" as const };
   }
   if (!collected.success || !fresh?.observedAt || fresh.error || !observationIsFresh(fresh.observedAt, 5 * 60_000)) throw new ApiError(fresh?.error || "L’inventaire WordPress récent n’a pas pu être confirmé.", 502);
   return { ok: true as const, installationId: site.id, observedAt: fresh.observedAt };
 }
 
-/** Web checks and managed observer recovery go through Vigie when runner IPs are filtered. */
-export async function refreshWordPressWeb(target: WebCheckTarget, action: WebCheck["action"]) {
+/** WordPress observations go through Vigie when runner IPs are filtered. */
+export async function refreshWordPressWeb(target: WebCheckTarget) {
   const origin = process.env.VIGIE_WORDPRESS_CONTROL_URL;
   if (!origin) {
-    const result = await runWordPressWebCheck({ installationId: target.remoteId, action }, target);
+    const result = await runWordPressWebCheck({ installationId: target.remoteId, action: "observe" }, target);
     return result.outcome ?? "checked";
   }
   const base = new URL(origin);
   if (base.protocol !== "https:" || base.username || base.password || (base.port && base.port !== "443")) throw new ApiError("Adresse du contrôle web Vigie invalide.");
   if ("projectId" in target) await requireWebCheckSite(target.remoteId, target);
-  const body = JSON.stringify(wordpressWebCheckBody.parse({ installationId: target.remoteId, action })), timestamp = String(Math.floor(Date.now() / 1000));
+  const body = JSON.stringify(wordpressWebCheckBody.parse({ installationId: target.remoteId, action: "observe" })), timestamp = String(Math.floor(Date.now() / 1000));
   const response = await fetch(new URL("/api/maintenance/wordpress", base), { method: "POST", headers: { "Content-Type": "application/json", "X-Vigie-Time": timestamp, "X-Vigie-Signature": wordpressWebSignature(body, timestamp) }, body, redirect: "error", signal: AbortSignal.timeout(180_000) });
   if (!response.ok) throw new ApiError("Le contrôle web depuis Vigie n’a pas pu être confirmé. Aucune nouvelle modification autorisée.", 502);
   const bodyResult = await response.json();
-  if (action === "observe" && bodyResult?.ok === false && bodyResult.installationId === target.remoteId)
+  if (bodyResult?.ok === false && bodyResult.installationId === target.remoteId)
     return z.enum(["opened", "known", "deferred"]).parse(bodyResult.outcome);
   const result = z.object({ ok: z.literal(true), installationId: z.string().uuid(), observedAt: z.string() }).parse(bodyResult);
   if (result.installationId !== target.remoteId || !Number.isFinite(Date.parse(result.observedAt)) || Math.abs(Date.now() - Date.parse(result.observedAt)) > 5 * 60_000) throw new ApiError("Réponse du contrôle web Vigie non admissible.", 502);

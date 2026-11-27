@@ -10,7 +10,7 @@ export function claimScheduledMaintenance(source: "primary" | "fallback") {
 }
 
 const cycleJobs = [
-  "agents", "wordpress-observations", "wordpress-security",
+  "wordpress-observations", "wordpress-security",
   "observations (o2switch)", "observations (railway)", "observations (vercel)",
   "providers (railway)", "providers (vercel)",
 ];

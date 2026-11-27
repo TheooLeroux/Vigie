@@ -55,7 +55,6 @@ export type WordPressLicense = { component: "wp-rocket" | "Divi"; status: "activ
 export type WordPressMaintenanceSettings = {
   targetId: string;
   licenses?: { checkedAt: string; items: WordPressLicense[] };
-  removablePlugins: { slug: string; allowed: boolean; listedAsClosed: boolean }[];
 };
 export type WordPressManualUpdate = { package: string; version: string; target?: string; reason: string; action: string; closed?: true };
 export type ManagedNode = { provider: "vercel"; version: string; latestLts: string; branchLatest?: string; migrationAvailable?: boolean; updatePending: boolean; securityUpdate: boolean | null; checkedAt: string };
@@ -117,21 +116,6 @@ export type UpdateState = {
   runs: UpdateRun[];
 };
 export type SourceSettings = {
-  agentReportedFailure?: string;
-  agentStateChangedAt?: string;
-  wordpressAutoRemoval?: { projectId: string; root: string; slugs: string[] };
-  agentInstallation?: {
-    requestId: string;
-    root: string;
-    connectionId: string;
-    state: "queued" | "installing" | "failed" | "ready";
-    attempts: number;
-    requestedAt: string;
-    dispatchedAt?: string;
-    leaseUntil?: string;
-    nextAttemptAt?: string;
-    error?: string;
-  };
   localAgent?: import("./wordpress-agent").LocalAgentSettings;
   archive?: string;
   filename?: string;

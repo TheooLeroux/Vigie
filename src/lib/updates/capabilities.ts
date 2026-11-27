@@ -43,10 +43,13 @@ export function matchingQualification(raw: unknown, repository: string | null, r
   return parsed.success && parsed.data.repository === repository && parsed.data.root === root && parsed.data.commit === commit ? parsed.data : null;
 }
 type Evidence = { framework?: string | null; runtimes?: string[]; staticSite?: boolean; image?: string | null; cron?: string | null; installation?: string; commit?: string | null; source?: unknown };
+export const wordpressSuspended = "Mises à jour WordPress sur o2switch suspendues. L’inventaire reste disponible.";
+export const vercelNodeSuspended = "Mises à jour Node serveur sur Vercel suspendues. Le déploiement reste suivi.";
+
 export function maintenanceCapability(target: Pick<UpdateTarget, "provider" | "repository" | "root" | "url" | "mode">, evidence: Evidence): MaintenanceCapability {
   const result = (family: MaintenanceCapability["family"], workload: MaintenanceCapability["workload"], adapter: MaintenanceCapability["adapter"], status: MaintenanceCapability["status"], label: string, reason: string): MaintenanceCapability => ({ family, workload, adapter, status, label, reason });
   if (evidence.installation) {
-    if (evidence.installation === "wordpress") return result("wordpress", "web", "wordpress", "automatic", "WordPress", "Cœur et extensions admissibles ; composants conservés traités séparément.");
+    if (evidence.installation === "wordpress") return result("wordpress", "web", null, "manual", "WordPress", wordpressSuspended);
     const family = evidence.installation === "dolibarr" ? "dolibarr" : ["static", "next-static"].includes(evidence.installation) ? "static" : evidence.installation === "php" ? "php" : "unknown";
     return result(family, family === "static" ? "static" : "web", null, "manual", family === "dolibarr" ? "Dolibarr" : family === "static" ? "Fichiers statiques" : "Application à qualifier", "Cette application reste inventoriée ; sa maintenance demande un parcours dédié. Les autres services compatibles peuvent être traités.");
   }
@@ -68,6 +71,7 @@ export function maintenanceCapability(target: Pick<UpdateTarget, "provider" | "r
     return result("node", "static", null, "qualify", "Construction statique à qualifier", "Le contrôle des sources doit confirmer le verrou, le script build et un framework statique pris en charge ; l’absence de fonction observée ne suffit pas.");
   }
   if (!target.url && target.provider === "railway") return source?.scripts.includes("start") ? result("node", "worker", "node-worker", "automatic", "Traitement Node en arrière-plan", "Tests isolés et processus Node du déploiement contrôlés ; les résultats métier demandent un contrôle dédié.") : result("node", "worker", null, "qualify", "Traitement en arrière-plan à qualifier", "La source, le verrou et les scripts start et test ou build doivent être identifiés avant la maintenance sans page HTTP.");
+  if (target.provider === "vercel") return result("node", "web", null, "manual", "Node serveur Vercel", vercelNodeSuspended);
   return result("node", "web", "node-web", "automatic", "Application Node web", "Dépendances, tests, déploiement, runtime Node et réponse HTTPS contrôlés.");
 }
 export function allowsAutomaticMaintenance(target: UpdateTarget) { return !target.unavailable && (!target.capability || target.capability.status === "automatic" && !!target.capability.adapter); }

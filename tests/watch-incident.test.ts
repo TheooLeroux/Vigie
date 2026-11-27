@@ -56,7 +56,8 @@ test("Les ouvertures découvertes hors GitHub sont réclamées une fois dans leu
 test("Le workflow séquence les dépendances WordPress et garde les pannes d’exécution visibles", async () => {
   const workflow = parse(await readFile(".github/workflows/vigie-wordpress-agents.yml", "utf8"));
   assert.equal(workflow.on.schedule[0].cron, "2-59/5 * * * *");
-  for (const id of ["agents", "wordpress-security"]) assert.ok(workflow.jobs[id].needs.includes("wordpress-observations"));
+  assert.equal(workflow.jobs.agents, undefined);
+  assert.ok(workflow.jobs["wordpress-security"].needs.includes("wordpress-observations"));
   for (const id of ["wordpress-security", "providers"]) {
     const steps = workflow.jobs[id].steps;
     assert.match(steps.find((s: { id?: string }) => s.id === "scanners").if, /steps\.plan\.outcome == 'success'/);

@@ -10,7 +10,7 @@ import { backupHostingInstallations } from "../src/lib/hosting-discovery";
 import { hostingConnections } from "../src/lib/hosting-connections";
 import { claimBackupAccount, cleanupAbandonedBackupUploads, runBackup, verifyBackupRoundtrip } from "../src/lib/backups";
 import { runCommand } from "../src/lib/updates/process";
-import { shellQuote } from "../src/lib/updates/wordpress";
+import { shellQuote } from "../src/lib/shell-quote";
 import { allowBackupSsh } from "./backup-o2switch-firewall";
 
 const maxCaptureBytes = 20 * 1024 ** 3;

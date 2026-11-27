@@ -1,7 +1,7 @@
 import type { SiteInventory } from "../types";
 import { manualPluginAction, manualThemeAction } from "../wordpress-component-policy";
 import { securityCheck } from "./security";
-import type { SecurityFinding, SourceSettings, UpdateCheck, UpdateResult, UpdateTarget, WordPressManualUpdate } from "./types";
+import type { SecurityFinding, UpdateCheck, UpdateResult, WordPressManualUpdate } from "./types";
 import type { WordPressUpdatePlan } from "./wordpress-security";
 
 // Retention applies only to the exact package/version left unchanged by this plan.
@@ -38,16 +38,6 @@ export function recordWordPressManualUpdates(result: UpdateResult, plan: WordPre
   for (const item of inventory.plugins.filter(item => item.mustUse && item.slug !== "vigie-observer")) add({ package: `mu-plugins/${item.slug}`, version: item.version || "inconnue", reason: "Extension obligatoire ou code personnalisé, hors des mises à jour automatiques et du catalogue de sécurité.", action: "Faire vérifier et livrer ce code par son développeur ; conserver une copie des sources et tester les fonctions concernées." });
   if (plan.wordpress.current === plan.wordpress.target && (plan.wordpress.manualReason || plan.warnings.some(warning => warning.startsWith("WordPress ")) || findings.some(finding => finding.package === "wordpress/wordpress"))) add({ package: "wordpress/wordpress", version: plan.wordpress.current, reason: plan.wordpress.manualReason || "Aucune mise à jour automatique du cœur validée ; prérequis ou correctif à vérifier.", action: "Préparer une copie de test et vérifier la compatibilité PHP, WordPress et extensions avant intervention." });
   result.manualUpdates = items;
-}
-
-export function allowedWordPressRemovals(target: UpdateTarget, settings?: SourceSettings) {
-  const policy = settings?.wordpressAutoRemoval;
-  return policy && policy.projectId === target.projectId && policy.root === target.root ? policy.slugs : [];
-}
-
-export function selectWordPressRemovals(plan: WordPressUpdatePlan, allowed: readonly string[]) {
-  const required = new Set([...(plan.removalDependencies || []), ...plan.plugins.flatMap(item => item.requiresPlugins)].map(slug => slug.toLowerCase()));
-  return plan.plugins.filter(item => item.closed && item.current === item.target && allowed.includes(item.slug) && !required.has(item.slug.toLowerCase())).map(item => item.slug);
 }
 
 export function wordpressCompletionMessage(result: UpdateResult, changed: boolean) {

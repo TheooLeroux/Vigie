@@ -99,35 +99,14 @@ export function UpdateProgress({ run }: { run: UpdateRun }) {
 }
 const wordpressLicenseLabels = { active: "Active", expired: "Expirée", disconnected: "À connecter dans WordPress", unknown: "À vérifier" };
 
-function WordPressSettings({ settings, projectId, request, refresh, disabled }: {
-  settings: WordPressMaintenanceSettings; projectId: string; request: Request; refresh: () => Promise<UpdateState>; disabled: boolean;
-}) {
-  const [saving, setSaving] = useState(false), [error, setError] = useState("");
-  async function save(slug: string, allowed: boolean) {
-    setSaving(true); setError("");
-    try {
-      await request(`updates/${projectId}/wordpress-removal`, "POST", { targetId: settings.targetId, slug, allowed });
-      await refresh();
-    } catch (error) { setError(error instanceof Error ? error.message : "Autorisation non enregistrée."); }
-    finally { setSaving(false); }
-  }
+function WordPressSettings({ settings }: { settings: WordPressMaintenanceSettings }) {
   const licenses = settings.licenses;
   return <div className="updates-details">
     <strong>Licences WordPress</strong>
     {licenses?.items.length ? <>
       {licenses.items.map(item => <p key={item.component}>{item.component === "wp-rocket" ? "WP Rocket" : "Divi"} · <strong>{wordpressLicenseLabels[item.status]}</strong></p>)}
       <small>Vérifiées le {formatDate(licenses.checkedAt)}. Les licences se gèrent dans WordPress.</small>
-    </> : <p>{licenses ? "Aucune licence WP Rocket ou Divi détectée." : "États WP Rocket et Divi disponibles après le prochain contrôle de maintenance."}</p>}
-    <p><strong>Retrait automatique des extensions</strong></p>
-    {settings.removablePlugins.length ? <>
-      <p>Vérifiez que le site n’utilise plus l’extension avant d’autoriser son retrait. Vigie la désactivera et supprimera ses fichiers pendant une prochaine maintenance si elle est toujours fermée sur WordPress.org.</p>
-      {settings.removablePlugins.map(plugin => <p key={plugin.slug}><label>
-        <input type="checkbox" checked={plugin.allowed} disabled={saving || disabled || !plugin.allowed && !plugin.listedAsClosed}
-          onChange={event => void save(plugin.slug, event.currentTarget.checked)} /> Autoriser le retrait de <code>{plugin.slug}</code>
-        {!plugin.listedAsClosed && " · Fermeture ou présence à reconfirmer"}
-      </label></p>)}
-    </> : <p>Aucune extension fermée détectée dans le dernier relevé disponible.</p>}
-    {error && <p role="alert" className="updates-error">{error}</p>}
+    </> : <p>{licenses ? "Aucune licence WP Rocket ou Divi détectée." : "Aucun relevé de licences disponible."}</p>}
   </div>;
 }
 
@@ -136,29 +115,21 @@ function SourceSetup({ target, projectId, request, onSaved }: { target: UpdateTa
   return <form className="updates-setup" onSubmit={async event => {
     event.preventDefault(); setBusy(true); setError("");
     try {
-      let payload: Record<string, unknown> = { targetId: target.id };
-      if (target.mode === "archive") {
-        if (!file || file.size > 2_000_000) throw new Error("Choisissez un ZIP de moins de 2 Mo, sans node_modules, fichiers .env ni clés privées.");
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        let binary = "";
-        for (const byte of bytes) binary += String.fromCharCode(byte);
-        payload = { ...payload, archive: btoa(binary), filename: file.name };
-      } else payload = { ...payload, localAgent: true };
-      await request(`updates/${projectId}/source`, "POST", payload);
+      if (!file || file.size > 2_000_000) throw new Error("Choisissez un ZIP de moins de 2 Mo, sans node_modules, fichiers .env ni clés privées.");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      await request(`updates/${projectId}/source`, "POST", { targetId: target.id, archive: btoa(binary), filename: file.name });
       setFile(null);
       await onSaved();
     } catch (error) { setError(error instanceof Error ? error.message : "Configuration non enregistrée."); }
     finally { setBusy(false); }
   }}>
-    {target.mode === "archive" ? <>
-      <p>Ajoutez les sources complètes : package.json, fichier de verrouillage et code, avec le répertoire {target.root || "racine"}. Vigie conservera ensuite les sources actualisées pour les prochaines mises à jour. Réimportez-les après une modification externe du code.</p>
-      <label>Sources du projet — ZIP, 2 Mo maximum<input type="file" accept=".zip,application/zip" onChange={event => setFile(event.target.files?.[0] || null)} required /></label>
-      <a className="text-button" href={`/api/updates/${projectId}/source?targetId=${encodeURIComponent(target.id)}`}><Download size={13} /> Télécharger les sources conservées</a>
-    </> : <>
-      <p>L’agent local est installé automatiquement avec la connexion o2switch déjà enregistrée, sur les sites existants et lors de l’ajout d’un nouveau WordPress. Son démarrage est vérifié avant de rendre la maintenance disponible. Aucune mise à jour n’est lancée pendant cette installation.</p>
-    </>}
+    <p>Ajoutez les sources complètes : package.json, fichier de verrouillage et code, avec le répertoire {target.root || "racine"}. Vigie conservera ensuite les sources actualisées pour les prochaines mises à jour. Réimportez-les après une modification externe du code.</p>
+    <label>Sources du projet — ZIP, 2 Mo maximum<input type="file" accept=".zip,application/zip" onChange={event => setFile(event.target.files?.[0] || null)} required /></label>
+    <a className="text-button" href={`/api/updates/${projectId}/source?targetId=${encodeURIComponent(target.id)}`}><Download size={13} /> Télécharger les sources conservées</a>
     {error && <p role="alert" className="updates-error">{error}</p>}
-    <button className="button secondary" disabled={busy}>{busy ? "Demande en cours…" : target.mode === "wordpress" ? "Réessayer l’installation automatique" : "Enregistrer la configuration"}</button>
+    <button className="button secondary" disabled={busy}>{busy ? "Demande en cours…" : "Enregistrer la configuration"}</button>
   </form>;
 }
 export function MaintenanceDetails({ label, status, warning, children }: {
@@ -309,10 +280,10 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
             {hostingError && <p role="alert" className="updates-error">{hostingError}</p>}
           </div>
         </details>}
-        <p className="updates-note">Les versions majeures sont incluses si leur validation réussit. {state?.targets.some(target => target.mode === "wordpress") && "L’agent installe les mises à jour officielles compatibles de WordPress, des extensions et des thèmes. Les sauvegardes sont gérées dans Backup. PHP reste géré par l’hébergeur."}</p>
+        <p className="updates-note">Les versions majeures sont incluses si leur validation réussit.</p>
         {state?.targets.map(target => {
           const wordpressSettings = state.wordpressSettings?.find(item => item.targetId === target.id);
-          return <div className="updates-target" key={target.id}><strong>{target.name}</strong><p>{target.provider} · {target.mode === "git" ? "Sources GitHub" : target.mode === "archive" ? "Sources sans Git" : target.mode === "image" ? "Image officielle Railway" : "WordPress"}</p><p>{target.unavailable || "Prêt pour la mise à jour."}</p>{wordpressSettings && <WordPressSettings settings={wordpressSettings} projectId={projectId} request={request} refresh={refresh} disabled={!!active || assessmentActive || blocked.has(target.id)} />}{target.mode !== "git" && target.mode !== "image" && !(target.provider === "o2switch" && target.mode !== "wordpress") && !active && <details><summary>{target.mode === "wordpress" ? "Installation automatique de l’agent" : target.configured ? "Sources et accès" : "Configurer une première fois"}</summary><SourceSetup target={target} projectId={projectId} request={request} onSaved={async () => { await refresh(); }} /></details>}</div>;
+          return <div className="updates-target" key={target.id}><strong>{target.name}</strong><p>{target.provider} · {target.mode === "git" ? "Sources GitHub" : target.mode === "archive" ? "Sources sans Git" : target.mode === "image" ? "Image officielle Railway" : "WordPress"}</p><p>{target.unavailable || "Prêt pour la mise à jour."}</p>{wordpressSettings && <WordPressSettings settings={wordpressSettings} />}{target.mode === "archive" && target.capability?.status === "automatic" && !active && <details><summary>{target.configured ? "Sources et accès" : "Configurer une première fois"}</summary><SourceSetup target={target} projectId={projectId} request={request} onSaved={async () => { await refresh(); }} /></details>}</div>;
         })}
         <p className="updates-note">Les tests automatiques et le contrôle HTTPS ne garantissent pas tous les parcours métier. Une restauration de base de données n’est jamais lancée automatiquement.</p>
       </MaintenanceDetails>}

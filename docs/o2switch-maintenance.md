@@ -1,5 +1,8 @@
 # Maintenance o2switch et WordPress
 
+**Parcours historique.** La maintenance WordPress est suspendue dans Vigie. Cette page conserve les résultats et les procédures du pilote antérieur.
+
+
 ## Composants conservés sans bloquer les autres mises à jour
 
 Un composant privé, personnalisé, sans version exploitable, sans catalogue reconnu ou incompatible est conservé. La maintenance poursuit les mises à jour admissibles des autres composants. Le résultat conserve une liste structurée `manualUpdates` avec le composant, la version relevée, la version disponible lorsqu’elle est connue, le motif et l’intervention attendue. L’interface présente cette liste directement sous la progression, même si le compte rendu est replié. Le résumé indique « composants à traiter manuellement » ; il ne confirme pas que tout le site est à jour.

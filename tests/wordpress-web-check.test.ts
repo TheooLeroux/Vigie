@@ -11,7 +11,7 @@ import { POST } from "../src/app/api/maintenance/wordpress/route";
 
 process.env.VIGIE_CONNECTOR_ENCRYPTION_KEY = randomBytes(32).toString("hex");
 test("Contrôle web distant : signature liée au corps, fraîcheur et actions strictement limitées à la lecture", () => {
-  const body = JSON.stringify({ installationId: randomUUID(), action: "preflight" });
+  const body = JSON.stringify({ installationId: randomUUID(), action: "observe" });
   const time = String(Math.floor(Date.now() / 1000)), signature = wordpressWebSignature(body, time);
   assert.doesNotThrow(() => verifyWordPressWebSignature(body, time, signature));
   assert.throws(() => verifyWordPressWebSignature(body + " ", time, signature), /non autorisé/);
@@ -47,21 +47,19 @@ test("Le runner reconnaît un incident connu uniquement pour l’observation sig
   let installationId = site.remoteId;
   let status = 200;
   t.mock.method(globalThis, "fetch", async () => Response.json({ ok: false, installationId, outcome: "known" }, { status }));
-  assert.equal(await refreshWordPressWeb(site, "observe"), "known");
-  for (const action of ["preflight", "postflight", "inventory"] as const) await assert.rejects(refreshWordPressWeb(site, action));
+  assert.equal(await refreshWordPressWeb(site), "known");
+  for (const action of ["preflight", "postflight", "inventory"]) assert.equal(wordpressWebCheckBody.safeParse({ installationId, action }).success, false);
   installationId = randomUUID();
-  await assert.rejects(refreshWordPressWeb(site, "observe"));
+  await assert.rejects(refreshWordPressWeb(site));
   status = 503;
-  await assert.rejects(refreshWordPressWeb(site, "observe"));
+  await assert.rejects(refreshWordPressWeb(site));
 });
 
-test("Contrôle local : les actions de maintenance vérifient le rattachement avant de contacter le site", async () => {
+test("Contrôle local : l’observation vérifie le rattachement avant de contacter le site", async () => {
   const controlUrl = process.env.VIGIE_WORDPRESS_CONTROL_URL;
   delete process.env.VIGIE_WORDPRESS_CONTROL_URL;
   try {
-    for (const action of ["preflight", "postflight", "inventory"] as const) {
-      await assert.rejects(refreshWordPressWeb({ remoteId: randomUUID() }, action), /Installation introuvable/);
-    }
+    await assert.rejects(refreshWordPressWeb({ remoteId: randomUUID() }), /Installation introuvable/);
   } finally {
     if (controlUrl !== undefined) process.env.VIGIE_WORDPRESS_CONTROL_URL = controlUrl;
   }
@@ -89,7 +87,7 @@ test("Contrôle WordPress : une tâche liée à un autre projet ou compte est re
       if (controlUrl) process.env.VIGIE_WORDPRESS_CONTROL_URL = controlUrl;
       else delete process.env.VIGIE_WORDPRESS_CONTROL_URL;
       for (const difference of [{ projectId: randomUUID() }, { connectionId: randomUUID() }, { root: root + "-other" }]) {
-        await assert.rejects(refreshWordPressWeb({ ...target, ...difference }, "preflight"), /rattachement WordPress a changé/);
+        await assert.rejects(refreshWordPressWeb({ ...target, ...difference }), /rattachement WordPress a changé/);
       }
     }
     assert.equal(fetch.mock.callCount(), 0);

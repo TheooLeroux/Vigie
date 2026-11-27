@@ -4,8 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseOsv, parseTrivy, requireSecurityPass, requireZeroFinalFindings, scanDockerImage, scanNodeSources, securityCheck, severity, SecurityPolicyError } from "../src/lib/updates/security";
-import { checkWordPressRequirements, compareWordPressVersions, parseWordPressPlan, wordPressScanner, wordpressPlanSchema, wordpressPlanScript, wordpressVulnerabilities } from "../src/lib/updates/wordpress-security";
-import { wordpressUpdateScript } from "../src/lib/updates/wordpress";
+import { checkWordPressRequirements, compareWordPressVersions, wordPressScanner, wordpressPlanSchema, wordpressVulnerabilities } from "../src/lib/updates/wordpress-security";
 import { runCommand } from "../src/lib/updates/process";
 import { managerCommands } from "../src/lib/updates/node";
 import { npmResidualPolicy } from "../src/lib/updates/node-security";
@@ -266,18 +265,6 @@ test("WPScan : jeton obligatoire, origine fixe, réponses incomplètes et quotas
   await assert.rejects(wordPressScanner(async () => new Response("", { status: 429 }), "fixture-only")(plan(), true), /quota/);
   await assert.rejects(wordPressScanner(async () => new Response("", { status: 404 }), "fixture-only")(plan(), true), /ne couvre pas/);
   await assert.rejects(wordPressScanner(async () => Response.json({}), "fixture-only")(plan(), true), /incomplet/);
-});
-test("WordPress : plan figé, sauvegarde avant mutation et vérification des versions installées", () => {
-  const current = plan();
-  const encoded = Buffer.from(JSON.stringify(current)).toString("base64");
-  assert.deepEqual(parseWordPressPlan(`VIGIE_PLAN=${encoded}\n`), current);
-  assert.throws(() => parseWordPressPlan("unexpected"), /plan WordPress/);
-  const script = wordpressUpdateScript("/home/test/site", "/home/test/.vigie-backups/id/site", current);
-  assert.ok(script.indexOf("sha256sum -c") < script.indexOf("core update --version"));
-  assert.ok(script.includes("core update --version='6.8.3'"));
-  assert.ok(script.includes("plugin update 'example' --version='1.2'"));
-  assert.ok(!script.includes("update --all"));
-  assert.ok(wordpressPlanScript("/home/test/site").includes("wp_update_plugins()"));
 });
 test("Validation : les tests d’intégration et navigateur déclarés restent automatiques pour chaque gestionnaire", () => {
   for (const packageManager of ["npm@11.9.0", "pnpm@10.11.0", "yarn@4.9.2"]) {

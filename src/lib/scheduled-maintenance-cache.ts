@@ -73,7 +73,7 @@ export function maintenanceCache(runner: Runner, revision: string, cache: Runtim
         const plan: MaintenancePlan = {
           observations: { vercel: false, railway: false, o2switch: false },
           security: { vercel: [], railway: [], o2switch: [] },
-          wordpress: [], agents: [],
+          wordpress: [],
         };
         await checks.probe(snapshot.probes, plan);
         const now = Date.now();

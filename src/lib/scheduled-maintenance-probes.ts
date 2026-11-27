@@ -14,11 +14,6 @@ import type { HostingConnection, HostingInstallationView } from "./types";
 import { vercelState, withVercelCredentials } from "./vercel";
 import { hostingSourcesDigest, readHostingSources } from "./updates/hosting-source-monitor";
 import { mapConcurrent } from "./updates/planning";
-import { readUpdateSource } from "./updates/storage";
-import { cpanelAgentFiles, type LocalAgentSettings } from "./updates/wordpress-agent";
-import { eligible } from "./updates/wordpress-agent-setup";
-import { agentControlHealthy, agentHealthKey, recordAgentHealth } from "./updates/wordpress-agent-health";
-import { wordpressAgentPackageVersion } from "./updates/wordpress-agent-package";
 import { wordpressSecurityVersions } from "./updates/wordpress-security-key";
 import { deploymentObservationLifetime, observationIsFresh, wordpressInventoryRetryAt, wordpressObservationLifetime } from "./observation-freshness";
 import type { MaintenancePlan } from "./maintenance-plan";
@@ -27,13 +22,11 @@ import { vercelExcluded } from "./vercel-client-mapping";
 type WordPressProbe = {
   id: string;
   projectId: string;
-  site: Pick<HostingInstallationView, "documentRoot" | "suggestedEnvironment" | "domains" | "aliases">;
+  root: string;
   url: string;
   secret: string;
-  agent: (Pick<LocalAgentSettings, "directory" | "environment" | "secret"> & { healthKey: string }) | null;
   versions: string;
   inventoryAt: string;
-  agentRetryAt: number;
 };
 type HostingCredentials = Pick<HostingConnection, "id" | "name" | "endpoint" | "username" | "authMode"> & { secret: string };
 type WordPressScope = Pick<WordPressProbe, "id" | "projectId"> & { inventoryRetryAt?: number };
@@ -79,22 +72,10 @@ async function wordpressProbe(site: HostingInstallationView): Promise<WordPressP
   const scope = { id: site.id, projectId: site.project!.id };
   const current = site.inventory;
   if (!current?.observedAt || current.source !== "wordpress-observer" || current.collectionMode === "early" || current.error) return { ...scope, inventoryRetryAt: wordpressInventoryRetryAt(current) };
-  const state = (await readUpdateSource(`wordpress:${site.id}`))?.settings;
-  const agent = state?.localAgent;
-  const setup = state?.agentInstallation;
-  // A failed installation is already waiting for its persisted retry time.
-  // Keep checking WordPress versions while respecting that backoff.
-  const retryAt = setup?.state === "failed" && !agent?.ready ? Date.parse(setup.nextAttemptAt ?? "") : NaN;
-  const ready = agent?.ready && agent.bundleVersion === wordpressAgentPackageVersion && !state?.agentReportedFailure &&
-      (!setup || setup.state === "ready");
   return await withWordPressObserver(site, (url, secret) => ({
     ...scope,
-    site: { documentRoot: site.documentRoot, suggestedEnvironment: site.suggestedEnvironment, domains: site.domains, aliases: site.aliases },
-    url, secret, agent: ready ? {
-      directory: agent.directory, environment: agent.environment, secret: agent.secret,
-      healthKey: agentHealthKey(site, agent, state?.agentStateChangedAt, setup?.requestId),
-    } : null,
-    agentRetryAt: Number.isFinite(retryAt) ? retryAt : 0,
+    root: site.documentRoot,
+    url, secret,
     inventoryAt: current.observedAt!,
     versions: wordpressSecurityVersions(current),
   })) ?? scope;
@@ -124,7 +105,7 @@ export async function readMaintenanceProbes(): Promise<MaintenanceProbes> {
       const sites = discovery.installations.filter(site => !site.missingSince);
       const linked = sites.filter(site => !site.ignored && site.project?.lifecycle === "active");
       const [wordpress, sources] = await Promise.all([
-        mapConcurrent(linked.filter(eligible), 4, site => wordpressProbe(site).catch(() => ({ id: site.id, projectId: site.project!.id }))),
+        mapConcurrent(linked.filter(site => site.kind === "wordpress"), 4, site => wordpressProbe(site).catch(() => ({ id: site.id, projectId: site.project!.id }))),
         mapConcurrent(linked.filter(site => site.kind !== "wordpress"), 4, async site => {
           const report = await readAutomaticControl(`hosting:${site.id}`);
           return { projectId: site.project!.id, root: site.documentRoot, digest: report?.sourceDigest ?? null };
@@ -148,7 +129,7 @@ export async function probeMaintenance(probes: MaintenanceProbes, plan: Maintena
   // Start the full collection one tick before persisted observations expire.
   const refreshAfter = deploymentObservationLifetime - 5 * 60_000;
   const current = (at: string | null) => observationIsFresh(at, refreshAfter, now);
-  const add = (scope: MaintenancePlan["agents"], id: string) => {
+  const add = (scope: MaintenancePlan["wordpress"], id: string) => {
     if (scope !== "all" && !scope.includes(id)) scope.push(id);
   };
   const [vercel, railway, hosting] = await Promise.all([
@@ -180,23 +161,13 @@ export async function probeMaintenance(probes: MaintenanceProbes, plan: Maintena
               if (now >= (proof.inventoryRetryAt ?? 0)) {
                 add(plan.wordpress, proof.id);
                 add(plan.security.o2switch, proof.projectId);
-                add(plan.agents, proof.id);
               }
               return;
             }
-            const inventory = await collectObserver(proof.url, proof.site.documentRoot, proof.secret, undefined, undefined, false, { refresh: false, signal }).catch(() => null);
+            const inventory = await collectObserver(proof.url, proof.root, proof.secret, undefined, undefined, false, { refresh: false, signal }).catch(() => null);
             const changed = !inventory || inventory.collectionMode !== "normal" || wordpressSecurityVersions(inventory) !== proof.versions;
             if (changed || !observationIsFresh(proof.inventoryAt, wordpressObservationLifetime - 10 * 60_000, now)) add(plan.wordpress, proof.id);
             if (changed) add(plan.security.o2switch, proof.projectId);
-            if (!proof.agent) {
-              if (now >= proof.agentRetryAt) add(plan.agents, proof.id);
-              return;
-            }
-            const healthy = !changed && !!inventory && await agentControlHealthy(
-              { ...proof.site, inventory }, proof.agent, cpanelAgentFiles(item.credentials, proof.agent.directory, transport),
-            );
-            await recordAgentHealth(proof.agent.healthKey, healthy);
-            if (!healthy) add(plan.agents, proof.id);
           }),
           mapConcurrent(item.sources, 2, async source => {
             const files = source.digest && await readHostingSources(source.root, client, signal).catch(() => null);
@@ -221,6 +192,5 @@ export async function probeMaintenance(probes: MaintenanceProbes, plan: Maintena
   if (hosting.some(item => item.unknown)) {
     plan.security.o2switch = "all";
     plan.wordpress = "all";
-    plan.agents = "all";
   }
 }

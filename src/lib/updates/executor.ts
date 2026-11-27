@@ -9,7 +9,6 @@ import { ApiError } from "../http";
 import { synchronizeVercel } from "../vercel";
 import { synchronizeRailway } from "../railway";
 import { collectHostingInventories } from "../hosting-inventory";
-import { hostingInstallation } from "../hosting-discovery";
 import { caddyCatalog } from "../connectors/software-releases";
 import { githubRequest, githubUpdateToken, repositoryAllowed } from "./github";
 import { changedSources, latestNode, nodeValidationRuntime, snapshotSources, type NodeUpdateChecks } from "./node";
@@ -20,15 +19,12 @@ import { runCommand } from "./process";
 import { nodeRunsWithReceipts, readUpdateRun, readUpdateSource, saveUpdateSnapshot, updateStorage, writeUpdateRun, writeUpdateSource } from "./storage";
 import { createUpdateProgressTracker } from "./progress";
 import { updateScope, updateTargets } from "./targets";
-import { executeLocalWordPress } from "./wordpress-agent-execution";
 import { remainingNpmFindings, type UpdateRun, type UpdateTarget, type UpdateResult, type UpdateStage, type UpdateCheck, type SecurityFinding } from "./types";
 import { npmResidualPolicy } from "./node-security";
 import { dockerRuntimeBase, validateDockerfileCandidate, validatedDockerfileChange, type AlpineRepair, type DockerNodeBase } from "./dockerfile";
 import { caddyImageSecurity, requireSecurityPass, requireZeroFinalFindings, scanDockerImage, scanNodeSources, createNodeScanCache, securityCheck, SecurityPolicyError } from "./security";
 import { nodeCatalogState } from "./node-catalog-state";
 import { checkCurrentNodeConfiguration, nodeImageReceipt, nodePolicyHash, nodeReceiptDraft, nodeReceiptGroupCompleted, nodeReceiptValidations, nodeSecurityHash, nodeSourceHash, nodeTargetsHash, reusableNodeReceipt, sameNodeReceiptProof, unchangedNodeImages, unchangedNodeInputs } from "./node-current";
-import { refreshWordPressWeb } from "./wordpress-web-check";
-import { nodeValidationPlan, managedNodeMessage } from "./managed-node";
 import { refreshProjectHosting } from "./refresh-hosting";
 import { buildStaticCandidate, qualifyStaticSources, staticPreflight, vercelStaticTarget, verifyStaticDeployment, type StaticBuild, type StaticProfile } from "./vercel-static";
 import { executionGroup, sourceFamily, workerTarget } from "./capabilities";
@@ -108,7 +104,6 @@ export function nodeCompletionMessage(target: UpdateTarget, result: UpdateResult
     ? "Déploiement actuel vérifié. Des failles npm restent à corriger."
     : "Mise à jour déployée et vérifiée. Des failles npm restent à corriger.";
   if (workerTarget(target)) return `${unchanged ? "Dépendances à jour et" : "Nouveau"} déploiement du traitement Node vérifié ; les résultats métier restent à contrôler.`;
-  if (result.managedNode?.updatePending) return unchanged ? "Dépendances validées avec le runtime Vercel mesuré ; correctif Node en attente chez l’hébergeur." : "Dépendances déployées et validées avec le runtime Vercel mesuré ; correctif Node en attente chez l’hébergeur.";
   if (target.capability?.adapter === "node-static") return "Construction Node et publication du site statique vérifiées ; contrôle HTTPS réussi, sans runtime Node serveur revendiqué.";
   return unchanged ? "Node exact et dépendances déjà à jour ; déploiement et contrôle HTTPS vérifiés." : "Mise à jour déployée et contrôle HTTPS réussi.";
 }
@@ -120,13 +115,12 @@ function failureStage(results: UpdateResult[], error: unknown): "attention" | "f
 async function nodeGroup(run: UpdateRun, targets: UpdateTarget[], results: UpdateResult[], progress: Progress) {
   const representative = targets[0];
   if (representative.mode === "git" && new Set(targets.map(target => target.branch)).size !== 1) throw new ApiError("Ce dépôt est déployé depuis plusieurs branches. Séparez leurs mises à jour.");
-  const latestLts = await latestNode();
-  const runtimeChecks: (UpdateCheck | null)[] = [];
+  const version = await latestNode();
   const staticFrameworks = new Map<string, string>();
   const minimalStaticTargets = new Map<string, ReturnType<typeof minimalStaticProfile>>();
   const caddyDeployments = new Map<string, { current: string; commit: string | null; imageDigest: string | null }>();
   for (const [index, target] of targets.entries()) {
-    results[index].previousDeploymentId = await providerPreflight(target, latestLts, undefined, evidence => {
+    results[index].previousDeploymentId = await providerPreflight(target, version, undefined, evidence => {
       const current = railpackCaddyVersion(evidence);
       if (current && evidence && target.mode === "git") caddyDeployments.set(target.id, { current, commit: evidence.commit, imageDigest: normalizeImageDigest(evidence.imageDigest) });
     });
@@ -153,8 +147,7 @@ async function nodeGroup(run: UpdateRun, targets: UpdateTarget[], results: Updat
         }
       }
     }
-    const check = results[index].previousDeploymentId && !vercelStaticTarget(target) && !minimalStaticTargets.has(target.id) ? await preflightNodeRuntime(target, results[index].previousDeploymentId!, latestLts) : null;
-    runtimeChecks.push(check);
+    const check = results[index].previousDeploymentId && !vercelStaticTarget(target) && !minimalStaticTargets.has(target.id) ? await preflightNodeRuntime(target, results[index].previousDeploymentId!, version) : null;
     if (check) {
       results[index].checks ||= []; results[index].checks.push(check);
       await progress("checking", check.message);
@@ -162,12 +155,6 @@ async function nodeGroup(run: UpdateRun, targets: UpdateTarget[], results: Updat
     }
   }
   const caddyRelease = caddyDeployments.size ? caddyCatalog().catch(() => null) : null;
-  const plan = await nodeValidationPlan(targets, runtimeChecks, latestLts);
-  const version = plan.version;
-  for (const [index, target] of targets.entries()) {
-    const managed = plan.managed.get(target.id);
-    if (managed) { results[index].managedNode = managed; if (managed.updatePending || managed.migrationAvailable) results[index].warnings.push(managedNodeMessage(managed)); }
-  }
   const temporary = await mkdtemp(join(tmpdir(), "vigie-update-"));
   try {
     const sourceFolder = join(temporary, "source"), archive = join(temporary, "source.zip");
@@ -686,9 +673,6 @@ async function nodeGroup(run: UpdateRun, targets: UpdateTarget[], results: Updat
       if (vercelStaticTarget(target)) {
         const observed = await staticPreflight(target, { deploymentId: currentDeployment! });
         if ((observed.framework || target.capability?.staticFramework) !== staticFrameworks.get(target.id)) throw new ApiError("Le framework Vercel a changé pendant la validation ; publication annulée.", 409);
-      } else if (target.provider === "vercel") {
-        const runtime = await preflightNodeRuntime(target, currentDeployment!, latestLts);
-        if (!runtime || runtime.status !== "passed" || runtime.nodeEvidence?.version !== version) throw new ApiError("Le runtime Vercel a changé pendant les validations. Relancez pour tester sa nouvelle version ; aucun changement publié.", 409);
       }
     }
     await progress("publishing", "Vérifications réussies. Publication de la nouvelle version.");
@@ -749,15 +733,7 @@ async function nodeGroup(run: UpdateRun, targets: UpdateTarget[], results: Updat
     await rememberValidation();
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }
-async function wordpressTarget(run: UpdateRun, target: UpdateTarget, result: UpdateResult, progress: Progress) {
-  await refreshWordPressWeb(target, "preflight");
-  const fresh = (await hostingInstallation(target.remoteId)).inventory;
-  if (!fresh || fresh.source !== "wordpress-observer" || fresh.collectionMode === "early" || !fresh.php || fresh.error || !fresh.observedAt || Date.now() - Date.parse(fresh.observedAt) > 5 * 60_000) throw new ApiError("Un relevé WordPress récent avec la version PHP web est nécessaire avant la mise à jour.");
-  if (fresh.site?.multisite || fresh.configuration?.fileModsDisabled) throw new ApiError("La configuration WordPress actuelle ne permet pas cette mise à jour automatique.");
-  if (fresh.plugins.some(plugin => plugin.mustUse)) result.warnings.push("Extensions MU présentes : elles ne sont ni mises à jour ni qualifiées automatiquement ; une recette spécifique reste nécessaire.");
-  return executeLocalWordPress(run, target, result, fresh, progress);
-}
-export async function executeUpdate(id: string, executeGroup = nodeGroup, executeWordPress = wordpressTarget, afterComplete = refreshUpdateInventories, executeImage = executeRailwayImage, executeStatic = migrateMinimalStatic) {
+export async function executeUpdate(id: string, executeGroup = nodeGroup, afterComplete = refreshUpdateInventories, executeImage = executeRailwayImage, executeStatic = migrateMinimalStatic) {
   z.string().uuid().parse(id);
   const db = await updateStorage();
   const claim = await db.prepare("UPDATE update_runs SET stage='checking' WHERE id=? AND stage='queued'").run(id);
@@ -794,12 +770,12 @@ export async function executeUpdate(id: string, executeGroup = nodeGroup, execut
           const current = await updateTargets(run.projectId);
           for (const target of targets) {
             const next = current.find(item => item.id === target.id);
-            if (!next || next.unavailable || JSON.stringify(next) !== JSON.stringify(target)) throw new ApiError("La configuration du service a changé. Rechargez sa fiche avant de relancer.", 409);
+            if (next?.unavailable) throw new ApiError(next.unavailable, 409);
+            if (!next || JSON.stringify(next) !== JSON.stringify(target)) throw new ApiError("La configuration du service a changé. Rechargez sa fiche avant de relancer.", 409);
             const lock = await db.prepare("SELECT run_id FROM update_locks WHERE scope=?").get(updateScope(target)) as { run_id: string } | undefined;
             if (lock?.run_id !== id) throw new ApiError("Le verrou de mise à jour n’est plus détenu par ce traitement.", 409);
           }
-          if (targets[0].mode === "wordpress") await executeWordPress(run, targets[0], results[0], progress);
-          else if (targets[0].mode === "image") await executeImage(run, targets[0], results[0], progress);
+          if (targets[0].mode === "image") await executeImage(run, targets[0], results[0], progress);
           else {
             async function migrate(target: UpdateTarget, index: number) {
               if (run!.purpose) return false;
@@ -887,10 +863,7 @@ export async function executeUpdate(id: string, executeGroup = nodeGroup, execut
       requireZeroFinalFindings(run.results);
       run.stage = "completed";
       const manualCount = run.results.reduce((count, result) => count + (result.manualUpdates?.length || 0), 0);
-      const wordpressNoChanges = run.results.length > 0 && run.results.every(result => result.wordpressNoChanges);
-      run.message = wordpressNoChanges ? `Aucune mise à jour automatique applicable.${manualCount ? ` ${manualCount} composant(s) restent à traiter manuellement.` : ""}` : manualCount ? `Mises à jour automatiques terminées. ${manualCount} composant(s) restent à traiter manuellement ; consultez les interventions restantes.` : run.results.some(result => result.warnings.length || result.checks?.some(check => check.status === "warning")) ? "Mise à jour terminée avec réserves. Consultez les contrôles dans les détails." : "Mise à jour terminée et déploiement vérifié.";
-      const pendingNodes = run.results.filter(result => result.managedNode?.updatePending).length;
-      if (pendingNodes) run.message = `Maintenance des dépendances terminée avec réserves. ${pendingNodes} runtime(s) Node restent à actualiser chez Vercel.${manualCount ? ` ${manualCount} autre(s) composant(s) restent à traiter manuellement.` : ""} Le site n’est pas déclaré entièrement corrigé.`;
+      run.message = manualCount ? `Mises à jour automatiques terminées. ${manualCount} composant(s) restent à traiter manuellement ; consultez les interventions restantes.` : run.results.some(result => result.warnings.length || result.checks?.some(check => check.status === "warning")) ? "Mise à jour terminée avec réserves. Consultez les contrôles dans les détails." : "Mise à jour terminée et déploiement vérifié.";
       const imageFindings = run.results.reduce((count, result) => count + (result.imageUpdate?.remainingFindings || 0), 0);
       if (imageFindings) run.message += ` ${imageFindings} signalement(s) non classé(s) déjà présents dans les images restent à qualifier ; ils restent visibles dans le compteur de sécurité.`;
       if (run.results.some(result => remainingNpmFindings(result).length)) run.message += " Des failles npm restent à corriger. Le motif est indiqué pour chaque service concerné.";

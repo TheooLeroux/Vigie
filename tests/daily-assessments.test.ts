@@ -10,11 +10,6 @@ import { assessmentResultIsSafe, currentAssessmentResults, assessmentInterval, n
 import { securityCheck } from "../src/lib/updates/security";
 import { planDailyAssessments } from "../src/lib/updates/daily-assessments";
 import { recordAssessmentAfterUpdate } from "../src/lib/updates/assessment-after-update";
-import { executeLocalWordPress } from "../src/lib/updates/wordpress-agent-execution";
-import { wordpressPlanSchema } from "../src/lib/updates/wordpress-security";
-import { agentDirectory } from "../src/lib/updates/wordpress-agent";
-import type { SiteInventory } from "../src/lib/types";
-import type { UpdateResult } from "../src/lib/updates/types";
 import { ProjectMaintenanceSummary } from "../src/components/project-health-summary";
 import type { UpdateRun } from "../src/lib/updates/types";
 import { healthFixture, healthUpdates, healthRelease } from "./project-health-fixture";
@@ -154,29 +149,4 @@ test("Après maintenance : seule l’observation du déploiement réellement con
       assert.equal(currentAssessmentResults(detail, { ...healthUpdates(), targets: run.targets, runs: [run], assessment: reports[0] }).length, 1);
     }
   }
-});
-
-test("Bilan WordPress : inspection et scans des candidates, aucune demande de sauvegarde ou d’installation", async () => {
-  const run = healthUpdates().runs[0]; run.purpose = "assessment";
-  const target = { ...run.targets[0], root: "/home/fixture/site", mode: "wordpress" as const };
-  const plan = wordpressPlanSchema.parse({ wordpress: { current: "7.1.3", target: "7.1.4", integrity: "verified" }, php: "8.3.0", plugins: [], themes: [] });
-  const operations: string[] = [], scans: boolean[] = [];
-  const inventory: SiteInventory = { source: "wordpress-observer", observedAt: new Date().toISOString(), lastAttemptAt: new Date().toISOString(), error: null, wordpress: null, php: { version: "8.3.0", scope: "web", sapi: "fpm", limits: {}, extensions: [] }, site: null, configuration: null, database: null, plugins: [], themes: [], warnings: [] };
-  const result: UpdateResult = { targetId: target.id, name: "WordPress", stage: "checking", message: "", warnings: [] };
-  await executeLocalWordPress(run, target, result, inventory, async () => {}, {
-    agent: async (_target, callback) => callback(async (_id, operation) => {
-      operations.push(operation); assert.equal(operation, "inspect");
-      return { plan, eligibility: { multisite: false, fileModsDisabled: false, home: target.url! } };
-    }, { protocol: "vigie-local-v1", directory: agentDirectory(target.root, "fixture"), secret: "a".repeat(64), phpBinary: "/php", wpBinary: "/wp", environment: "staging", ready: true }),
-    scanner: () => Object.assign(async (_plan: unknown, candidate: boolean) => { scans.push(candidate); return []; }, { prepare: async () => plan, warnings: [] as string[] }),
-  });
-  assert.deepEqual(operations, ["inspect"]);
-  assert.deepEqual(scans, [false, true]);
-  assert.deepEqual(result.assessment!.changes, ["WordPress : 7.1.3 → 7.1.4"]);
-  assert.equal(result.backup, undefined);
-  assert.equal(result.stage, "completed");
-  await assert.rejects(executeLocalWordPress(run, target, result, inventory, async () => {}, {
-    agent: async (_target, callback) => callback(async () => ({ eligibility: { privateOutput: "fixture-secret" } }), {} as never),
-    scanner: () => { throw new Error("Le scan ne doit pas démarrer avant la validation de l’inspection."); },
-  }), error => error instanceof Error && /Inspection de l’agent WordPress/.test(error.message) && !error.message.includes("fixture-secret"));
 });

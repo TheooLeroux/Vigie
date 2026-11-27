@@ -1,3 +1,6 @@
+import { healthFixture } from "./project-health-fixture";
+import { saveRailwayConnection, applyRailwaySnapshot, linkRailwayProject } from "../src/lib/railway";
+import { qualifyStaticFixture } from "./static-update-fixture";
 import { authFixture } from "./auth-fixture";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -19,8 +22,7 @@ import { executeUpdate, publishGitVersions } from "../src/lib/updates/executor";
 import { repairAlpineDockerfile } from "../src/lib/updates/dockerfile";
 import { latestNode, upgradeManifest, managerCommands, snapshotSources, changedSources, prepareNodeSources } from "../src/lib/updates/node";
 import { runCommand, DependencyValidationError } from "../src/lib/updates/process";
-import { wordpressBackupScript, wordpressUpdateScript, shellQuote } from "../src/lib/updates/wordpress";
-import { wordpressPlanSchema } from "../src/lib/updates/wordpress-security";
+import { shellQuote } from "../src/lib/shell-quote";
 import { githubUpdateToken, repositoryAllowed } from "../src/lib/updates/github";
 import { waitForDeployment, checkPublicSite } from "../src/lib/updates/providers";
 import { confirmDeployedNode, verifyNodeServices } from "../src/lib/updates/node-deployment";
@@ -37,10 +39,11 @@ process.env.VIGIE_UPDATES_RUNNER_REPOSITORY = "qa/runner";
 process.env.VIGIE_UPDATES_GITHUB_TOKENS = JSON.stringify({ qa: "qa-fake-token", other: "other-fake-token" });
 const noRefresh = async () => {};
 const json = (data: unknown) => Response.json(data);
-async function fixture(mode: "git" | "archive" = "git", repository = `qa/app-${randomUUID()}`) {
+async function fixture(repository = `qa/app-${randomUUID()}`) {
   const project = await transaction(() => createProject("live", createProjectSchema.parse({ name: `App ${randomUUID()}`, url: `https://${randomUUID()}.example.test/` })));
   const connection = await saveVercelConnection({ name: "Vercel test", teamId: `team_${randomUUID().replaceAll("-", "")}`, secret: "vercel-test-no-real-access" });
-  const remote: VercelProject = { id: `prj_${randomUUID().replaceAll("-", "")}`, name: project.name, teamId: connection.teamId, teamSlug: "qa", teamName: "QA", framework: "nextjs", nodeBranch: "24.x", rootDirectory: null, repository: mode === "git" ? repository : null, productionBranch: mode === "git" ? "main" : null, domains: [{ name: new URL(project.url).hostname, verified: true, redirect: null, environment: "production" }], production: null, latest: null, excluded: false, clientSuggestion: null };
+  const remote: VercelProject = { id: `prj_${randomUUID().replaceAll("-", "")}`, name: project.name, teamId: connection.teamId, teamSlug: "qa", teamName: "QA", framework: "nextjs", nodeBranch: "24.x", rootDirectory: null, repository, productionBranch: "main", domains: [{ name: new URL(project.url).hostname, verified: true, redirect: null, environment: "production" }], production: null, latest: null, excluded: false, clientSuggestion: null };
+  await qualifyStaticFixture(connection.id, remote);
   await applyVercelSnapshot(connection.id, [remote]);
   await linkVercelProject(connection.id, remote.id, project.id);
   process.env.VIGIE_UPDATES_REPOSITORIES = [process.env.VIGIE_UPDATES_REPOSITORIES, repository].filter(Boolean).join(",");
@@ -85,7 +88,7 @@ test("Relance ciblée : un bilan bloqué peut être repris le même jour sans re
   const input = { projectId: project.id };
   const dispatch = async () => {};
   const first = await startProjectUpdate(input, dispatch, { assessment: true });
-  await executeUpdate(first.id, async () => { throw new ApiError("Sonde Vercel indisponible."); }, undefined, noRefresh);
+  await executeUpdate(first.id, async () => { throw new ApiError("Sonde Vercel indisponible."); }, noRefresh);
   assert.equal((await readUpdateRun(first.id))?.stage, "failed");
   assert.equal((await startProjectUpdate(input, dispatch, { assessment: true })).id, first.id);
   const retry = () => startProjectUpdate(input, dispatch, { assessment: true, retryAssessment: true });
@@ -109,7 +112,7 @@ test("Bilan durable : une préparation par jour, historique séparé et aucun co
       result.checks = [{ tool: "OSV", phase: "candidate", checkedAt: new Date().toISOString(), scope: "", status: "passed", findings: [], message: "Test isolé" }];
       finishAssessment(result, ["lib : 1.0.0 → 1.1.0"]);
     }
-  }, undefined, async () => { refreshes++; });
+  }, async () => { refreshes++; });
   assert.equal(refreshes, 0);
   const state = await projectUpdates(project.id);
   assert.equal(state.runs.length, 0);
@@ -184,7 +187,7 @@ test("Moteur : échec d’un dépôt indépendant n’empêche pas le suivant ; 
       calls++;
       if (calls === 1) { if (published) results[0].commit = "a".repeat(40); throw new ApiError("Erreur du premier groupe", 422); }
       results[0].stage = "completed";
-    }, undefined, async targets => { refreshed.push(...targets.map(target => target.id)); });
+    }, async targets => { refreshed.push(...targets.map(target => target.id)); });
     const stored = (await readUpdateRun(run.id))!;
     assert.equal(calls, 2);
     assert.equal(stored.stage, published ? "attention" : "failed");
@@ -202,14 +205,14 @@ test("Moteur : échec d’un dépôt indépendant n’empêche pas le suivant ; 
 
 test("Moteur : une technologie non qualifiée reste hors de la sélection automatique et visible dans le résultat", async () => {
   const first = await fixture(), second = await fixture();
-  await applyVercelSnapshot(second.connection.id, [{ ...second.remote, framework: null }]);
+  await applyVercelSnapshot(second.connection.id, [{ ...second.remote, framework: null, production: null }]);
   await linkVercelProject(second.connection.id, second.remote.id, first.project.id);
   await assert.rejects(startProjectUpdate({ projectId: first.project.id, targetIds: [second.target.id] }, async () => {}), /technologie/);
   const run = await startProjectUpdate({ projectId: first.project.id }, async () => {});
   assert.equal(run.targets.length, 1);
   assert.equal(run.excludedTargets?.length, 1);
   assert.equal(run.excludedTargets?.[0].targetId, second.target.id);
-  await executeUpdate(run.id, async (_run, targets, results) => { assert.equal(targets.length, 1); results[0].stage = "completed"; }, undefined, noRefresh);
+  await executeUpdate(run.id, async (_run, targets, results) => { assert.equal(targets.length, 1); results[0].stage = "completed"; }, noRefresh);
   const stored = (await readUpdateRun(run.id))!;
   assert.equal(stored.stage, "completed");
   assert.match(stored.message, /seuls les services sélectionnés sont couverts/);
@@ -231,7 +234,7 @@ test("Reprises Node : un groupe validé peut être repris malgré l’échec d�
 });
 test("Mises à jour : le verrou couvre le dépôt partagé et pas seulement le service", async () => {
   const repository = `qa/shared-${randomUUID()}`;
-  const first = await fixture("git", repository), second = await fixture("git", repository);
+  const first = await fixture(repository), second = await fixture(repository);
   await startProjectUpdate({ projectId: first.project.id }, async () => {});
   await assert.rejects(startProjectUpdate({ projectId: second.project.id }, async () => {}), /déjà ces sources/);
   assert.equal((await projectUpdates(second.project.id)).runs.length, 0);
@@ -252,8 +255,8 @@ test("Mises à jour : un seul exécuteur, échec avant publication sans toucher 
   const run = await startProjectUpdate({ projectId: project.id }, async () => {});
   let calls = 0;
   const executor = async () => { calls++; throw new ApiError("Les tests ne passent pas."); };
-  assert.equal(await executeUpdate(run.id, executor, undefined, noRefresh), true);
-  assert.equal(await executeUpdate(run.id, executor, undefined, noRefresh), false);
+  assert.equal(await executeUpdate(run.id, executor, noRefresh), true);
+  assert.equal(await executeUpdate(run.id, executor, noRefresh), false);
   assert.equal(calls, 1);
   assert.equal((await readUpdateRun(run.id))?.stage, "failed");
   assert.equal((await (await updateStorage()).prepare("SELECT scope FROM update_locks WHERE run_id=?").all(run.id)).length, 0);
@@ -267,7 +270,7 @@ test("Objectif zéro faille : le garde final refuse un résultat terminé avec a
       result.stage = "completed";
       if (published) result.deploymentId = "published-fixture";
       result.checks = [{ tool: "OSV", phase: "candidate", scope: "fixture", checkedAt: new Date().toISOString(), status: "warning", message: "Ancien comportement permissif", findings: [{ id: "GHSA-existing-low", aliases: [], package: "library", version: "1.0.0", severity: "low" }] }];
-    }, undefined, noRefresh);
+    }, noRefresh);
     const saved = await readUpdateRun(run.id);
     assert.equal(saved?.stage, published ? "attention" : "failed");
     assert.equal(saved?.results[0].stage, published ? "attention" : "failed");
@@ -281,7 +284,7 @@ test("Mises à jour : une installation des scanners en échec est enregistrée e
   process.env.VIGIE_UPDATES_RUNNER_SETUP_OK = "false";
   let called = false;
   try {
-    await executeUpdate(run.id, async () => { called = true; }, undefined, noRefresh);
+    await executeUpdate(run.id, async () => { called = true; }, noRefresh);
     assert.equal(called, false);
     assert.equal((await readUpdateRun(run.id))?.stage, "failed");
     assert.match((await readUpdateRun(run.id))!.message, /outils de sécurité/);
@@ -299,14 +302,14 @@ test("Mises à jour : une écriture de progression refusée laisse la clôture p
     await db.exec("CREATE TEMP TRIGGER fail_progress BEFORE UPDATE ON update_runs WHEN json_extract(NEW.data,'$.message') = 'audit transient' BEGIN SELECT RAISE(ABORT,'transient test error'); END;");
     try { await progress("updating", "audit transient"); }
     finally { await db.exec("DROP TRIGGER fail_progress;"); }
-  }, undefined, noRefresh);
+  }, noRefresh);
   assert.equal((await readUpdateRun(run.id))?.stage, "failed");
   assert.equal((await db.prepare("SELECT scope FROM update_locks WHERE run_id=?").all(run.id)).length, 0);
   assert.notEqual((await startProjectUpdate({ projectId: project.id }, async () => {})).id, run.id);
 });
 
 test("Mises à jour : un refus historique ne révoque pas le contrôle final réussi d’un autre service du dépôt", async () => {
-  const first = await fixture(), second = await fixture("git", first.target.repository!);
+  const first = await fixture(), second = await fixture(first.target.repository!);
   await linkVercelProject(second.connection.id, second.remote.id, first.project.id);
   const run = await startProjectUpdate({ projectId: first.project.id }, async () => {});
   const refreshed: string[] = [];
@@ -321,7 +324,7 @@ test("Mises à jour : un refus historique ne révoque pas le contrôle final ré
     failed.stage = "attention";
     failed.deploymentId = "unverified";
     throw new ApiError("Second service unverified", 502);
-  }, undefined, async targets => { refreshed.push(...targets.map(target => target.id)); });
+  }, async targets => { refreshed.push(...targets.map(target => target.id)); });
   const results = (await readUpdateRun(run.id))!.results;
   assert.deepEqual(results.map(result => result.stage), ["completed", "attention"]);
   assert.deepEqual(refreshed, [results[0].targetId]);
@@ -337,7 +340,7 @@ test("Mises à jour : une publication incertaine protège son dépôt et laisse 
       throw new ApiError("First service unverified", 502);
     }
     result.stage = "completed";
-  }, undefined, noRefresh);
+  }, noRefresh);
   await assert.rejects(startProjectUpdate({ projectId: first.project.id, targetIds: [first.target.id] }, async () => {}), /publication précédente/);
   const next = await startProjectUpdate({ projectId: first.project.id, targetIds: [second.target.id] }, async () => {});
   assert.notEqual(next.id, run.id);
@@ -355,7 +358,7 @@ test("Mises à jour : échec après publication conserve les références et int
     results[0].stage = "verifying";
     await progress("verifying", "Attente du déploiement.");
     throw new ApiError("Déploiement non confirmé.");
-  }, undefined, noRefresh);
+  }, noRefresh);
   const stored = await readUpdateRun(run.id);
   assert.equal(stored?.stage, "attention");
   assert.equal(stored?.results[0].commit, "a".repeat(40));
@@ -367,7 +370,7 @@ test("Mises à jour : un conflit avant changement de référence ne laisse pas u
   await executeUpdate(run.id, async (_run, _targets, results) => {
     results[0].stage = "publishing";
     throw new ApiError("Le dépôt a changé pendant les tests.", 409);
-  }, undefined, noRefresh);
+  }, noRefresh);
   assert.equal((await readUpdateRun(run.id))?.stage, "failed");
   assert.equal((await (await updateStorage()).prepare("SELECT scope FROM update_locks WHERE run_id=?").all(run.id)).length, 0);
 });
@@ -383,7 +386,7 @@ test("Mises à jour : Node non attesté reste à vérifier, après publication o
       result.previousDeploymentId = "old";
       await verifyNodeServices(results, async () => { await confirmDeployedNode(target, result, { deploymentId: "current", commit: result.commit }, "24.22.1", progress, async () => ({ tool: "Node", phase: "after", scope: "app", checkedAt: new Date().toISOString(), status: "blocked", message: "Node 24.22.1 attendu : correctif déployé non attesté.", findings: [] })); });
       result.stage = "completed";
-    }, undefined, async () => { refreshed = true; });
+    }, async () => { refreshed = true; });
     const stored = (await readUpdateRun(run.id))!;
     assert.equal(stored.stage, "attention");
     assert.equal(stored.results[0].stage, "attention");
@@ -396,27 +399,50 @@ test("Mises à jour : Node non attesté reste à vérifier, après publication o
 test("Mises à jour : une réponse de lancement perdue ne remplace pas le résultat de l’exécuteur", async () => {
   const { project } = await fixture();
   const result = await startProjectUpdate({ projectId: project.id }, async id => {
-    await executeUpdate(id, async (_run, _targets, results) => { results[0].stage = "completed"; }, undefined, noRefresh);
+    await executeUpdate(id, async (_run, _targets, results) => { results[0].stage = "completed"; }, noRefresh);
     throw new Error("Response lost after execution");
   });
   assert.equal(result.stage, "completed");
 });
 
-test("Vercel : dépendances validées avec réserve Node explicite libèrent le verrou sans annoncer un site entièrement corrigé",async()=>{
-  const {project}=await fixture();
-  const run=await startProjectUpdate({projectId:project.id},async()=>{});
-  await executeUpdate(run.id,async(_run,_targets,results)=>{
-    results[0].stage="completed";
-    results[0].managedNode={provider:"vercel",version:"24.21.0",latestLts:"24.22.1",updatePending:true,securityUpdate:true,checkedAt:new Date().toISOString()};
-  },undefined,noRefresh);
-  const result=(await readUpdateRun(run.id))!;
-  assert.equal(result.stage,"completed");
-  assert.match(result.message,/dépendances terminée avec réserves/);
-  assert.match(result.message,/pas déclaré entièrement corrigé/);
-  assert.equal((await (await updateStorage()).prepare("SELECT scope FROM update_locks WHERE run_id=?").all(run.id)).length,0);
+test("Retrait Vercel : une demande en file, un clic et un bilan ne lancent plus la maintenance du serveur", async () => {
+  const { project, remote, connection, target } = await fixture();
+  const queued = await startProjectUpdate({ projectId: project.id }, async () => {});
+  await applyVercelSnapshot(connection.id, [{ ...remote, framework: "nextjs", production: null }]);
+  const unexpected = async () => { assert.fail("Aucun nouveau traitement attendu"); };
+  await assert.rejects(startProjectUpdate({ projectId: project.id, targetIds: [target.id] }, unexpected), /suspendues/);
+  let executions = 0;
+  await executeUpdate(queued.id, async () => { executions++; }, noRefresh);
+  assert.equal(executions, 0);
+  assert.match((await readUpdateRun(queued.id))!.message!, /suspendues/);
+  const assessment = await startProjectUpdate({ projectId: project.id }, unexpected, { assessment: true });
+  assert.equal(assessment.stage, "completed");
+  assert.deepEqual(assessment.targets, []);
+  assert.match(assessment.excludedTargets![0].reason, /suspendues/);
+});
+
+test("Retrait Vercel : un autre projet sur la même branche ne peut pas publier indirectement", async () => {
+  const first = await fixture();
+  const sibling = await fixture(first.target.repository!);
+  const server = { ...sibling.remote, framework: "nextjs", rootDirectory: "server", production: null };
+  await applyVercelSnapshot(sibling.connection.id, [server]);
+  const input = { projectId: first.project.id, targetIds: [first.target.id] };
+  await assert.rejects(startProjectUpdate(input, async () => {}), /branche déploie aussi/);
+  await applyVercelSnapshot(sibling.connection.id, [{ ...server, productionBranch: "preview" }]);
+  assert.equal((await startProjectUpdate(input, async () => {})).stage, "queued");
 });
 test("Mises à jour : les sources sans Git sont configurables, chiffrées et téléchargeables sans exposer les clés", async () => {
-  const { project, target } = await fixture("archive");
+  const project = await createProject("live", createProjectSchema.parse({ name: "Archive Railway" }));
+  const connection = await saveRailwayConnection({ name: "Archive", workspaceId: randomUUID(), secret: "railway-fixture-token" });
+  const remote = healthFixture().railway![0];
+  remote.workspaceId = connection.workspaceId;
+  const service = remote.services[0];
+  service.repository = null;
+  service.domains = ["archive.example.test"];
+  service.activeDeployments[0].evidence!.framework = "node";
+  await applyRailwaySnapshot(connection.id, [remote]);
+  await linkRailwayProject(connection.id, remote.id, project.id);
+  const [target] = await updateTargets(project.id);
   assert.match(target.unavailable!, /sources/);
   const archive = Buffer.from("PK-test-archive").toString("base64");
   await configureUpdateSource(project.id, { targetId: target.id, archive, filename: "source.zip" }, async () => "dpl_original");
@@ -432,7 +458,7 @@ test("Mises à jour : les sources sans Git sont configurables, chiffrées et té
   assert.equal(Buffer.from(await download.arrayBuffer()).toString("base64"), archive);
   const run = await startProjectUpdate({ projectId: project.id }, async () => {});
   await assert.rejects(configureUpdateSource(project.id, { targetId: target.id, archive }, async () => "dpl_original"), /Attendez la fin/);
-  await executeUpdate(run.id, async (_run, _targets, results) => { results[0].stage = "completed"; results[0].message = "Déployé."; }, undefined, noRefresh);
+  await executeUpdate(run.id, async (_run, _targets, results) => { results[0].stage = "completed"; results[0].message = "Déployé."; }, noRefresh);
   assert.equal((await readUpdateRun(run.id))?.stage, "completed");
 });
 test("Mises à jour : l’activation et les accès propriétaires restent explicites", async () => {
@@ -535,22 +561,7 @@ test("Node : la construction ne peut pas modifier un fichier source hors des ver
     await assert.rejects(changedSources(folder, before, new Set(["package.json"])), /hors du périmètre/);
   } finally { await rm(folder, { recursive: true, force: true }); }
 });
-test("WordPress : sauvegarde vérifiée avant les mutations, emplacements distincts et absence de restauration automatique", () => {
-  const id = randomUUID();
-  const first = wordpressBackupScript("/home/test/site-a", "test", id), second = wordpressBackupScript("/home/test/site-b", "test", id);
-  assert.notEqual(first.match(/backup='([^']+)'/)?.[1], second.match(/backup='([^']+)'/)?.[1]);
-  assert.ok(first.includes("db export") && first.includes("tar -tzf") && first.includes("sha256sum -c"));
-  assert.ok(!first.includes("core update"));
-  assert.ok(wordpressBackupScript("/home/test/site-a", "test", id, "https://example.test", "8.3.1").includes("PHP_VERSION"));
-  const plan = wordpressPlanSchema.parse({ wordpress: { current: "6.8.3", target: "6.8.4" }, php: "8.3.30", plugins: [{ slug: "public", current: "1", target: "2", requiresPhp: "", requiresWordPress: "" }], themes: [] });
-  const script = wordpressUpdateScript("/home/test/site-a", `/home/test/.vigie-backups/${id}/abcd`, plan);
-  assert.ok(script.indexOf("sha256sum -c") < script.indexOf("core update"));
-  assert.ok(script.includes("trap '") && script.includes("plugin update 'public' --version='2'"));
-  assert.equal(script.includes("plugin update --all"), false);
-  assert.equal(script.includes("theme update"), false);
-  assert.ok(script.includes('if test -f "$root/.maintenance"; then'));
-  assert.ok(!script.includes("db import"));
-  assert.throws(() => wordpressBackupScript("/var/www/site", "test", id), /non autorisé/);
+test("Backup : les chemins du shell acceptent une apostrophe littérale", () => {
   assert.equal(shellQuote("a'b"), `'a'"'"'b'`);
 });
 

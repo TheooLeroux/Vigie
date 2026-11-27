@@ -40,6 +40,8 @@ test("PostgreSQL isolé : migration et concurrence réelle des mises à jour", {
     const second = await createProject("live", createProjectSchema.parse({ name: "Second", url: "https://second.example.test" }));
     const connection = await saveVercelConnection({ name: "QA", teamId: "team_test", secret: "fake-unit-token" });
     const remotes: VercelProject[] = [first, second].map(project => ({ id: `prj_${project.id.replaceAll("-", "")}`, name: project.name, teamId: connection.teamId, teamSlug: "qa", teamName: "QA", framework: "nextjs", nodeBranch: "24.x", rootDirectory: null, repository: "qa/shared", productionBranch: "main", domains: [{ name: new URL(project.url).hostname, verified: true, redirect: null, environment: "production" }], production: null, latest: null, excluded: false, clientSuggestion: null }));
+    const { qualifyStaticFixture } = await import("./static-update-fixture");
+    for (const remote of remotes) await qualifyStaticFixture(connection.id, remote);
     await applyVercelSnapshot(connection.id, remotes);
     await linkVercelProject(connection.id, remotes[0].id, first.id);
     await linkVercelProject(connection.id, remotes[1].id, second.id);
