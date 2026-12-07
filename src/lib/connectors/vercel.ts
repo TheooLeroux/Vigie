@@ -12,6 +12,7 @@ import {
   enrichVercelTechnologies,
 } from "./vercel-analysis";
 import type { VercelDeployment, VercelProject } from "../vercel-types";
+import { vercelNpmAudit } from "../vercel-npm-audit";
 const teamIdSchema = z.string().regex(/^team_[a-zA-Z0-9]+$/),
   projectIdSchema = z.string().regex(/^prj_[a-zA-Z0-9]+$/),
   deploymentIdSchema = z.string().regex(/^dpl_[a-zA-Z0-9]+$/);
@@ -59,6 +60,13 @@ function git(raw: Record<string, any>) {
         : null,
   };
 }
+function publication(raw: Record<string, any>): VercelDeployment["publication"] {
+  if (raw.readySubstate === "PROMOTED") return "published";
+  if (raw.readySubstate) return "pending";
+  if (typeof raw.aliasAssigned === "boolean" || typeof raw.aliasAssigned === "number")
+    return raw.aliasAssigned ? "published" : "pending";
+}
+
 export function vercelDeployment(raw: unknown): VercelDeployment {
   const d = object(raw),
     settings = object(d.projectSettings),
@@ -69,6 +77,10 @@ export function vercelDeployment(raw: unknown): VercelDeployment {
     id: deploymentIdSchema.parse(d.id || d.uid),
     url: host ? `https://${host}` : null,
     state,
+    publication: publication(d),
+    ...(object(d.meta).vigieDependencyMode === "npm" && {
+      dependencyBuild: { requestId: text(object(d.meta).vigieRequest, 100) ?? "", baselineId: text(object(d.meta).vigieBaseline, 100) ?? "" },
+    }),
     target: text(d.target, 60),
     createdAt: date(d.createdAt ?? d.created),
     framework: text(settings.framework, 80),
@@ -252,7 +264,11 @@ export async function readVercelProductionPointers(
     // Follow the current production pointer, including a promotion or rollback.
     const deploymentId = production == null || vercelExcluded(teamId, project.name) ? null : deploymentIdSchema.parse(production.id || production.uid);
     const name = z.string().min(1).max(150).parse(project.name);
-    return { projectId: project.id as string, name, deploymentId };
+    return {
+      projectId: project.id as string, name, deploymentId,
+      state: deploymentId ? text(production.readyState || production.state, 40) : null,
+      publication: deploymentId ? publication(production) ?? null : null,
+    };
   }).sort((a, b) => a.projectId.localeCompare(b.projectId));
 }
 
@@ -363,6 +379,13 @@ export async function collectVercel(
               builds: "1",
             });
             p.production.analysis = analyzeVercelBuild(events, runtimes);
+            if (p.production.dependencyBuild && p.production.state === "READY" && p.production.publication === "published") {
+              const readyAt = r.ready ?? r.readyAt ?? r.readyStateAt;
+              const audit = vercelNpmAudit(events, readyAt) ?? vercelNpmAudit(await get(`/v3/deployments/${productionId}/events`, {
+                teamId, direction: "backward", limit: "1000", follow: "0", builds: "1",
+              }).catch(() => null), readyAt);
+              p.production.dependencyBuild.audit = audit;
+            }
           } catch {
             p.production.analysis = analyzeVercelBuild(null, runtimes);
           }

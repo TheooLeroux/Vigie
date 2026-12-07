@@ -31,6 +31,8 @@ export type VercelDeployment = {
   regions: string[];
   nodeRelease?: SoftwareRelease | null;
   analysis?: VercelAnalysis;
+  publication?: "published" | "pending";
+  dependencyBuild?: { requestId: string; baselineId: string; audit?: import("./vercel-npm-audit").VercelNpmAudit };
   rootDirectory?: string | null;
 };
 export type VercelProject = {

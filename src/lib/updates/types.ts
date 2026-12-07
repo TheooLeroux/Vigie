@@ -34,7 +34,7 @@ export type SecurityFinding = {
   usage?: "runtime" | "build" | "unknown";
 };
 export type UpdateCheck = {
-  tool: "OSV" | "Trivy" | "WPScan" | "WPVulnerability" | "Validation" | "Node" | "Static" | "Caddy";
+  tool: "OSV" | "npm audit" | "Trivy" | "WPScan" | "WPVulnerability" | "Validation" | "Node" | "Static" | "Caddy";
   phase: "before" | "candidate" | "after";
   checkedAt: string;
   scope: string;

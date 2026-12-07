@@ -10,7 +10,7 @@ import { prepareUpdateTargets, updateTargets } from "./updates/targets";
 import { readConfiguredUpdateTargets } from "./updates/storage";
 import { currentWordPressSecurity } from "./updates/wordpress-current-security";
 import { scanCurrentDependencies } from "./updates/source-monitor";
-import { automaticControlDue, controlSource } from "./automatic-control-state";
+import { automaticControlDue, controlSource, vercelSecurityPending } from "./automatic-control-state";
 import type { UpdateTarget } from "./updates/types";
 import { mapConcurrent } from "./updates/planning";
 import { readAutomaticControl, readAutomaticControls, readAutomaticControlSchedules, writeAutomaticControl, claimAutomaticControl } from "./automatic-control-storage";
@@ -67,7 +67,8 @@ async function readCurrentControlProject(project: Project, provider: UpdateTarge
 
 function observationBlocked(target: UpdateTarget, detail: ProjectObservationDetail) {
   if (target.mode === "wordpress") return detail.hosting?.some(site => site.id === target.remoteId && site.connectionId === target.connectionId && site.inventory?.error);
-  if (target.provider === "vercel") return detail.vercel?.some(item => item.connectionId === target.connectionId && item.connectionError);
+  if (target.provider === "vercel") return vercelSecurityPending(target, detail) ||
+    detail.vercel?.some(item => item.connectionId === target.connectionId && item.connectionError);
   if (target.provider === "railway") return detail.railway?.some(item => item.connectionId === target.connectionId && item.connectionError);
   return false;
 }
@@ -131,6 +132,27 @@ export async function scanAutomaticTarget(target: UpdateTarget, source: NonNulla
   if (source.image) return scanDeployedImage(source.image);
   if (source.hosting) return scanHostingSources(target);
   if (target.provider === "vercel" && source.deploymentId) {
+    if (source.dependencyBuild) {
+      const { requestId, baselineId, audit } = source.dependencyBuild;
+      if (!audit) throw new ApiError("L’audit npm du déploiement Vercel publié est indisponible.");
+      const { publishedDependencyReceipt } = await import("./updates/preview-service");
+      const receipt = await publishedDependencyReceipt(target, requestId);
+      if (receipt?.environment !== "production" || receipt.requestId !== requestId || receipt.state === "failed" || receipt.deploymentId !== source.deploymentId ||
+          receipt.productionId !== baselineId || receipt.commit !== source.commit || (receipt.lockDigest && receipt.lockDigest !== audit.lockDigest))
+        throw new ApiError("Le reçu Vigie ne confirme pas l’audit npm de ce déploiement.");
+      return {
+        checks: [{
+          tool: "npm audit", phase: "after", status: audit.counts.total ? "warning" : "passed",
+          checkedAt: audit.checkedAt, scope: "Verrou npm du déploiement actif", findings: [],
+          message: audit.counts.total ? `${audit.counts.total} signalement(s) npm à la publication.` : "Aucune alerte npm à la publication.",
+        }],
+        updates: [], warnings: [],
+        securityCoverage: {
+          scope: "dependencies", source: "vercel", deploymentId: source.deploymentId, npmAudit: audit,
+          limitations: ["Résultat au moment du build. Les avis publiés depuis nécessitent un nouvel audit du verrou."],
+        },
+      };
+    }
     if (target.repository && source.commit) {
       try { return await scanCurrentDependencies(target, source.commit); }
       catch { /* Try the independently retrievable deployed files. */ }
@@ -211,6 +233,7 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
             if (!freshProject) throw new ApiError("Le relevé a changé pendant le contrôle. Une reprise automatique est prévue.");
             const { detail: fresh, targets: currentTargets } = freshProject;
             const current = currentTargets.find(item => item.id === target.id);
+            if (current && vercelSecurityPending(current, fresh)) { result.deferred++; continue; }
             if (fresh.project.lifecycle !== "active" || !current || controlSource(current, fresh)?.identity !== identity) throw new ApiError("Le déploiement a changé pendant le contrôle. Une reprise automatique est prévue.");
             if (previous?.error && observation.coverage === "partial" && !observation.checks.length) throw new CoverageLimit(observation.warnings[0] || "Contrôle encore incomplet.");
             infrastructure = true;

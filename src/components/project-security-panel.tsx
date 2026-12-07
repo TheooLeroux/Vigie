@@ -89,18 +89,24 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
   const security = projectSecurity(detail, updates, health);
   const explain = projectRemediation(detail, updates);
   const historical = security.lastKnown;
-  const hasAlerts = security.count > 0 || security.signals.length > 0 || security.alerts.length > 0;
+  const npmAudits = security.services.flatMap(service => service.evidence?.npmAudit ? [{ name: service.name, audit: service.evidence.npmAudit }] : []);
+  const hasAlerts = security.count > 0 || security.signals.length > 0 || security.alerts.length > 0 || npmAudits.some(({ audit }) => audit.counts.total);
+  const npmOnly = npmAudits.length > 0 && npmAudits.length === security.totalServices;
+  const waitingVercel = security.services.some(service => service.waitingForPublication);
   const loading = updates === undefined;
   const secondarySummary = [security.signals.length > 0 ? `${security.signals.length} signalement(s) à confirmer` : "", security.alerts.length > 0 ? `${security.alerts.length} autre(s) alerte(s)` : ""].filter(Boolean).join(" · ");
   const Icon = hasAlerts ? ShieldAlert : security.known ? ShieldCheck : CircleHelp;
   return <article className={`project-health-card project-security-card ${hasAlerts ? "danger" : "neutral"}`}>
-    <div className="security-panel-heading"><div className="project-health-title"><Icon size={20} aria-hidden="true" /><div><span>Sécurité</span><h2>{security.count > 0 ? `${security.count} faille${security.count > 1 ? "s" : ""} connue${security.count > 1 ? "s" : ""}` : hasAlerts ? "Alertes de sécurité" : security.status === "error" && !loading ? "Contrôle de sécurité indisponible" : security.known ? "Aucune vulnérabilité connue" : "Sécurité à vérifier"}</h2></div></div>
+    <div className="security-panel-heading"><div className="project-health-title"><Icon size={20} aria-hidden="true" /><div><span>Sécurité</span><h2>{security.count > 0 ? `${security.count} faille${security.count > 1 ? "s" : ""} connue${security.count > 1 ? "s" : ""}` : hasAlerts ? "Alertes de sécurité" : security.status === "error" && !loading ? "Contrôle de sécurité indisponible" : security.known ? "Aucune vulnérabilité connue" : npmOnly ? "0 alerte npm à la publication" : waitingVercel ? "Contrôle en attente de Vercel" : "Sécurité à vérifier"}</h2></div></div>
       <div className="security-panel-actions">
         <div className="security-coverage-summary"><span className={`badge ${security.known ? "sage" : "neutral"}`}>{loading ? "Chargement des contrôles" : security.label}</span><small>{security.coveredServices}/{security.totalServices} service(s) au périmètre couvert</small></div>
         {updateActionRef && <div className="security-update-action" ref={updateActionRef} />}
       </div>
     </div>
     {security.count > 0 && <div className="security-severities" aria-label="Répartition par gravité">{Object.entries(security.severityCounts).filter(([, count]) => count > 0).map(([severity, count]) => <span className={`security-severity ${severity}`} key={severity}>{count} {severityLabels[severity as keyof typeof severityLabels].toLowerCase()}{count > 1 ? "s" : ""}</span>)}</div>}
+    {npmAudits.map(({ name, audit }) => <p key={audit.lockDigest + name} className="security-coverage-note">
+      {name} · {audit.counts.total} alerte(s) npm au {date(audit.checkedAt)} · {audit.counts.critical} critique(s), {audit.counts.high} élevée(s).
+    </p>)}
     {!security.known && <p className="security-coverage-note">Couverture partielle ou indisponible : les composants non analysés restent à vérifier.</p>}
     {security.count > 0 && <Findings items={security.vulnerabilities} explain={explain} />}
     {historical && <div className="security-history"><p><strong>{historical.count} vulnérabilité(s)</strong> relevée(s) lors des derniers contrôles enregistrés.</p><small>Contrôles du {date(historical.checkedAt)}{historical.latestCheckedAt !== historical.checkedAt ? ` au ${date(historical.latestCheckedAt)}` : ""} · {historical.analyzedServices}/{historical.totalServices} service(s) analysé(s){historical.partial ? " · périmètre partiel" : ""}.</small><p>Ces résultats restent consultables, mais ne confirment pas l’état actuel.</p><details className="health-details"><summary>Voir le dernier rapport enregistré</summary>{historical.vulnerabilities.length > 0 ? <Findings items={historical.vulnerabilities} /> : <p>Aucune vulnérabilité n’avait été signalée dans le périmètre de ces contrôles.</p>}{historical.signals.length > 0 && <><h3>Signalements à confirmer dans ce rapport</h3><Findings items={historical.signals} /></>}</details></div>}
@@ -116,7 +122,7 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
         <div><strong>{service.name}</strong><span className={`badge ${service.status === "covered" ? "sage" : "neutral"}`}>{coverageLabels[service.status]}</span></div>
         <p>{service.scope}{service.packages !== undefined ? ` · ${service.packages} composant(s) identifié(s)` : ""}</p>
         <p>{service.reason}</p>
-        {service.evidence?.source && <small>Lecture : {service.evidence.source === "vercel" ? "fichiers du déploiement Vercel" : service.evidence.source === "railway" ? "dépendances du conteneur Railway actif" : service.evidence.source === "hosting" ? "fichiers de l’hébergement" : "sources GitHub"}{service.evidence.files !== undefined ? ` · ${service.evidence.files} fichier(s)` : ""}{service.evidence.deploymentId ? ` · ${service.evidence.deploymentId}` : ""}</small>}
+        {service.evidence?.source && <small>Lecture : {service.evidence.source === "vercel" ? service.evidence.npmAudit ? "audit npm du build Vercel" : "fichiers du déploiement Vercel" : service.evidence.source === "railway" ? "dépendances du conteneur Railway actif" : service.evidence.source === "hosting" ? "fichiers de l’hébergement" : "sources GitHub"}{service.evidence.files !== undefined ? ` · ${service.evidence.files} fichier(s)` : ""}{service.evidence.deploymentId ? ` · ${service.evidence.deploymentId}` : ""}</small>}
         {!!service.evidence?.inventory?.length && <details><summary>Composants identifiés ({service.evidence.inventory.length})</summary><ul>{service.evidence.inventory.map(item => <li key={`${item.name}@${item.version}:${item.origin}`}>{item.name} {item.version} · {item.origin}</li>)}</ul></details>}
         {!!service.evidence?.filesRead?.length && <details><summary>Fichiers consultés ({service.evidence.filesRead.length})</summary><ul>{service.evidence.filesRead.map(path => <li key={path}>{path}</li>)}</ul></details>}
         {service.limitations.length > 0 && <ul>{service.limitations.map(item => <li key={item}>{item}</li>)}</ul>}

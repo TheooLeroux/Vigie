@@ -32,6 +32,9 @@ import {
 } from "../src/lib/vercel";
 import { collectVercel } from "../src/lib/connectors/vercel";
 import { readVercelProductionPointers } from "../src/lib/connectors/vercel";
+import { vercelNpmAudit } from "../src/lib/vercel-npm-audit";
+import { probeMaintenance } from "../src/lib/scheduled-maintenance-probes";
+import { createHash } from "node:crypto";
 import {
   VERCEL_SOURCE_TEAM,
   VERCEL_CLIENT_PROJECTS,
@@ -114,6 +117,43 @@ test("La sonde Vercel relève la cible de production, y compris après un rollba
   assert.equal((await read())[0]?.deploymentId, "dpl_Old");
   invalid = true;
   await assert.rejects(read(), /Cibles Vercel absentes/);
+});
+
+test("Vercel : la promotion du même identifiant déclenche le relevé et le contrôle de sécurité", async t => {
+  const teamId = VERCEL_SOURCE_TEAM;
+  const name = "example", projectId = "prj_TestMain", deploymentId = "dpl_Candidate";
+  let readyState = "BUILDING", readySubstate: string | undefined;
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    projects: [{ id: projectId, name, accountId: teamId, targets: { production: { id: deploymentId, readyState, readySubstate } } }],
+    pagination: { next: null },
+  }));
+  const probe = { teamId, token: secret, digest: "", observedAt: new Date().toISOString(), error: false };
+  const run = async (storedState: string, publication: string | null) => {
+    probe.digest = createHash("sha256").update(JSON.stringify([JSON.stringify([projectId, name, deploymentId, storedState, publication])])).digest("hex");
+    const plan = { observations: { vercel: false, railway: false, o2switch: false }, security: { vercel: [], railway: [], o2switch: [] }, wordpress: [] } as import("../src/lib/maintenance-plan").MaintenancePlan;
+    await probeMaintenance({ vercel: [probe], railway: [], hosting: [] }, plan);
+    return plan;
+  };
+  assert.equal((await run("BUILDING", null)).observations.vercel, false);
+  readyState = "READY"; readySubstate = "STAGED";
+  assert.equal((await run("BUILDING", null)).observations.vercel, true);
+  readySubstate = "PROMOTED";
+  const promoted = await run("READY", "pending");
+  assert.equal(promoted.observations.vercel, true);
+  assert.equal(promoted.security.vercel, "all");
+  assert.equal((await run("READY", "published")).observations.vercel, false);
+});
+
+test("Vercel : le zéro npm exige un rapport final cohérent, un verrou et la réussite du build", () => {
+  const lockDigest = "a".repeat(64), readyAt = Date.now();
+  const counts = { critical: 0, high: 0, moderate: 0, low: 0, info: 0, total: 0 };
+  const events = (total: number) => [
+    { text: "Vigie audit final " + JSON.stringify({ ...counts, total }) },
+    { text: "VIGIE_NPM_LOCK " + lockDigest }, { text: "VIGIE_NPM_OK" },
+  ];
+  assert.deepEqual(vercelNpmAudit(events(0), readyAt), { checkedAt: new Date(readyAt).toISOString(), lockDigest, counts });
+  assert.equal(vercelNpmAudit(events(1), readyAt), undefined);
+  assert.equal(vercelNpmAudit(events(0).slice(0, 2), readyAt), undefined);
 });
 
 function fakeApi(

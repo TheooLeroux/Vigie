@@ -92,7 +92,7 @@ export async function readMaintenanceProbes(): Promise<MaintenanceProbes> {
       withVercelCredentials(item.id, async (token, teamId) => ({
         teamId, token, observedAt: item.lastSuccessAt, error: !!item.error, retryAt: item.incident?.retryAt,
         digest: digest(vercel.projects.filter(project => project.connectionId === item.id && !project.missingSince && !project.excluded)
-          .map(project => [project.id, project.name, project.production?.id ?? null])),
+          .map(project => [project.id, project.name, project.production?.id ?? null, project.production?.state ?? null, project.production?.publication ?? null])),
       })).catch(() => null))),
     Promise.all(railway.connections.filter(item => item.configured).map(item =>
       withRailwayCredentials(item.id, async (token, workspaceId) => ({
@@ -139,7 +139,7 @@ export async function probeMaintenance(probes: MaintenanceProbes, plan: Maintena
       const pointers = (await readVercelProductionPointers(item.teamId, item.token, transport))
         .filter(project => !vercelExcluded(item.teamId, project.name));
       return {
-        unchanged: digest(pointers.map(project => [project.projectId, project.name, project.deploymentId])) === item.digest,
+        unchanged: digest(pointers.map(project => [project.projectId, project.name, project.deploymentId, project.state, project.publication])) === item.digest,
         fresh: current(item.observedAt),
       };
     })).catch(() => [{ unchanged: false, fresh: false }]),

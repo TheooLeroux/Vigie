@@ -253,6 +253,12 @@ export async function applyVercelSnapshot(
           refreshFailed: true,
         };
       }
+      const build = p.production?.dependencyBuild;
+      const previousBuild = old?.production?.dependencyBuild;
+      if (build && previousBuild?.audit && !build.audit && p.production?.id === old?.production?.id &&
+          p.production?.publication === "published" && p.production.state === "READY" &&
+          build.requestId === previousBuild.requestId && build.baselineId === previousBuild.baselineId)
+        build.audit = previousBuild.audit;
       (await (await storage())
         .prepare(
           "INSERT INTO vercel_projects(connection_id,remote_id,project_id,link_method,observed_at,missing_since,data) VALUES (?,?,?,?,?,NULL,?) ON CONFLICT(connection_id,remote_id) DO UPDATE SET project_id=excluded.project_id,link_method=excluded.link_method,observed_at=excluded.observed_at,missing_since=NULL,data=excluded.data",

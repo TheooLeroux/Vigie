@@ -1,4 +1,4 @@
-import { automaticControlFresh, controlInterval, controlMatches, controlSource } from "./automatic-control-state";
+import { automaticControlFresh, controlInterval, controlMatches, controlSource, vercelSecurityPending } from "./automatic-control-state";
 import { imageObservationPending } from "./updates/image-observation";
 import { projectHealth, type ProjectHealth } from "./project-health";
 import type { ProjectObservationDetail } from "./types";
@@ -18,6 +18,7 @@ export type ServiceCoverage = {
   railpackImageCheckedAt?: string;
   minimalStaticImage?: boolean;
   evidence?: import("./automatic-control-state").SecurityCoverageDetails;
+  waitingForPublication?: boolean;
 };
 export type ProjectVulnerability = {
   key: string; id: string; aliases: string[]; targetId: string; service: string;
@@ -28,7 +29,7 @@ export type ProjectVulnerability = {
   minimalStaticImage?: boolean;
   scanners?: { tool: ProjectHealth["securityEvidence"][number]["tool"]; checkedAt: string }[];
 };
-const securityTools = new Set(["OSV", "WPScan", "WPVulnerability", "Trivy"]);
+const securityTools = new Set(["OSV", "WPScan", "WPVulnerability", "Trivy", "npm audit"]);
 
 // Merge overlapping alias sets, including bridges (CVE -> GHSA -> another CVE).
 // Each affected component/version is counted once per service, regardless of paths or scanners.
@@ -97,10 +98,16 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
     ? "Le rapport image correspond toujours au déploiement actif. Un nouveau scan est nécessaire pour prendre en compte les avis publiés depuis."
     : undefined);
   const scope = railpackReport ? (railpackReport.caddy === "minimal-static" ? "Dépendances verrouillées et image statique déployée" : "Dépendances verrouillées et paquets de l’image Railpack") : control?.securityCoverage?.scope === "sources" ? "Sources récupérées, dépendances et bibliothèques identifiables" : target.mode === "wordpress" ? "Cœur, extensions et thèmes WordPress identifiables" : image ? "Paquets de l’image déployée" : "Dépendances verrouillées du commit déployé";
-  const base = { id: target.id, name: target.name, provider: target.provider, scope, limitations: [] as string[], repository: target.repository, commit: controlSource(target, detail)?.commit, evidence: control?.securityCoverage, railpackImageCheckedAt: imageCheckedAt, minimalStaticImage: railpackReport?.caddy === "minimal-static" };
+  const npmAudit = control?.securityCoverage?.npmAudit;
+  const evidence = npmAudit && (!controlMatches(control, target, detail) || !automaticControlFresh(control)) ? undefined : control?.securityCoverage;
+  const base = { id: target.id, name: target.name, provider: target.provider,
+    scope: evidence?.npmAudit ? "Verrou npm du déploiement Vercel publié" : scope, limitations: [] as string[],
+    repository: target.repository, commit: controlSource(target, detail)?.commit, evidence,
+    railpackImageCheckedAt: imageCheckedAt, minimalStaticImage: railpackReport?.caddy === "minimal-static" };
   const outcome = (status: CoverageStatus, reason: string, action: string, extra: Partial<ServiceCoverage> = {}): ServiceCoverage => ({ ...base, status, reason, action, ...extra });
+  if (vercelSecurityPending(target, detail)) return outcome("pending", "En attente de la publication Vercel.", "Le contrôle reprendra automatiquement.", { waitingForPublication: true });
   if (!state) return outcome("error", "Les rapports de sécurité sont indisponibles.", "Recharger les contrôles du projet.");
-  const last = control?.checkedAt ? { checkedAt: control.checkedAt } : {};
+  const last = control?.checkedAt ? { checkedAt: evidence?.npmAudit?.checkedAt ?? control.checkedAt } : {};
   const sourceFresh = control && controlMatches(control, target, detail) && automaticControlFresh(control) && control.checks.some(check => check.tool === "OSV" && check.status !== "blocked");
   if (railpackReport && !sourceFresh) return outcome("partial", "Le scan de l’image est lié au déploiement actif. Le contrôle des dépendances doit être actualisé.", "Actualiser le contrôle des dépendances.", { ...last, limitations: imageLimitation ? [imageLimitation] : [] });
   if (imageObservationPending(target, detail, state)) return outcome("stale", "L’image a changé après le dernier relevé hébergeur. L’ancien compteur reste historique.", "Actualiser les relevés pour confirmer le compteur de la nouvelle image.", last);
@@ -113,6 +120,9 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
     return outcome("pending", "Aucun rapport automatique enregistré pour ce service.", "Attendre le prochain contrôle ou actualiser les relevés.");
   }
   if (!controlMatches(control, target, detail) || !automaticControlFresh(control)) return outcome("stale", "Le rapport a expiré, le déploiement a changé ou le relevé hébergeur doit être renouvelé.", "Actualiser les relevés et analyser le déploiement actuel.", last);
+  if (evidence?.npmAudit) return outcome("partial", "Audit npm du verrou publié vérifié.", "", {
+    ...last, limitations: evidence.limitations,
+  });
   if (!control.checks.some(check => securityTools.has(check.tool))) return outcome("pending", "Le contrôle n’a pas fourni de rapport de vulnérabilités exploitable.", "Relancer le contrôle automatique.", last);
   const limitations = [...(control.securityCoverage?.limitations || [])];
   const imageScan = control.securityCoverage?.scope === "image" && control.checks.some(check => check.tool === "Trivy" && check.status !== "blocked");

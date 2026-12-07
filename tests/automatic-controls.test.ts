@@ -6,6 +6,7 @@ import { automaticControlsNeeded, claimAutomaticControl, readAutomaticControl, r
 import { ApiError } from "../src/lib/http";
 import { healthCheck, healthFixture, healthUpdates } from "./project-health-fixture";
 import { projectHealth } from "../src/lib/project-health";
+import { projectSecurity } from "../src/lib/project-security";
 import type { UpdateTarget } from "../src/lib/updates/types";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createProject } from "../src/lib/db";
@@ -262,6 +263,34 @@ test("Contrôle réel depuis la base : les observations hébergeur sont chargée
   remote.production!.id = "same-commit-redeployed";
   await applyVercelSnapshot(connection.id, [remote]);
   assert.equal(await automaticControlsNeeded("vercel", false, project.id), true);
+  let scans = 0, writes = 0, logged = 0;
+  let previous: AutomaticControl | null = {
+    targetId: target.id, identity: "unavailable", attemptedAt: at, checks: [], updates: [], warnings: [], error: "Ancien incident",
+  };
+  const pendingControl = {
+    projects: async () => [project], detail: observedProjectDetail, targets: updateTargets,
+    scan: async () => { scans++; return { checks: [], warnings: [], updates: [] }; },
+    read: async () => previous, write: async (value: AutomaticControl) => { writes++; previous = value; },
+    claim: async () => async () => {}, log: async () => { logged++; },
+  };
+  for (const state of ["BUILDING", "READY"]) {
+    remote.production!.state = state;
+    remote.production!.publication = "pending";
+    await applyVercelSnapshot(connection.id, [remote]);
+    assert.equal(await automaticControlsNeeded("vercel", false, project.id), false);
+    assert.deepEqual(await reconcileAutomaticControls({ provider: "vercel", projectId: project.id }, pendingControl),
+      { checked: 0, failed: 0, deferred: 1, limited: 0, known: 0 });
+    const waiting = await observedProjectDetail(project.id, "live");
+    const coverage = projectSecurity(waiting, { enabled: true, runs: [], targets: await updateTargets(project.id), automaticControls: [previous!] });
+    assert.equal(coverage.services[0].waitingForPublication, true);
+    assert.equal(coverage.services[0].status, "pending");
+  }
+  assert.deepEqual([scans, writes, logged], [0, 0, 0]);
+  remote.production!.publication = "published";
+  await applyVercelSnapshot(connection.id, [remote]);
+  assert.equal(await automaticControlsNeeded("vercel", false, project.id), true);
+  assert.equal((await reconcileAutomaticControls({ provider: "vercel", projectId: project.id }, pendingControl)).checked, 1);
+  assert.deepEqual([scans, writes], [1, 1]);
   // The same deployed-source identity remains usable without a Git repository.
   remote.repository = null; remote.production!.repository = null; remote.production!.commit = null;
   await applyVercelSnapshot(connection.id, [remote]);

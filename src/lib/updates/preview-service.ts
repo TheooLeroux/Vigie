@@ -41,6 +41,14 @@ async function current(key: Key) {
   const row = rows.find(row => row.connection_id === key.connectionId && row.remote_id === key.remoteId);
   return row && JSON.parse(row.data) as PreviewRun | undefined;
 }
+export async function publishedDependencyReceipt(key: Key, requestId: string) {
+  const run = await current(key);
+  if (run?.requestId === requestId) return run;
+  const store = await hostingStorage();
+  const receipt = await store.prepare("SELECT data FROM wordpress_catalog WHERE cache_key=?").get(receiptKey(key, requestId)) as {data: string} | undefined;
+  return receipt && JSON.parse(receipt.data) as PreviewRun;
+}
+
 async function save(key: Key, before: PreviewRun, after: PreviewRun) {
   if (JSON.stringify(before) === JSON.stringify(after)) return after;
   const db = await storage();

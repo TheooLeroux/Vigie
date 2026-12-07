@@ -3,6 +3,7 @@ import type { UpdateCheck, UpdateTarget, UpdateState } from "./updates/types";
 import { railwayRuntimeDeployments } from "./railway-status";
 import { wordpressSecurityVersions } from "./updates/wordpress-security-key";
 import { deployedImageReference } from "./image-reference";
+import type { VercelDeployment } from "./vercel-types";
 import { deploymentObservationLifetime, observationIsFresh, wordpressObservationLifetime } from "./observation-freshness";
 
 export const controlInterval = 60 * 60_000;
@@ -17,6 +18,7 @@ export type SecurityCoverageDetails = {
   filesRead?: string[];
   inventory?: { name: string; version: string; origin: string }[];
   observations?: string[];
+  npmAudit?: import("./vercel-npm-audit").VercelNpmAudit;
 };
 export type AutomaticControl = {
   incident?: import("./watch-incident").WatchIncident;
@@ -36,14 +38,38 @@ export type AutomaticControl = {
 };
 export type AutomaticControlSchedule = Pick<AutomaticControl, "identity" | "attemptedAt" | "attemptRevision" | "checkedAt" | "error" | "incident"> & { retryAt?: string };
 
+function observedVercelProject(target: UpdateTarget, detail: ProjectObservationDetail) {
+  return detail.vercel?.find(project => project.id === target.remoteId && project.connectionId === target.connectionId &&
+    project.configured !== false && !project.excluded && !project.missingSince && !project.connectionError);
+}
+
+export function vercelSecurityPending(target: UpdateTarget, detail: ProjectObservationDetail, now = Date.now()) {
+  if (target.provider !== "vercel") return false;
+  const project = observedVercelProject(target, detail);
+  const deployment = project?.production;
+  return !!deployment && observationIsFresh(project.observedAt, deploymentObservationLifetime, now) &&
+    (["QUEUED", "INITIALIZING", "BUILDING"].includes(deployment.state) ||
+      deployment.state === "READY" && deployment.publication === "pending");
+}
+
 // Include deployment IDs as well as commits: redeploying the same sources also
 // invalidates the previous observation. Never substitute the branch head.
-export function controlSource(target: UpdateTarget, detail: ProjectObservationDetail, now = Date.now()) {
+type ControlSource = {
+  identity: string;
+  commit: string | null;
+  image?: string;
+  deploymentId?: string;
+  hosting?: boolean;
+  dependencyBuild?: VercelDeployment["dependencyBuild"];
+};
+
+export function controlSource(target: UpdateTarget, detail: ProjectObservationDetail, now = Date.now()): ControlSource | null {
   const root = (value?: string | null) => (value || "").replace(/^\/+|\/+$/g, "");
   const recent = (at?: string | null, maxAge = deploymentObservationLifetime) => observationIsFresh(at, maxAge, now);
   let commit: string | null = null;
   let image: string | undefined;
   let deploymentId: string | undefined;
+  let dependencyBuild: VercelDeployment["dependencyBuild"];
   let hosting: boolean | undefined;
   let deployments: unknown[] = [];
   if (target.mode === "wordpress") {
@@ -51,12 +77,15 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
     if (!site?.inventory || site.inventory.error || !recent(site.inventory.observedAt, wordpressObservationLifetime)) return null;
     deployments = [wordpressSecurityVersions(site.inventory)];
   } else if (target.provider === "vercel") {
-    const project = detail.vercel?.find(project => project.id === target.remoteId && project.connectionId === target.connectionId && project.configured !== false && !project.excluded && !project.missingSince && !project.connectionError);
+    const project = observedVercelProject(target, detail);
     const deployment = project?.production;
-    if (!project || !recent(project.observedAt) || !deployment || deployment.state !== "READY" || deployment.repository !== target.repository || root(deployment.rootDirectory ?? project.rootDirectory) !== target.root) return null;
+    if (!project || !recent(project.observedAt) || !deployment || deployment.state !== "READY" || deployment.publication === "pending" || deployment.repository !== target.repository || root(deployment.rootDirectory ?? project.rootDirectory) !== target.root) return null;
     commit = deployment.commit;
     deploymentId = deployment.id;
-    deployments = [[deployment.id, commit]];
+    dependencyBuild = deployment.dependencyBuild;
+    deployments = [dependencyBuild
+      ? [deployment.id, commit, dependencyBuild.requestId, dependencyBuild.audit?.lockDigest ?? null]
+      : [deployment.id, commit]];
   } else if (target.provider === "railway") {
     const project = detail.railway?.find(project => project.connectionId === target.connectionId && project.configured !== false && !project.missingSince && !project.connectionError && project.services.some(service => service.id === target.remoteId && service.environmentId === target.environmentId));
     const service = project?.services.find(service => service.id === target.remoteId && service.environmentId === target.environmentId);
@@ -80,7 +109,7 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
     if (!site || !recent(site.observedAt, wordpressObservationLifetime)) return null;
     hosting = true; deployments = [site.observedAt, site.kind];
   } else return null;
-  return { commit, image, deploymentId, hosting, identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments]) };
+  return { commit, image, deploymentId, hosting, ...(dependencyBuild && { dependencyBuild }), identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments]) };
 }
 
 export function automaticControlFresh(control: AutomaticControl, now = Date.now()) {
@@ -106,6 +135,6 @@ export function automaticControlDue(previous: AutomaticControlSchedule | null, i
 export function hasVerifiedSecurityControl(detail: ProjectObservationDetail, state: UpdateState) {
   return state.automaticControls?.some(control => {
     const target = state.targets.find(target => target.id === control.targetId);
-    return target && automaticControlFresh(control) && controlSource(target, detail)?.identity === control.identity && control.checks.some(check => ["OSV", "WPScan", "WPVulnerability", "Trivy"].includes(check.tool));
+    return target && automaticControlFresh(control) && controlSource(target, detail)?.identity === control.identity && control.checks.some(check => ["OSV", "WPScan", "WPVulnerability", "Trivy", "npm audit"].includes(check.tool));
   }) || false;
 }
