@@ -1,4 +1,5 @@
 import { authFixture } from "./auth-fixture";
+import { railwayProductionServices } from "../src/lib/production-observation";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -385,6 +386,19 @@ test("Railway : rattachement exact, sans noms approximatifs, ambiguïtés ni cli
   unknown.services[0].domains = [];
   assert.equal((await railwayMatches(unknown)).length, 0);
 });
+test("Railway : l’environnement de production garde son identité après un renommage", async () => {
+  const c = await connection();
+  const original = remote(c.workspaceId);
+  await applyRailwaySnapshot(c.id, [original]);
+  const environmentId = original.environments[0].id;
+  original.environments[0].name = "live";
+  original.services[0].environmentName = "live";
+  await applyRailwaySnapshot(c.id, [original]);
+  const saved = (await railwayState()).projects.find(item => item.id === original.id)!;
+  assert.equal(saved.productionEnvironmentId, environmentId);
+  assert.deepEqual(railwayProductionServices(saved.services, saved.productionEnvironmentId).map(service => service.id), [original.services[0].id]);
+});
+
 test("Railway : dernière observation préservée après panne, absence et déconnexion", async () => {
   const c = (await connection()),
     r = remote(c.workspaceId);

@@ -21,8 +21,13 @@ export function vercelProductionPending(deployment: VercelDeployment | null | un
     deployment.state === "READY" && deployment.publication === "pending");
 }
 
-export function railwayProductionServices(services: RailwayService[]) {
-  return services.filter(service => service.environmentName.toLowerCase() === "production");
+export function railwayProductionServices(services: RailwayService[], environmentId?: string | null) {
+  if (environmentId === null) return [];
+  return services.filter(service => environmentId ? service.environmentId === environmentId : service.environmentName.toLowerCase() === "production");
+}
+
+export function productionTargetHeld(detail: Pick<ProjectObservationDetail, "routing">, provider: string, remoteId: string) {
+  return detail.routing?.held?.includes(`${provider}:${remoteId}`) ?? false;
 }
 
 type ObservedComponent = { name: string; version: string | null; source: string };
@@ -31,7 +36,7 @@ type VersionObservation = { id: string; name: string; provider: string; at?: str
 export function productionVersions(detail: ProjectObservationDetail, now = Date.now()): VersionObservation[] {
   const versions: VersionObservation[] = [];
   for (const project of detail.vercel || []) {
-    if (project.excluded) continue;
+    if (project.excluded || productionTargetHeld(detail, "vercel", project.id)) continue;
     const valid = deploymentObservationIsUsable(project, now) && vercelProductionPublished(project.production);
     const deployment = valid ? project.production : null;
     const analysis = deployment?.analysis;
@@ -43,7 +48,8 @@ export function productionVersions(detail: ProjectObservationDetail, now = Date.
     versions.push({ id: `vercel:${project.connectionId}:${project.id}`, name: project.name, provider: "Vercel",
       at: deployment ? project.observedAt : null, components });
   }
-  for (const project of detail.railway || []) for (const service of railwayProductionServices(project.services)) {
+  for (const project of detail.railway || []) for (const service of railwayProductionServices(project.services, project.productionEnvironmentId)) {
+    if (productionTargetHeld(detail, "railway", service.id)) continue;
     const active = deploymentObservationIsUsable(project, now) ? railwayRuntimeDeployments(service) : [];
     const components = active.flatMap(deployment => (deployment.evidence?.packages || []).map(pkg => ({
       name: pkg.name === "node" ? "Node.js" : pkg.name, version: pkg.version,
@@ -53,7 +59,7 @@ export function productionVersions(detail: ProjectObservationDetail, now = Date.
       at: active.length ? project.observedAt : null, components });
   }
   for (const site of detail.hosting || []) {
-    if (site.ignored) continue;
+    if (site.ignored || productionTargetHeld(detail, "o2switch", site.id)) continue;
     const components: ObservedComponent[] = [];
     const inventory = site.kind === "wordpress" && wordpressInventoryIsFresh(site, now) ? site.inventory : null;
     const fileVersion = !site.missingSince && !site.inspectionError && observationIsFresh(site.observedAt, wordpressObservationLifetime, now) ? site.version : null;

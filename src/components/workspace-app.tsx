@@ -66,6 +66,7 @@ import {
   TechIcon,
 } from "./ui";
 import { ProjectVersions } from "./project-versions";
+import { ProjectRouting } from "./project-routing";
 import { VercelInventoryPanel } from "./vercel-panel";
 import { WordPressInventoryPanel } from "./wordpress-inventory-panel";
 import { ProjectUpdates } from "./project-updates";
@@ -756,7 +757,8 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                 </button>
               </div>
             )}
-            <ProjectVersions detail={detail} />
+            <ProjectRouting report={detail.routing} />
+            <ProjectVersions detail={detail} updates={projectUpdateState?.projectId === p.id ? projectUpdateState.state : undefined} />
             {detail.vercel?.map((item) => (
               <VercelInventoryPanel
                 key={`${item.connectionId}:${item.id}`}

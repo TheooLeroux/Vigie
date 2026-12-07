@@ -46,6 +46,7 @@ export function wordpressObservationNeedsRefresh(site: HostingInstallationView, 
 }
 
 export function projectObservations(detail: ProjectObservationDetail, now = Date.now()) {
+  const held = (provider: string, id: string) => detail.routing?.held?.includes(`${provider}:${id}`);
   const deployment = (provider: string, item: { id: string; connectionId: string; name: string; observedAt: string; connectionError: string | null; missingSince: string | null; configured: boolean }) => ({
     id: `${provider}:${item.connectionId}:${item.id}`, label: `${provider} · ${item.name}`, at: item.observedAt,
     status: deploymentStatus(item, now),
@@ -55,9 +56,9 @@ export function projectObservations(detail: ProjectObservationDetail, now = Date
     expiredCatalogs: 0,
   } as const);
   return [
-    ...(detail.vercel || []).filter(item => !item.excluded).map(item => deployment("Vercel", item)),
+    ...(detail.vercel || []).filter(item => !item.excluded && !held("vercel", item.id)).map(item => deployment("Vercel", item)),
     ...(detail.railway || []).map(item => deployment("Railway", item)),
-    ...(detail.hosting || []).filter(item => !item.ignored).map(site => {
+    ...(detail.hosting || []).filter(item => !item.ignored && !held("o2switch", item.id)).map(site => {
       const wordpress = site.kind === "wordpress";
       const inventory = site.inventory;
       const at = wordpress ? inventory?.observedAt : site.observedAt;

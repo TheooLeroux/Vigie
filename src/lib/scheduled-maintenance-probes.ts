@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { list } from "./db";
+import { readProjectRoutings } from "./production-routing";
 import { readAutomaticControl } from "./automatic-control-storage";
 import { cpanelReadClient } from "./connectors/cpanel-read";
 import { collectO2switchInstallations, type DiscoveredInstallation } from "./connectors/o2switch-discovery";
@@ -10,7 +12,7 @@ import { hostingDiscovery } from "./hosting-discovery";
 import { withWordPressObserver } from "./hosting-inventory";
 import { railwayState, withRailwayCredentials } from "./railway";
 import type { RailwayDeployment, RailwayProject } from "./railway-types";
-import type { HostingConnection, HostingInstallationView } from "./types";
+import type { HostingConnection, HostingInstallationView, Project } from "./types";
 import { vercelState, withVercelCredentials } from "./vercel";
 import { hostingSourcesDigest, readHostingSources } from "./updates/hosting-source-monitor";
 import { mapConcurrent } from "./updates/planning";
@@ -82,11 +84,13 @@ async function wordpressProbe(site: HostingInstallationView): Promise<WordPressP
 }
 
 export async function readMaintenanceProbes(): Promise<MaintenanceProbes> {
-  const [vercel, railway, hosting] = await Promise.all([
+  const [vercel, railway, hosting, projects] = await Promise.all([
     vercelState({ includeDisplayLabels: false }),
     railwayState({ includeDisplayLabels: false }),
     hostingConnections(),
+    list<Project>("projects", "live"),
   ]);
+  const routing = await readProjectRoutings(projects);
   const [vercelProbes, railwayProbes, hostingProbes] = await Promise.all([
     Promise.all(vercel.connections.filter(item => item.configured).map(item =>
       withVercelCredentials(item.id, async (token, teamId) => ({
@@ -103,7 +107,7 @@ export async function readMaintenanceProbes(): Promise<MaintenanceProbes> {
       const discovery = await hostingDiscovery(item.id);
       if (discovery.error || item.status !== "connected") return null;
       const sites = discovery.installations.filter(site => !site.missingSince);
-      const linked = sites.filter(site => !site.ignored && site.project?.lifecycle === "active");
+      const linked = sites.filter(site => !site.ignored && site.project?.lifecycle === "active" && !routing.get(site.project.id)?.held?.includes(`o2switch:${site.id}`));
       const [wordpress, sources] = await Promise.all([
         mapConcurrent(linked.filter(site => site.kind === "wordpress"), 4, site => wordpressProbe(site).catch(() => ({ id: site.id, projectId: site.project!.id }))),
         mapConcurrent(linked.filter(site => site.kind !== "wordpress"), 4, async site => {

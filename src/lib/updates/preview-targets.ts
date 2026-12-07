@@ -38,5 +38,6 @@ export function previewTargets(project: Project, detail: ProjectObservationDetai
   return (detail?.vercel ?? []).filter(remote => !remote.excluded && updates?.targets.some(t =>
     t.remoteId === remote.id && t.connectionId === remote.connectionId && t.provider === "vercel" &&
     t.capability?.family === "node" && t.capability.workload === "web"))
-    .map(remote => ({ remoteId: remote.id, connectionId: remote.connectionId, name: remote.name, reason: reason(project, remote) }));
+    .map(remote => ({ remoteId: remote.id, connectionId: remote.connectionId, name: remote.name,
+      reason: detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote) }));
 }

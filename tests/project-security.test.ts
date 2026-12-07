@@ -50,6 +50,28 @@ test("Audit de publication : les signalements agrégés ne deviennent pas un zé
   assert.match(renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates: state })), /0 alerte npm à la publication/);
 });
 
+test("Réenregistrer un audit npm ne renouvelle pas sa preuve", () => {
+  const { report, detail, state } = fixture([]);
+  const checkedAt = new Date(Date.now() - 2 * controlInterval).toISOString();
+  report.securityCoverage = { scope: "dependencies", limitations: [], npmAudit: { checkedAt,
+    lockDigest: "a".repeat(64), counts: { total: 0, critical: 0, high: 0, moderate: 0, low: 0, info: 0 } } };
+  report.checks[0].tool = "npm audit";
+  report.checks[0].checkedAt = checkedAt;
+  const security = projectSecurity(detail, state);
+  assert.equal(security.status, "stale");
+  assert.equal(security.buildAudits.length, 0);
+  assert.equal(security.lastKnown?.checkedAt, checkedAt);
+});
+
+test("Une lecture d’hébergeur manquante conserve les résultats des autres services", () => {
+  const { detail, state } = fixture();
+  detail.unavailableProviders = ["vercel"];
+  const security = projectSecurity(detail, state);
+  assert.equal(security.status, "partial");
+  assert.equal(security.count, 1);
+  assert.equal(security.known, false);
+});
+
 test("Railpack : OSV et Trivy coexistent avec leurs dates pour le déploiement et l’image attestés", () => {
   const { detail, target, report, state } = fixture();
   const service = detail.railway![0].services[0];

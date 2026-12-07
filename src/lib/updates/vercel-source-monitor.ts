@@ -6,7 +6,7 @@ import type { UpdateTarget } from "./types";
 import { inspectableSource, scanSourceSnapshot, type SourceFile } from "./source-snapshot";
 import { boundedSourceJson } from "./source-http";
 
-export async function readVercelSources(target: UpdateTarget, deploymentId: string, dependencies = { credentials: withVercelCredentials, transport: fetch }) {
+export async function readVercelSources(target: UpdateTarget, deploymentId: string, dependencies = { credentials: withVercelCredentials, transport: fetch }, onlyNpmRoot = false) {
   if (target.provider !== "vercel" || !/^dpl_[a-zA-Z0-9]+$/.test(deploymentId)) throw new ApiError("Déploiement Vercel non identifié.");
   return dependencies.credentials(target.connectionId, async (token, teamId) => {
     const deadline = AbortSignal.timeout(180_000);
@@ -47,6 +47,7 @@ export async function readVercelSources(target: UpdateTarget, deploymentId: stri
       if (nested.length) selected = nested.map(file => ({ ...file, path: file.path.slice(root.length + 1) }));
       else throw new CoverageLimit("Le répertoire configuré n’est pas identifiable dans les fichiers du déploiement Vercel.");
     }
+    if (onlyNpmRoot) selected = selected.filter(file => ["package.json", "package-lock.json", "npm-shrinkwrap.json"].includes(file.path));
     if (selected.length > 500) { selected = selected.slice(0, 500); limitations.push("Inventaire limité aux 500 premiers fichiers pertinents ; analyse partielle."); }
     const snapshot: SourceFile[] = []; let total = 0;
     for (const file of selected) {

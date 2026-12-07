@@ -1,6 +1,7 @@
 import { projectHostingInstallationsByProject } from "./hosting-discovery";
 import { vercelState } from "./vercel";
 import { railwayState } from "./railway";
+import { readProjectRoutings } from "./production-routing";
 import { readAutomaticControls } from "./automatic-control-storage";
 import type { Project, ProjectObservationDetail } from "./types";
 import { mapConcurrent } from "./updates/planning";
@@ -18,18 +19,29 @@ export async function readProjectObservationBatch(projects: Project[], workspace
   const batch = new Map<string, ProjectObservation>();
   if (signal?.aborted || !projects.length) return batch;
   const projectIds = projects.map(project => project.id);
-  const [hosting, vercel, railway] = await Promise.all([
+  const [hostingResult, vercelResult, railwayResult, routingResult] = await Promise.allSettled([
     projectHostingInstallationsByProject(new Set(projectIds), workspaceProjects),
     vercelState({ includeDisplayLabels: false }),
     railwayState({ includeDisplayLabels: false }),
-  ]).catch(() => []);
-  if (signal?.aborted || !hosting || !vercel || !railway) return batch;
+    readProjectRoutings(projects),
+  ]);
+  if (signal?.aborted) return batch;
+  const hosting = hostingResult.status === "fulfilled" ? hostingResult.value : new Map();
+  const vercel = vercelResult.status === "fulfilled" ? vercelResult.value.projects : [];
+  const railway = railwayResult.status === "fulfilled" ? railwayResult.value.projects : [];
+  const unavailableProviders = [
+    ...(hostingResult.status === "rejected" ? ["o2switch" as const] : []),
+    ...(vercelResult.status === "rejected" ? ["vercel" as const] : []),
+    ...(railwayResult.status === "rejected" ? ["railway" as const] : []),
+  ];
 
   const details: ProjectObservationDetail[] = projects.map(project => ({
     project,
+    unavailableProviders,
+    routing: routingResult.status === "fulfilled" ? routingResult.value.get(project.id) : null,
     hosting: hosting.get(project.id) || [],
-    vercel: vercel.projects.filter(item => item.projectId === project.id),
-    railway: railway.projects.filter(item => item.projectId === project.id),
+    vercel: vercel.filter(item => item.projectId === project.id),
+    railway: railway.filter(item => item.projectId === project.id),
   }));
   for (const detail of details) batch.set(detail.project.id, { detail, updates: null });
   const configured = await readConfiguredUpdateTargets(projectIds).catch(() => null);
@@ -50,12 +62,12 @@ export async function readProjectObservationBatch(projects: Project[], workspace
     const preparation = prepared[index];
     if (!preparation) return [];
     try {
-      const targets = preparation.qualify(controls, vercel.projects);
+      const targets = preparation.qualify(controls, vercel);
       const identities = targets.map(target => railpackImageIdentity(target, detail.railway)).filter(identity => identity !== null);
       return [{ detail, targets, identities }];
     } catch { return []; }
   });
-  const sites = new Map([...hosting.values()].flat().map(site => [site.id, site]));
+  const sites = new Map(details.flatMap(detail => detail.hosting ?? []).map(site => [site.id, site]));
   const [wordpress, scans] = await Promise.all([
     readWordPressSecurityReports(batches.flatMap(({ targets }) => targets.filter(target => target.mode === "wordpress")), sites),
     readRailpackScans(batches.flatMap(({ identities }) => identities.map(identity => identity.targetId))),

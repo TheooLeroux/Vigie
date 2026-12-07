@@ -55,6 +55,7 @@ export type RailwayProject = {
   name: string;
   workspaceId: string;
   workspaceName: string;
+  productionEnvironmentId?: string | null;
   environments: { id: string; name: string; ephemeral: boolean }[];
   services: RailwayService[];
 };

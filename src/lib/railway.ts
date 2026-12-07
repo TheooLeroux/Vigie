@@ -222,6 +222,11 @@ export async function applyRailwaySnapshot(
       const linked =
         previous?.project_id || (matches.length === 1 ? matches[0].id : null);
       const method = previous?.link_method || (linked ? "automatic" : null);
+      const old = previous ? JSON.parse(previous.data) as RailwayProject : null;
+      const previousEnvironment = old?.productionEnvironmentId ?? old?.environments.find(item => !item.ephemeral && item.name.toLowerCase() === "production")?.id;
+      const namedEnvironments = remote.environments.filter(item => !item.ephemeral && item.name.toLowerCase() === "production");
+      const productionEnvironmentId = namedEnvironments.length === 1 ? namedEnvironments[0].id :
+        remote.environments.find(item => !item.ephemeral && item.id === previousEnvironment)?.id ?? (remote.environments.length ? null : undefined);
       (await (await storage())
         .prepare(
           "INSERT INTO railway_projects(connection_id,remote_id,project_id,link_method,observed_at,missing_since,data) VALUES (?,?,?,?,?,NULL,?) ON CONFLICT(connection_id,remote_id) DO UPDATE SET project_id=excluded.project_id,link_method=excluded.link_method,observed_at=excluded.observed_at,missing_since=NULL,data=excluded.data",
@@ -232,7 +237,7 @@ export async function applyRailwaySnapshot(
           linked,
           method,
           observedAt,
-          JSON.stringify(remote),
+          JSON.stringify({ ...remote, productionEnvironmentId }),
         ));
       if (linked && !previous?.project_id)
         (await log(

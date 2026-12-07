@@ -1,23 +1,27 @@
+import { createHash } from "node:crypto";
 import { get, list, log, requireProject } from "./db";
 import { recordWatchFailure } from "./watch-incident";
 import { observedProjectDetail } from "./project-observations";
 import { projectHostingInstallationsByProject } from "./hosting-discovery";
 import { vercelState } from "./vercel";
 import { railwayState } from "./railway";
+import { readProjectRoutings } from "./production-routing";
+import { productionTargetHeld } from "./production-observation";
 import type { Project, ProjectObservationDetail } from "./types";
 import { ApiError } from "./http";
 import { prepareUpdateTargets, updateTargets } from "./updates/targets";
 import { readConfiguredUpdateTargets } from "./updates/storage";
 import { currentWordPressSecurity } from "./updates/wordpress-current-security";
 import { scanCurrentDependencies } from "./updates/source-monitor";
-import { automaticControlDue, controlSource, deploymentSecurityPending } from "./automatic-control-state";
+import { automaticControlDue, controlRenewalInterval, controlSource, deploymentSecurityPending } from "./automatic-control-state";
 import type { UpdateTarget } from "./updates/types";
 import { mapConcurrent } from "./updates/planning";
 import { readAutomaticControl, readAutomaticControls, readAutomaticControlSchedules, writeAutomaticControl, claimAutomaticControl } from "./automatic-control-storage";
 import { CoverageLimit, SourceQualificationError } from "./updates/capabilities";
 import type { AutomaticControl } from "./automatic-control-state";
 import { scanDeployedImage } from "./updates/image-monitor";
-import { scanVercelSources } from "./updates/vercel-source-monitor";
+import { readVercelSources, scanVercelSources } from "./updates/vercel-source-monitor";
+import { scanSourceSnapshot } from "./updates/source-snapshot";
 import { scanHostingSources } from "./updates/hosting-source-monitor";
 import { scanRailwaySources } from "./updates/railway-source-monitor";
 import { GitHubAccessError } from "./updates/github";
@@ -39,15 +43,17 @@ async function activeProjects(projectId?: string, projectIds?: readonly string[]
 async function readControlProjects(projects: Project[], provider?: UpdateTarget["provider"]) {
   const ids = projects.map(project => project.id);
   const query = { includeDisplayLabels: false, projectIds: ids };
-  const [hosting, vercel, railway, configured] = await Promise.all([
+  const [hosting, vercel, railway, configured, routing] = await Promise.all([
     !provider || provider === "o2switch" ? projectHostingInstallationsByProject(new Set(ids), projects, false) : null,
     !provider || provider === "vercel" ? vercelState(query) : null,
     !provider || provider === "railway" ? railwayState(query) : null,
     readConfiguredUpdateTargets(ids),
+    readProjectRoutings(projects),
   ]);
   return mapConcurrent(projects, 4, async project => {
     const detail: ProjectObservationDetail = {
       project,
+      routing: routing.get(project.id),
       hosting: hosting?.get(project.id) ?? [],
       vercel: vercel?.projects.filter(item => item.projectId === project.id),
       railway: railway?.projects.filter(item => item.projectId === project.id),
@@ -96,6 +102,7 @@ async function readControlSchedules(batch: Awaited<ReturnType<typeof readControl
       project?.targets.targets.filter(target => imageToCheck(target, project.detail)).map(target => target.id) ?? [])),
   ]);
   return (detail: ProjectObservationDetail, target: UpdateTarget, now: number, force?: boolean, revision?: string, sourceAt = now, forceKnown = true) => {
+    if (productionTargetHeld(detail, target.provider, target.remoteId)) return false;
     const identity = controlSource(target, detail, sourceAt)?.identity || "unavailable";
     const previous = schedules.get(target.id) ?? null;
     if (identity === "unavailable" && observationBlocked(target, detail, sourceAt)) return false;
@@ -160,7 +167,21 @@ export async function scanAutomaticTarget(target: UpdateTarget, source: NonNulla
     if (source.dependencyBuild) {
       // A repository lock can describe different dependencies from this build.
       const audit = await scanVercelBuildAudit(target, source);
-      if (audit) return audit;
+      if (audit && source.dependencyBuild.audit) {
+        const evidence = source.dependencyBuild.audit;
+        if (Date.now() - Date.parse(evidence.checkedAt) >= controlRenewalInterval) {
+          try {
+            const snapshot = await readVercelSources(target, source.deploymentId, undefined, true);
+            const npmLock = snapshot.files.find(file => file.path === "npm-shrinkwrap.json") ?? snapshot.files.find(file => file.path === "package-lock.json");
+            // Vercel may expose the input lock although installation changed it during the build.
+            if (npmLock && createHash("sha256").update(npmLock.content).digest("hex") === evidence.lockDigest) {
+              const result = await scanSourceSnapshot(snapshot.files, { source: "vercel", deploymentId: source.deploymentId, limitations: snapshot.limitations, root: target.root });
+              if (result.checks.length) return result;
+            }
+          } catch { /* The dated publication audit remains available as historical evidence. */ }
+        }
+        return audit;
+      }
     } else if (target.repository && source.commit) {
       try { return await readers.dependencies(target, source.commit); }
       catch { /* Try the independently retrievable deployed files. */ }
@@ -216,6 +237,7 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
             target = currentTarget;
             previous = current.reports.get(target.id) ?? null;
           } else previous = await controls.read(target.id);
+          if (productionTargetHeld(detail, target.provider, target.remoteId)) continue;
           const railpack = controls.scanRailpack && imageToCheck(target, detail);
           if (railpack) {
             const image = await controls.scanRailpack!(target, railpack, options.force, options.force ? options.forceRevision : attemptRevision).catch(() => "failed" as const);
@@ -241,13 +263,22 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
             if (!freshProject) throw new ApiError("Le relevé a changé pendant le contrôle. Une reprise automatique est prévue.");
             const { detail: fresh, targets: currentTargets } = freshProject;
             const current = currentTargets.find(item => item.id === target.id);
-            if (current && deploymentSecurityPending(current, fresh)) { result.deferred++; continue; }
+            if (current && (productionTargetHeld(fresh, current.provider, current.remoteId) || deploymentSecurityPending(current, fresh))) { result.deferred++; continue; }
             if (fresh.project.lifecycle !== "active" || !current || controlSource(current, fresh)?.identity !== identity) throw new ApiError("Le déploiement a changé pendant le contrôle. Une reprise automatique est prévue.");
-            if (previous?.error && observation.coverage === "partial" && !observation.checks.length) throw new CoverageLimit(observation.warnings[0] || "Contrôle encore incomplet.");
+            const sourcesRead = !!observation.sourceDigest && !!observation.securityCoverage?.files;
+            if (previous?.error && observation.coverage === "partial" && !observation.checks.length && !sourcesRead)
+              throw new CoverageLimit(observation.warnings[0] || "Contrôle encore incomplet.");
             infrastructure = true;
-            await controls.write({ targetId: target.id, identity, attemptedAt, attemptRevision, checkedAt: new Date().toISOString(), ...observation });
-            if (previous?.error) await controls.log("live", "hosting.control_recovered", `Contrôle rétabli sur ${target.name}.`, project.id);
-            result.checked++;
+            const checkedAt = observation.securityCoverage?.npmAudit?.checkedAt ?? new Date().toISOString();
+            await controls.write({ targetId: target.id, identity, attemptedAt, attemptRevision, checkedAt, ...observation });
+            if (observation.securityCoverage?.npmAudit) result.limited++;
+            else if (!observation.checks.length && observation.coverage === "partial") {
+              if (previous?.error) await controls.log("live", "hosting.control_recovered", `Sources de ${target.name} à nouveau lisibles. Analyse de sécurité limitée.`, project.id);
+              result.limited++;
+            } else {
+              if (previous?.error) await controls.log("live", "hosting.control_recovered", `Contrôle rétabli sur ${target.name}.`, project.id);
+              result.checked++;
+            }
           } catch (error) {
             if (infrastructure) throw error;
             if (error instanceof CoverageLimit && !previous?.error) {

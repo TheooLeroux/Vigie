@@ -2,6 +2,8 @@ import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { ApiError } from "../http";
 import { hostingInstallation } from "../hosting-discovery";
+import { readProjectRouting } from "../production-routing";
+import { requireProject } from "../db";
 import { collectHostingInventories } from "../hosting-inventory";
 import { observationIsFresh } from "../observation-freshness";
 import type { UpdateTarget } from "./types";
@@ -33,6 +35,10 @@ async function requireWebCheckSite(installationId: string, expected?: WebCheckTa
 
 export async function runWordPressWebCheck(input: WebCheck, expected?: WebCheckTarget) {
   const site = await requireWebCheckSite(input.installationId, expected);
+  const project = await requireProject(site.project.id, "live");
+  const routing = await readProjectRouting(project.id, project.url);
+  if (routing?.held?.includes(`o2switch:${site.id}`))
+    return { ok: false as const, installationId: site.id, outcome: "deferred" as const };
   const binding = { remoteId: site.id, projectId: site.project.id, connectionId: site.connectionId, root: site.documentRoot };
   const collected = await collectHostingInventories(site.connectionId, fetch, fetch, site.id, undefined, { readOnlyProjectId: site.project.id, origin: "workflow" });
   const fresh = (await requireWebCheckSite(site.id, binding)).inventory;

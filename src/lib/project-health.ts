@@ -8,7 +8,7 @@ import { controlMatches, automaticControlFresh } from "./automatic-control-state
 import { imageObservationPending } from "./updates/image-observation";
 import { currentAssessmentResults } from "./updates/assessment";
 import { activeRailpackImageReport } from "./updates/railpack-image-report";
-import { deploymentObservationIsUsable, railwayProductionServices, vercelProductionPublished } from "./production-observation";
+import { deploymentObservationIsUsable, productionTargetHeld, railwayProductionServices, vercelProductionPublished } from "./production-observation";
 import { wordpressInventoryIsFresh, wordpressUpdateIsFresh } from "./observation-freshness";
 
 export type ProjectHealth = {
@@ -70,7 +70,8 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
   };
   for (const project of detail.railway || []) {
     if (!deploymentObservationIsUsable(project)) { incomplete = true; continue; }
-    for (const service of railwayProductionServices(project.services)) {
+    for (const service of railwayProductionServices(project.services, project.productionEnvironmentId)) {
+      if (productionTargetHeld(detail, "railway", service.id)) continue;
       const active = railwayRuntimeDeployments(service);
       const result = latest?.results.find(result => latest.targets.some(target => target.id === result.targetId && target.connectionId === project.connectionId && target.remoteId === service.id && target.environmentId === service.environmentId));
       const proof = result?.checks?.findLast(check => check.tool === "Node" && check.phase === "after" && check.status === "passed");
@@ -86,7 +87,7 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
     }
   }
   for (const project of detail.vercel || []) {
-    if (project.excluded) continue;
+    if (project.excluded || productionTargetHeld(detail, "vercel", project.id)) continue;
     if (!deploymentObservationIsUsable(project)) { incomplete = true; continue; }
     const deployment = project.production;
     if (!vercelProductionPublished(deployment)) { incomplete = true; continue; }
@@ -113,7 +114,7 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
     }
   }
   for (const installation of detail.hosting || []) {
-    if (installation.kind !== "wordpress" || installation.ignored) continue;
+    if (installation.kind !== "wordpress" || installation.ignored || productionTargetHeld(detail, "o2switch", installation.id)) continue;
     const inventory = installation.inventory;
     if (!inventory || !wordpressInventoryIsFresh(installation)) { incomplete = true; continue; }
     if (installation.inspectionError || inventory.collectionMode === "early") incomplete = true;
@@ -184,6 +185,7 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
     if (target && imageObservationPending(target, detail, state)) { incomplete = true; return []; }
     const matches = target && controlMatches(control, target, detail);
     if (!matches) { incomplete = true; return []; }
+    if (productionTargetHeld(detail, target.provider, target.remoteId)) return [];
     const fresh = automaticControlFresh(control);
     if (!fresh) incomplete = true;
     if (control.warnings.length) incomplete = true;
@@ -201,7 +203,7 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
     const { target, result, automatic } = entry;
     const railpackImage = "railpackImage" in entry && entry.railpackImage;
     const minimalStaticImage = "minimalStaticImage" in entry && entry.minimalStaticImage;
-    if (!target) continue;
+    if (!target || productionTargetHeld(detail, target.provider, target.remoteId)) continue;
     let checks: UpdateCheck[] = [];
     if (automatic) checks = result.checks || [];
     else if (target.mode === "wordpress") {

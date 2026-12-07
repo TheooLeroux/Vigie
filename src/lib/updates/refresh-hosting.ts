@@ -2,6 +2,7 @@ import { githubRequest, updateRunner } from "./github";
 import { claimHostingObservation } from "../hosting-storage";
 import { ApiError } from "../http";
 import { requireProject } from "../db";
+import { readProjectRouting } from "../production-routing";
 import { vercelState, synchronizeVercel } from "../vercel";
 import { railwayState, synchronizeRailway } from "../railway";
 import { mapConcurrent } from "./planning";
@@ -28,7 +29,7 @@ export async function retryProjectControls(projectId: string, transport: typeof 
 export async function refreshProjectHosting(projectId: string, dependencies = providers, options: { force?: boolean; wordpress?: boolean } = {}) {
   const project = await dependencies.project(projectId, "live");
   if (project.lifecycle !== "active") return { errors: [], refreshed: 0 };
-  const [vercel, railway, hosting] = await Promise.all([dependencies.vercel(), dependencies.railway(), options.wordpress ? projectHostingInstallations(projectId) : []]);
+  const [vercel, railway, hosting, routing] = await Promise.all([dependencies.vercel(), dependencies.railway(), options.wordpress ? projectHostingInstallations(projectId) : [], options.wordpress ? readProjectRouting(projectId, project.url) : null]);
   const connections = new Map<string, { label: string; synchronize: () => Promise<unknown> }>();
   for (const item of vercel.projects.filter(item => item.projectId === projectId && !item.excluded)) {
     if (item.configured !== false && (options.force || deploymentObservationNeedsRefresh(item))) connections.set(`vercel:${item.connectionId}`, { label: "Vercel", synchronize: () => dependencies.syncVercel(item.connectionId, undefined, options.force ? undefined : "background") });
@@ -37,7 +38,7 @@ export async function refreshProjectHosting(projectId: string, dependencies = pr
     if (item.configured !== false && (options.force || deploymentObservationNeedsRefresh(item))) connections.set(`railway:${item.connectionId}`, { label: "Railway", synchronize: () => dependencies.syncRailway(item.connectionId, undefined, options.force ? undefined : "background") });
   }
   for (const site of hosting) {
-    if (site.kind !== "wordpress" || site.ignored || site.missingSince || !site.observerConfigured || (!options.force && !wordpressObservationNeedsRefresh(site))) continue;
+    if (site.kind !== "wordpress" || routing?.held?.includes(`o2switch:${site.id}`) || site.ignored || site.missingSince || !site.observerConfigured || (!options.force && !wordpressObservationNeedsRefresh(site))) continue;
     connections.set(`wordpress:${site.id}`, {
       label: `WordPress · ${site.domains[0] || site.connectionName}`,
       synchronize: async () => {

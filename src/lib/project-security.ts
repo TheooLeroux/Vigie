@@ -1,5 +1,5 @@
 import { automaticControlFresh, controlInterval, controlMatches, controlSource, deploymentSecurityPending } from "./automatic-control-state";
-import { railwayProductionServices } from "./production-observation";
+import { productionTargetHeld, railwayProductionServices } from "./production-observation";
 import { imageObservationPending } from "./updates/image-observation";
 import { projectHealth, type ProjectHealth } from "./project-health";
 import type { ProjectObservationDetail } from "./types";
@@ -83,9 +83,9 @@ function expectedTargets(detail: ProjectObservationDetail, state?: UpdateState |
   };
   const base = { projectId: detail.project.id, branch: null, url: null, configured: false, unavailable: null };
   for (const item of detail.vercel || []) if (!item.excluded) add({ ...base, id: `vercel:${item.connectionId}:${item.id}`, name: item.name, provider: "vercel", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: item.production?.repository || item.repository, root: (item.production?.rootDirectory || item.rootDirectory || "").replace(/^\/+|\/+$/g, ""), mode: item.repository ? "git" : "archive" });
-  for (const item of detail.railway || []) for (const service of railwayProductionServices(item.services)) add({ ...base, id: `railway:${item.connectionId}:${service.id}:${service.environmentId}`, name: service.name, provider: "railway", connectionId: item.connectionId, remoteId: service.id, environmentId: service.environmentId, repository: service.repository, root: (service.rootDirectory || "").replace(/^\/+|\/+$/g, ""), mode: service.repository ? "git" : "archive" });
+  for (const item of detail.railway || []) for (const service of railwayProductionServices(item.services, item.productionEnvironmentId)) add({ ...base, id: `railway:${item.connectionId}:${service.id}:${service.environmentId}`, name: service.name, provider: "railway", connectionId: item.connectionId, remoteId: service.id, environmentId: service.environmentId, repository: service.repository, root: (service.rootDirectory || "").replace(/^\/+|\/+$/g, ""), mode: service.repository ? "git" : "archive" });
   for (const item of detail.hosting || []) if (!item.ignored) add({ ...base, id: `${item.kind === "wordpress" ? "wordpress" : "hosting"}:${item.id}`, name: item.domains[0] || detail.project.name, provider: "o2switch", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: null, root: item.documentRoot, mode: item.kind === "wordpress" ? "wordpress" : "archive" });
-  return targets;
+  return targets.filter(target => !productionTargetHeld(detail, target.provider, target.remoteId));
 }
 
 function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail, state?: UpdateState | null): ServiceCoverage {
@@ -108,7 +108,8 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
   const outcome = (status: CoverageStatus, reason: string, action: string, extra: Partial<ServiceCoverage> = {}): ServiceCoverage => ({ ...base, status, reason, action, ...extra });
   if (deploymentSecurityPending(target, detail)) return outcome("pending", "En attente de la publication.", "Le contrôle reprendra automatiquement.", { waitingForPublication: true, evidence: undefined });
   if (!state) return outcome("error", "Les rapports de sécurité sont indisponibles.", "Recharger les contrôles du projet.");
-  const last = control?.checkedAt ? { checkedAt: control.checkedAt } : {};
+  const lastCheckedAt = control?.securityCoverage?.npmAudit?.checkedAt ?? control?.checkedAt;
+  const last = lastCheckedAt ? { checkedAt: lastCheckedAt } : {};
   const sourceFresh = control && controlMatches(control, target, detail) && automaticControlFresh(control) && control.checks.some(check => check.tool === "OSV" && check.status !== "blocked");
   if (railpackReport && !sourceFresh) return outcome("partial", "Le scan de l’image est lié au déploiement actif. Le contrôle des dépendances doit être actualisé.", "Actualiser le contrôle des dépendances.", { ...last, limitations: imageLimitation ? [imageLimitation] : [] });
   if (imageObservationPending(target, detail, state)) return outcome("stale", "L’image a changé après le dernier relevé hébergeur. L’ancien compteur reste historique.", "Actualiser les relevés pour confirmer le compteur de la nouvelle image.", last);
@@ -183,9 +184,9 @@ export function projectSecurity(detail: ProjectObservationDetail, state?: Update
   const services = targets.map(target => serviceCoverage(target, detail, state));
   const coveredServices = services.filter(item => item.status === "covered").length;
   const analyzedServices = services.filter(item => item.status === "covered" || item.status === "partial").length;
-  const known = services.length > 0 && coveredServices === services.length;
+  const known = !detail.unavailableProviders?.length && services.length > 0 && coveredServices === services.length;
   const partial = !known && analyzedServices > 0;
-  const status: CoverageStatus = known ? "covered" : partial ? "partial" : services.some(item => item.status === "error") ? "error" : services.some(item => item.status === "stale") ? "stale" : services.some(item => item.status === "missing") || !services.length ? "missing" : services.some(item => item.status === "unsupported") ? "unsupported" : "pending";
+  const status: CoverageStatus = known ? "covered" : partial ? "partial" : detail.unavailableProviders?.length || services.some(item => item.status === "error") ? "error" : services.some(item => item.status === "stale") ? "stale" : services.some(item => item.status === "missing") || !services.length ? "missing" : services.some(item => item.status === "unsupported") ? "unsupported" : "pending";
   const checkedAt = known ? services.map(item => item.checkedAt!).sort()[0] : undefined;
   const buildAudits = services.flatMap(service => service.evidence?.npmAudit ? [{ name: service.name, audit: service.evidence.npmAudit }] : []);
   const auditOnly = buildAudits.length > 0 && buildAudits.length === analyzedServices;

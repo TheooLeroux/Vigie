@@ -246,9 +246,11 @@ export type WorkspaceData = {
   inventories: Inventory[];
   activity: Activity[];
 };
-export type ProjectObservationDetail = Pick<ProjectDetail, "project" | "hosting" | "vercel" | "railway">;
+export type ProjectObservationDetail = Pick<ProjectDetail, "project" | "hosting" | "vercel" | "railway" | "routing" | "unavailableProviders">;
 
 export type ProjectDetail = {
+  routing?: import('./production-routing').ProjectRoutingReport | null;
+  unavailableProviders?: ("o2switch" | "vercel" | "railway")[];
   vercel?: import('./vercel-types').VercelProjectView[];
   railway?: import('./railway-types').RailwayProjectView[];
   hosting?: (HostingInstallationView & { connectionName: string })[];

@@ -11,7 +11,7 @@ export function observedInventory(detail?: ProjectObservationDetail | null) {
     ? wordpressInventoryIsFresh(site) && site.inventory?.collectionMode !== "early"
     : !site.ignored && !site.missingSince && !site.inspectionError && !!site.version && observationIsFresh(site.observedAt, wordpressObservationLifetime)) ||
     detail?.vercel?.some(project => !project.excluded && deploymentObservationIsUsable(project) && vercelProductionPublished(project.production)) ||
-    detail?.railway?.some(project => deploymentObservationIsUsable(project) && railwayProductionServices(project.services)
+    detail?.railway?.some(project => deploymentObservationIsUsable(project) && railwayProductionServices(project.services, project.productionEnvironmentId)
       .some(service => service.activeDeployments.some(deployment => deployment.status === "SUCCESS"))));
 }
 export function summarizeProject(project: Project, detail: ProjectObservationDetail | null, updates: UpdateState | null) {

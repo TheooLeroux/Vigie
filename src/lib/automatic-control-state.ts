@@ -85,8 +85,11 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
   } else if (target.provider === "vercel") {
     const project = observedVercelProject(target, detail, now);
     const deployment = project?.production;
-    if (!project || !vercelProductionPublished(deployment) || deployment.repository !== target.repository || root(deployment.rootDirectory ?? project.rootDirectory) !== target.root) return null;
-    commit = deployment.commit;
+    if (!project || !vercelProductionPublished(deployment) || root(deployment.rootDirectory ?? project.rootDirectory) !== target.root) return null;
+    // A CLI deployment can expose its own sources without Git metadata.
+    // Only a matching repository attests a commit for the Git reader.
+    if (deployment.repository && deployment.repository.toLowerCase() !== target.repository?.toLowerCase()) return null;
+    commit = deployment.repository ? deployment.commit : null;
     deploymentId = deployment.id;
     dependencyBuild = deployment.dependencyBuild;
     deployments = [dependencyBuild
@@ -112,13 +115,14 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
   } else if (target.provider === "o2switch") {
     const site = detail.hosting?.find(site => site.id === target.remoteId && site.connectionId === target.connectionId && site.documentRoot === target.root && !site.ignored && !site.missingSince && !site.inspectionError);
     if (!site || !recent(site.observedAt)) return null;
-    hosting = true; deployments = [site.observedAt, site.kind];
+    // Freshness and content changes are checked separately from source identity.
+    hosting = true; deployments = [site.kind];
   } else return null;
   return { commit, image, deploymentId, hosting, ...(dependencyBuild && { dependencyBuild }), identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments]) };
 }
 
 export function automaticControlFresh(control: AutomaticControl, now = Date.now()) {
-  const age = now - Date.parse(control.checkedAt || "");
+  const age = now - Date.parse(control.securityCoverage?.npmAudit?.checkedAt ?? control.checkedAt ?? "");
   return !control.error && Number.isFinite(age) && age >= 0 && age < controlInterval;
 }
 export function controlMatches(control: AutomaticControl, target: UpdateTarget, detail: ProjectObservationDetail) {
@@ -132,7 +136,7 @@ export function automaticControlDue(previous: AutomaticControlSchedule | null, i
   const next = Date.parse(previous.retryAt || previous.incident?.retryAt || "");
   if (previous.error && Number.isFinite(next)) return now >= next;
   const age = now - Date.parse(previous.attemptedAt);
-  const checkedAge = now - Date.parse(previous.checkedAt || "");
+  const checkedAge = now - Math.max(Date.parse(previous.checkedAt || ""), Date.parse(previous.attemptedAt) || 0);
   return previous.error ? !Number.isFinite(age) || age < 0 || age >= 5 * 60_000
     : !Number.isFinite(checkedAge) || checkedAge < 0 || checkedAge >= controlRenewalInterval;
 }
