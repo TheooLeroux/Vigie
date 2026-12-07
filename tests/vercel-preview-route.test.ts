@@ -1,3 +1,5 @@
+import { reconcileDependencyBuilds } from "../src/lib/updates/preview-service";
+import { claimWatchAlerts } from "../src/lib/watch-alerts";
 import { authFixture } from "./auth-fixture";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -6,7 +8,7 @@ import { POST, GET } from "../src/app/api/[...path]/route";
 import { applyVercelSnapshot, createVercelProject, saveVercelConnection } from "../src/lib/vercel";
 import type { VercelProject } from "../src/lib/vercel-types";
 
-test("Le tableau lance une seule préproduction et retrouve le résultat après rechargement", async () => {
+test("Le tableau lance une seule mise à jour en production et retrouve le résultat après rechargement", async () => {
   process.env.VIGIE_UPDATES_ENABLED = "1";
   process.env.VIGIE_CONNECTOR_ENCRYPTION_KEY = randomBytes(32).toString("hex");
   const { cookie } = await authFixture();
@@ -24,31 +26,43 @@ test("Le tableau lance une seule préproduction et retrouve le résultat après 
     const req = new Request("http://127.0.0.1:3001/api/" + path.join("/"), {method, headers: {cookie: authenticated ? cookie : "", "content-type": "application/json"}, body: payload ? JSON.stringify(payload) : undefined});
     return (method === "POST" ? POST : GET)(req, {params: Promise.resolve({path})});
   }
-  const route = ["previews", projectId, c.id, remoteId], requestId = randomUUID();
+  const route = ["vercel-updates", projectId, c.id, remoteId], requestId = randomUUID();
   assert.equal((await call(route, {requestId}, false)).status, 401);
   const original = global.fetch;
-  let submissions = 0;
+  let submissions = 0, rejectCreation = false, currentId = productionId;
   const gitSource = { type: "github", repoId: 12, sha: commit };
   global.fetch = async (input, init) => {
     const url = new URL(String(input));
     if (url.hostname === "test-preview.vercel.app") return new Response(null, {status: 302});
     assert.equal(url.hostname, "api.vercel.com");
-    if (url.pathname === "/v9/projects/" + remoteId) return Response.json({id: remoteId, name: remote.name, accountId: teamId, targets: {production: {id: productionId}}, framework: "nextjs", link: gitSource});
+    if (url.pathname === "/v9/projects/" + remoteId) return Response.json({id: remoteId, name: remote.name, accountId: teamId, targets: {production: {id: currentId}}, framework: "nextjs", link: gitSource});
     if (url.pathname.endsWith(productionId)) return Response.json({id: productionId, projectId: remoteId, target: "production", readyState: "READY", gitSource, meta: {githubCommitSha: commit}});
-    if (init?.method === "POST") { submissions++; return Response.json({id: "dpl_Preview"}); }
+    if (init?.method === "POST") { assert.equal(JSON.parse(String(init.body)).target, "production"); submissions++; return rejectCreation ? new Response(null, {status: 403}) : Response.json({id: "dpl_Preview"}); }
     if (url.pathname.endsWith("/events")) return Response.json([{text:"VIGIE_NPM_OK"}, {text:"VIGIE_NPM_LOCK " + "c".repeat(64)}]);
-    return Response.json({id: "dpl_Preview", projectId: remoteId, target: null, readyState: "READY", gitSource, url: "test-preview.vercel.app",
+    return Response.json({id: "dpl_Preview", projectId: remoteId, target: "production", readyState: "READY", gitSource, url: "test-preview.vercel.app",
       meta: {vigieRequest: requestId, vigieBaseline: productionId, vigieDependencyMode: "npm"}});
   };
   try {
+    assert.equal((await call(["previews", ...route.slice(1)], {requestId})).status, 410);
     const launched = await call(route, {requestId});
     assert.equal(launched.status, 202);
     assert.equal((await launched.json()).state, "building");
-    assert.equal((await (await call(route, {requestId: randomUUID()})).json()).state, "ready");
+    assert.equal((await (await call(route, {requestId: randomUUID()})).json()).state, "building");
+    currentId = "dpl_Preview";
+    await reconcileDependencyBuilds();
+    await reconcileDependencyBuilds();
     assert.equal((await (await call(route, {requestId})).json()).state, "ready");
     const summaries = await (await call(["project-summaries"], {ids:[projectId]})).json();
     assert.equal(summaries[projectId].previews[0].run.state, "ready");
-    assert.equal(summaries[projectId].previews[0].run.previewId, "dpl_Preview");
+    assert.equal(summaries[projectId].previews[0].run.deploymentId, "dpl_Preview");
     assert.equal(submissions, 1);
+    currentId = productionId;
+    rejectCreation = true;
+    assert.equal((await (await call(route, {requestId: randomUUID()})).json()).state, "failed");
+    assert.equal(await claimWatchAlerts("vercel", projectId), 1);
+    assert.equal((await (await call(route, {requestId: randomUUID()})).json()).state, "failed");
+    assert.equal(await claimWatchAlerts("vercel", projectId), 0);
+    assert.equal((await (await call(route, {requestId})).json()).state, "ready");
+    assert.equal(submissions, 3);
   } finally { global.fetch = original; }
 });

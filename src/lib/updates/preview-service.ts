@@ -1,11 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { database, requireProject, list } from "../db";
+import { database, requireProject, list, transaction, log } from "../db";
+import { queueWatchAlert, clearWatchAlert } from "../watch-alerts";
+import { hostingStorage } from "../hosting-storage";
+import { getCache } from "@vercel/functions";
 import { ApiError } from "../api-error";
 import { readProjectObservationBatch } from "../project-observation-batch";
 import type { Project } from "../types";
 import { vercelState, withVercelCredentials } from "../vercel";
-import { confirmedSource, inspectPreview, submitPreview, vercelPreviewApi } from "./preview-provider";
+import { confirmedSource, inspectDependencyBuild, submitProductionBuild, vercelPreviewApi } from "./preview-provider";
 import { previewTargets, type PreviewRun } from "./preview-targets";
 
 const schema = `CREATE TABLE IF NOT EXISTS vercel_preview_runs (
@@ -24,6 +27,8 @@ async function storage() {
   return db;
 }
 type Key = { projectId: string; connectionId: string; remoteId: string };
+const buildScope = (key: Key) => `dependency-build:${key.connectionId}:${key.remoteId}:${key.projectId}`;
+const receiptKey = (key: Key, requestId: string) => `vercel:receipt:${buildScope(key)}:${requestId}`;
 type Row = { project_id: string; connection_id: string; remote_id: string; data: string };
 export async function savedPreviews(projectIds: string[]) {
   if (!projectIds.length) return [];
@@ -39,33 +44,99 @@ async function current(key: Key) {
 async function save(key: Key, before: PreviewRun, after: PreviewRun) {
   if (JSON.stringify(before) === JSON.stringify(after)) return after;
   const db = await storage();
-  const updated = await db.prepare("UPDATE vercel_preview_runs SET active=?,data=? WHERE project_id=? AND connection_id=? AND remote_id=? AND request_id=? AND data=?")
-    .run(after.state === "building" || after.state === "starting" ? 1 : 0, JSON.stringify(after), key.projectId, key.connectionId, key.remoteId, before.requestId, JSON.stringify(before));
-  return updated.changes ? after : await current(key);
+  const terminal = after.state !== "starting" && after.state !== "building";
+  const write = async () => {
+    const updated = await db.prepare("UPDATE vercel_preview_runs SET active=?,data=? WHERE project_id=? AND connection_id=? AND remote_id=? AND request_id=? AND data=?")
+      .run(terminal ? 0 : 1, JSON.stringify(after), key.projectId, key.connectionId, key.remoteId, before.requestId, JSON.stringify(before));
+    if (!updated.changes) return current(key);
+    if (terminal) {
+      // Keep the receipt even when the next operation replaces the active slot.
+      const store = await hostingStorage();
+      const scope = buildScope(key) + ":" + (after.environment ?? "preview");
+      const receipt = receiptKey(key, after.requestId);
+      await store.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO NOTHING")
+        .run(receipt, JSON.stringify(after), "9999-12-31T00:00:00.000Z");
+      const incident = "vercel:incident:" + scope;
+      if (after.state === "failed") {
+        const opened = await store.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO NOTHING")
+          .run(incident, after.requestId, "9999-12-31T00:00:00.000Z");
+        if (opened.changes) {
+          await log("live", after.environment === "production" ? "updates.vercel.failed" : "vercel.preview.failed", after.message, key.projectId);
+          await queueWatchAlert("vercel", scope, key.projectId);
+        }
+      } else {
+        await store.prepare("DELETE FROM wordpress_catalog WHERE cache_key=?").run(incident);
+        await clearWatchAlert("vercel", scope);
+        await log("live", after.environment === "production" ? "updates.vercel." + after.state : "vercel.preview.ready", after.message, key.projectId);
+      }
+    }
+    return after;
+  };
+  return terminal ? transaction(write) : write();
 }
+
 export async function previewStatus(key: Key) {
-  const run = await current(key);
-  if (!run || run.state === "ready" || run.state === "failed") return run ?? null;
+  return await current(key) ?? null;
+}
+
+async function inspectActive(key: Key, run: PreviewRun) {
   const state = await vercelState({ includeDisplayLabels: false, projectIds: [key.projectId] });
   const remote = state.projects.find(p => p.connectionId === key.connectionId && p.id === key.remoteId && !p.excluded);
-  if (!remote) throw new ApiError("Service Vercel détaché.", 409);
+  if (!remote || !remote.configured) return save(key, run, { ...run, state: "failed", message: "Suivi interrompu. Le service Vercel est détaché ou déconnecté." });
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
     const scope = { teamId, projectId: remote.id, productionId: run.productionId, commit: run.commit };
-    const next = await inspectPreview(scope, run, vercelPreviewApi(token, teamId)).catch(error => {
-      if (run.previewId && error instanceof ApiError && error.status === 404)
+    const next = await inspectDependencyBuild(scope, run, vercelPreviewApi(token, teamId)).catch(error => {
+      if ((run.deploymentId || run.previewId) && error instanceof ApiError && error.status === 404)
         return { ...run, state: "failed" as const, message: "Vercel ne retrouve plus le déploiement ou son journal." };
       throw error;
     });
-    return save(key, run, next);
+    if (next.state !== "starting" && next.state !== "building") return save(key, run, next);
+    if (Date.now() - Date.parse(run.startedAt) >= 24 * 60 * 60_000)
+      return save(key, run, { ...next, state: "failed", message: "Vercel ne confirme pas la fin de la construction après 24 heures." });
+    return save(key, run, { ...next, nextCheckAt: new Date(Date.now() + 60_000).toISOString() });
   });
 }
-export async function startPreview(key: Key, requestId: string) {
+const idleKey = "vigie:dependency-builds:idle:v1";
+function runtimeCache() {
+  if (process.env.VERCEL === "1" && process.env.VERCEL_ENV === "production") return getCache();
+}
+export async function reconcileDependencyBuilds() {
+  const cache = runtimeCache();
+  if (await cache?.get(idleKey).catch(() => null)) return;
+  const db = await storage();
+  const due = "COALESCE(json_extract(data,'$.nextCheckAt'),'')";
+  const rows = await db.prepare(`SELECT project_id,connection_id,remote_id,data FROM vercel_preview_runs WHERE active=1 AND ${due}<=? ORDER BY ${due},remote_id LIMIT 4`)
+    .all(new Date().toISOString()) as Row[];
+  if (!rows.length) {
+    // A missed cache invalidation delays a read by at most one extra cron tick.
+    await cache?.set(idleKey, true, { ttl: 540 }).catch(() => {});
+    return;
+  }
+  await Promise.all(rows.map(async row => {
+    const key = { projectId: row.project_id, connectionId: row.connection_id, remoteId: row.remote_id };
+    const run = JSON.parse(row.data) as PreviewRun;
+    try { await inspectActive(key, run); }
+    catch (error) {
+      const elapsed = Date.now() - Date.parse(run.startedAt);
+      const permanent = error instanceof ApiError && [401, 403].includes(error.status);
+      const terminal = permanent || elapsed >= 24 * 60 * 60_000;
+      const next = { ...run, nextCheckAt: new Date(Date.now() + 300_000).toISOString(),
+        message: terminal ? "Résultat Vercel non confirmé. Vérifiez le déploiement et la connexion." : "Suivi Vercel temporairement indisponible. Reprise automatique." };
+      await save(key, run, terminal ? { ...next, state: "failed" } : next);
+    }
+  }));
+}
+
+export async function startProductionUpdate(key: Key, requestId: string) {
   const project = await requireProject(key.projectId, "live");
   const projects = await list<Project>("projects", "live");
   const observation = (await readProjectObservationBatch([project], projects)).get(key.projectId);
   const target = previewTargets(project, observation?.detail ?? null, observation?.updates ?? null)
     .find(t => t.connectionId === key.connectionId && t.remoteId === key.remoteId);
-  if (!target || target.reason) throw new ApiError(target?.reason || "Ce service ne propose pas de préproduction Node.", 409);
+  if (!target || target.reason) throw new ApiError(target?.reason || "Ce service ne propose pas de mise à jour Node.", 409);
+  const store = await hostingStorage();
+  const previous = await store.prepare("SELECT data FROM wordpress_catalog WHERE cache_key=?").get(receiptKey(key, requestId)) as {data: string} | undefined;
+  if (previous) return JSON.parse(previous.data) as PreviewRun;
   const existing = await current(key);
   if (existing && (existing.requestId === requestId || ["starting", "building"].includes(existing.state))) return previewStatus(key);
   const remote = observation!.detail.vercel!.find(p => p.id === key.remoteId && p.connectionId === key.connectionId)!;
@@ -74,21 +145,27 @@ export async function startPreview(key: Key, requestId: string) {
     const api = vercelPreviewApi(token, teamId);
     const [source, bundle] = await Promise.all([confirmedSource(scope, api), readFile(join(process.cwd(), "generated/vercel-worker.b64"), "utf8")]);
     if (!bundle.length || bundle.length > 60_000) throw new ApiError("Programme de qualification indisponible.", 503);
-    const run: PreviewRun = { requestId, startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création de la préproduction en cours." };
+    const run: PreviewRun = { requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
     const db = await storage();
     const claimed = await db.prepare(`INSERT INTO vercel_preview_runs(connection_id,remote_id,project_id,request_id,active,data) VALUES(?,?,?,?,1,?)
       ON CONFLICT(connection_id,remote_id) DO UPDATE SET project_id=excluded.project_id,request_id=excluded.request_id,active=1,data=excluded.data
-      WHERE vercel_preview_runs.active=0 AND vercel_preview_runs.request_id<>excluded.request_id OR vercel_preview_runs.project_id<>excluded.project_id`)
-      .run(key.connectionId, key.remoteId, key.projectId, requestId, JSON.stringify(run));
-    if (!claimed.changes) return current(key);
+      WHERE vercel_preview_runs.active=0 AND vercel_preview_runs.request_id<>excluded.request_id
+      AND NOT EXISTS (SELECT 1 FROM wordpress_catalog WHERE cache_key=?)`)
+      .run(key.connectionId, key.remoteId, key.projectId, requestId, JSON.stringify(run), receiptKey(key, requestId));
+    if (!claimed.changes) {
+      const active = await current(key);
+      if (active) return active;
+      throw new ApiError("Une opération est déjà en cours pour ce projet Vercel.", 409);
+    }
+    await runtimeCache()?.delete(idleKey).catch(() => {});
     let id: string;
-    try { id = await submitPreview(scope, source, bundle, requestId, api); }
+    try { id = await submitProductionBuild(scope, source, bundle, requestId, api); }
     catch (error) {
       if (error instanceof ApiError && [400, 401, 403, 404, 422, 429].includes(error.status))
         return save(key, run, { ...run, state: "failed", message: error.message });
       // An interrupted POST may already have reached Vercel. Reconcile by request ID on the next read.
       return run;
     }
-    return save(key, run, { ...run, previewId: id, state: "building", message: "Construction en cours sur Vercel." });
+    return save(key, run, { ...run, deploymentId: id, state: "building", message: "Construction en cours sur Vercel." });
   });
 }

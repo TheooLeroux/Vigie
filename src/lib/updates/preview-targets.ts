@@ -4,11 +4,14 @@ import type { UpdateState } from "./types";
 
 export type PreviewRun = {
   requestId: string;
+  environment?: "production" | "preview";
   productionId: string;
   commit: string;
   startedAt: string;
-  previewId?: string;
-  state: "starting" | "building" | "ready" | "failed";
+  nextCheckAt?: string;
+  previewId?: string; // Records written before production builds were introduced.
+  deploymentId?: string;
+  state: "starting" | "building" | "ready" | "built" | "failed";
   message: string;
   url?: string;
   lockDigest?: string;

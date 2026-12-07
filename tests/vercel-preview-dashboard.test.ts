@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { confirmedSource, inspectPreview, submitPreview, type PreviewApi } from "../src/lib/updates/preview-provider";
+import { confirmedSource, inspectDependencyBuild, submitProductionBuild, type PreviewApi } from "../src/lib/updates/preview-provider";
 import type { PreviewRun } from "../src/lib/updates/preview-targets";
 
 const scope = { teamId: "team_test", projectId: "prj_test", productionId: "dpl_base", commit: "a".repeat(40) };
@@ -21,27 +21,48 @@ function api(detail: object = preview, settings: object = project, events = logs
     return events;
   };
 }
-test("Lancement limité au commit et à la construction de préproduction", async () => {
+test("Lancement limité au commit et à la construction de production", async () => {
   const source = await confirmedSource(scope, api());
   await assert.rejects(confirmedSource(scope, api(preview, {...project, installCommand: "custom"})), /standard/);
+  await assert.rejects(confirmedSource(scope, api(preview, {...project, latestDeployments: [{id:"dpl_new", target:"production", readyState:"BUILDING"}]})), /déjà/);
   await assert.rejects(confirmedSource({...scope, commit: "b".repeat(40)}, api()), /commit/);
-  await submitPreview(scope, source, "bundle", run.requestId, async (path, method, payload: any) => {
+  await submitProductionBuild(scope, source, "bundle", run.requestId, async (path, method, payload: any) => {
     assert.equal(method, "POST");
     assert.equal(path, "/v13/deployments?forceNew=1");
-    assert.equal(payload.target, undefined);
+    assert.equal(payload.target, "production");
     assert.deepEqual(payload.gitSource, {...gitSource, ref: scope.commit});
-    for (const command of Object.values(payload.projectSettings)) assert.match(String(command), /^test "\$VERCEL_ENV" = preview &&/);
+    for (const command of Object.values(payload.projectSettings)) assert.match(String(command), /^test "\$VERCEL_ENV" = production &&/);
     assert.equal(payload.meta.vigieRequest, run.requestId);
     return preview;
   });
 });
 test("Reprise d’une création interrompue, verrou, changements et accès HTTP indépendant", async () => {
-  const status = await inspectPreview(scope, run, api(), async () => new Response(null, {status: 302}));
+  const status = await inspectDependencyBuild(scope, run, api(), async () => new Response(null, {status: 302}));
   assert.equal(status.state, "ready"); assert.equal(status.previewId, preview.id);
   assert.match(status.message, /HTTP 302/); assert.equal(status.changes?.length, 1);
-  assert.equal((await inspectPreview(scope, run, api({...preview, readyState: "BUILDING"}))).state, "building");
-  assert.equal((await inspectPreview(scope, run, api({...preview, target: "production"}))).state, "failed");
-  assert.equal((await inspectPreview(scope, run, api(preview, {...project, targets: {}}))).state, "failed");
-  assert.equal((await inspectPreview(scope, run, api(preview, project, []))).state, "failed");
-  assert.equal((await inspectPreview(scope, run, api({...preview, meta: {...preview.meta, vigieRequest: "other"}}))).state, "failed");
+  assert.equal((await inspectDependencyBuild(scope, run, api({...preview, readyState: "BUILDING"}))).state, "building");
+  assert.equal((await inspectDependencyBuild(scope, run, api({...preview, target: "production"}))).state, "failed");
+  assert.equal((await inspectDependencyBuild(scope, run, api(preview, {...project, targets: {}}))).state, "failed");
+  assert.equal((await inspectDependencyBuild(scope, run, api(preview, project, []))).state, "failed");
+  assert.equal((await inspectDependencyBuild(scope, run, api({...preview, meta: {...preview.meta, vigieRequest: "other"}}))).state, "failed");
+});
+
+test("Vercel gère la publication du build exact et conserve son état après un échec", async () => {
+  const operation: PreviewRun = { ...run, environment: "production" };
+  const deployment = { ...preview, target: "production", readyStateAt: Date.now() };
+  const published = { ...project, targets: { production: { id: deployment.id } } };
+  const http = async () => { throw new Error("Une publication standard ne demande aucun contrôle HTTP."); };
+  const inspect = (detail: object, settings: object = published, events = logs) =>
+    inspectDependencyBuild(scope, operation, api(detail, settings, events), http);
+  const success = await inspect(deployment);
+  assert.equal(success.state, "ready");
+  assert.equal(success.deploymentId, deployment.id);
+  assert.equal(success.changes?.length, 1);
+  assert.match(success.message, /publiée/);
+  assert.equal((await inspect({ ...deployment, readyState: "ERROR" }, project)).state, "failed");
+  assert.equal((await inspect({ ...deployment, target: null })).state, "failed");
+  assert.equal((await inspect(deployment, project)).state, "building");
+  assert.equal((await inspect({ ...deployment, readySubstate: "STAGED" }, project)).state, "built");
+  assert.equal((await inspect(deployment, { ...project, targets: { production: { id: "dpl_other" } } })).state, "built");
+  assert.match((await inspect(deployment, published, [])).message, /non confirmée/);
 });

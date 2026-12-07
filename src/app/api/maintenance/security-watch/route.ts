@@ -1,3 +1,4 @@
+import { reconcileDependencyBuilds } from "@/lib/updates/preview-service";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { ApiError, assertLocal, errorResponse } from "@/lib/http";
 import { claimScheduledMaintenance } from "@/lib/scheduled-maintenance";
@@ -57,10 +58,12 @@ export async function GET(request: Request) {
     if (!secret || authorization.length !== expected.length || !timingSafeEqual(authorization, expected)) {
       throw new ApiError("Contrôle automatique non autorisé.", 401);
     }
-    const [dispatch, cache] = await Promise.allSettled([
+    const [dispatch, cache, builds] = await Promise.allSettled([
       dispatchSecurityControls(),
       refreshSecurityWatchSnapshot(AbortSignal.timeout(85_000)),
+      reconcileDependencyBuilds(),
     ]);
+    if (builds.status === "rejected") console.warn("Vigie : lecture des opérations Vercel à reprendre.");
     if (cache.status === "rejected") console.warn("Vigie : cache de surveillance non renouvelé.");
     if (dispatch.status === "rejected") throw dispatch.reason;
     return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });

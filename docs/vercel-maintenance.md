@@ -1,6 +1,6 @@
 # Maintenance Vercel
 
-La maintenance des applications Node serveur est suspendue. Vigie conserve les observations du fournisseur et les anciens résultats. Sa propre route signée sert à vérifier l’identité de la base lors de la sauvegarde de Vigie.
+Dans Sites & projets, « Mettre à jour en production » lance un build Vercel sur le commit actif des services Next.js compatibles. Le moteur installe les dépendances npm et exécute les tests du projet pendant ce build. Vercel applique sa politique habituelle de publication. Vigie conserve le résultat associé au déploiement. Un nouveau déploiement depuis Git repart des versions déclarées dans le dépôt. La migration du runtime Node reste suspendue. Vigie conserve les observations du fournisseur et les anciens résultats. Sa propre route signée sert à vérifier l’identité de la base lors de la sauvegarde de Vigie.
 
 ## Sites statiques Vercel
 

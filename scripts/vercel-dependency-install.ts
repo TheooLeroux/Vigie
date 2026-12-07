@@ -146,7 +146,7 @@ function verifyBaseline(state: State) {
 
 async function build(state: State) {
   let candidate = state.candidate;
-  if (!candidate || state.sha !== process.env.VERCEL_GIT_COMMIT_SHA) throw new Error("État de préproduction invalide.");
+  if (!candidate || state.sha !== process.env.VERCEL_GIT_COMMIT_SHA) throw new Error("État du build invalide.");
   state.limits = Object.assign(Object.create(null), state.limits);
   let suspect: string | undefined;
   for (;;) {
@@ -179,7 +179,7 @@ async function build(state: State) {
 }
 async function run() {
   if (
-    process.env.VERCEL_ENV !== "preview" ||
+    process.env.VERCEL_ENV !== "production" ||
     !/^[a-f0-9]{40}$/.test(process.env.VIGIE_SOURCE_SHA || "") ||
     process.env.VERCEL_GIT_COMMIT_SHA !== process.env.VIGIE_SOURCE_SHA
   )
@@ -192,7 +192,7 @@ async function run() {
     (manifest.packageManager && !manifest.packageManager.startsWith("npm@")) ||
     ["yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"].some((file) => existsSync(file))
   )
-    throw new Error("Cette préproduction demande un projet npm à racine unique.");
+    throw new Error("Ce build demande un projet npm à racine unique.");
   const lock = JSON.parse(readFileSync(lockFile, "utf8"));
   if (![2, 3].includes(lock.lockfileVersion) || !lock.packages?.[""]) throw new Error("Verrou npm v2 ou v3 requis.");
   for (const [path, entry] of Object.entries(lock.packages) as [string, { resolved?: string }][]) {
