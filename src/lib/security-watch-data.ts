@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { controlInterval } from "./automatic-control-state";
 import { list } from "./db";
+import { fillMissingAdvisoryTitles } from "./security-watch-titles";
 import { readProjectObservationBatch } from "./project-observation-batch";
 import { lastRecordedSecurity, projectSecurity } from "./project-security";
 import { rankSecurityWatch, type ProjectFinding, type PublicAdvisory, type SecurityWatch } from "./security-watch";
@@ -121,8 +122,12 @@ export async function securityWatch(workspace: Workspace, signal: AbortSignal): 
   const [feed, inventory] = await Promise.allSettled([publicFeed(), readProjectFindings(workspace, signal)]);
   const recent = feed.status === "fulfilled" ? feed.value : null;
   const park = inventory.status === "fulfilled" ? inventory.value : null;
+  const watch = rankSecurityWatch(recent?.items ?? [], park?.findings ?? []);
+  await fillMissingAdvisoryTitles(watch.detected, signal).catch(() => {
+    // A catalogue or cache outage must not hide findings from the scan.
+  });
   return {
-    ...rankSecurityWatch(recent?.items ?? [], park?.findings ?? []),
+    ...watch,
     feedCheckedAt: recent?.checkedAt ?? null,
     coverage: park && { projects: park.projects, fullyCovered: park.fullyCovered },
   };

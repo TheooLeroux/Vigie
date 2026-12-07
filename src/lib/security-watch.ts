@@ -1,4 +1,5 @@
 import type { ProjectVulnerability } from "./project-security";
+import { descriptiveTitle, displayAdvisoryTitle } from "./advisory-title";
 import type { Project } from "./types";
 import { groupVulnerabilityReferences, severityOrder } from "./vulnerability-references";
 
@@ -37,6 +38,7 @@ export type WatchItem = {
   id: string;
   aliases: string[];
   title: string;
+  titleFallback?: { component?: string };
   severity: Severity;
   url?: string;
   publishedAt?: string;
@@ -93,10 +95,15 @@ export function rankSecurityWatch(advisories: PublicAdvisory[], findings: Projec
       }
       projects.set(project.id, entry);
     }
+    const title = [...publicItems.map(item => item.title), ...projectFindings.map(item => item.finding.title)]
+      .map(value => descriptiveTitle(value, ids)).find(Boolean);
+    const components = [...new Set(projectFindings.map(item => item.finding.package).filter(Boolean))].sort();
+    const component = components.length === 1 ? components[0] : undefined;
     const item: WatchItem = {
       id,
       aliases: ids.filter(value => value !== id),
-      title: advisory?.title || projectFindings.find(item => item.finding.title)?.finding.title || id,
+      title: title ? displayAdvisoryTitle(title, component) : (components.length ? `${components.join(", ")} — vulnérabilité signalée` : "Vulnérabilité signalée"),
+      ...(!title && { titleFallback: { component } }),
       severity: severityOrder.find(severity => severities.includes(severity)) ?? "unknown",
       url: advisory?.url || projectFindings.map(item => publicLink(item.finding.url)).find(Boolean),
       publishedAt: advisory?.publishedAt,

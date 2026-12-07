@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { gte, valid } from "semver";
+import { descriptiveTitle } from "../advisory-title";
 import { ApiError } from "../http";
 import { runCommand } from "./process";
 import { createHash } from "node:crypto";
@@ -12,10 +13,10 @@ import { verifiedImageResiduals } from "./image-policy";
 import { npmRiskReduction } from "./npm-risk";
 
 const identifier = z.string().min(1).max(200).regex(/^[a-z0-9@/_.:+~-]+$/i);
-const findingSchema = z.object({ id: identifier, aliases: z.array(identifier).max(100).default([]), package: identifier, version: z.string().max(200), severity: z.enum(["critical", "high", "moderate", "low", "unknown"]), scope: z.string().max(4000).optional(), fixedVersions: z.array(z.string().min(1).max(200)).max(200).optional() });
+const findingSchema = z.object({ id: identifier, title: z.string().optional(), aliases: z.array(identifier).max(100).default([]), package: identifier, version: z.string().max(200), severity: z.enum(["critical", "high", "moderate", "low", "unknown"]), scope: z.string().max(4000).optional(), fixedVersions: z.array(z.string().min(1).max(200)).max(200).optional() });
 const vulnerability = z.object({ id: identifier, aliases: z.array(identifier).max(100).optional(), database_specific: z.object({ severity: z.string().optional() }).passthrough().optional() }).passthrough();
 const osvSchema = z.object({ results: z.array(z.object({ source: z.object({ path: z.string() }), packages: z.array(z.object({ package: z.object({ name: identifier, version: z.string().max(200).optional(), ecosystem: z.string().optional() }), vulnerabilities: z.array(vulnerability).nullish(), groups: z.array(z.object({ ids: z.array(identifier), max_severity: z.string().optional() })).nullish() })) })) });
-const trivySchema = z.object({ SchemaVersion: z.number(), Results: z.array(z.object({ Target: z.string(), Class: z.string().optional(), Type: z.string().optional(), Vulnerabilities: z.array(z.object({ VulnerabilityID: identifier, PkgName: identifier, InstalledVersion: z.string().max(200), Severity: z.string(), FixedVersion: z.string().optional() })).nullish() })).default([]), Metadata: z.object({ OS: z.object({ Family: z.string(), EOSL: z.boolean().optional(), Eosl: z.boolean().optional() }).passthrough().optional() }).passthrough().optional() });
+const trivySchema = z.object({ SchemaVersion: z.number(), Results: z.array(z.object({ Target: z.string(), Class: z.string().optional(), Type: z.string().optional(), Vulnerabilities: z.array(z.object({ VulnerabilityID: identifier, Title: z.unknown().optional(), PkgName: identifier, InstalledVersion: z.string().max(200), Severity: z.string(), FixedVersion: z.string().optional() })).nullish() })).default([]), Metadata: z.object({ OS: z.object({ Family: z.string(), EOSL: z.boolean().optional(), Eosl: z.boolean().optional() }).passthrough().optional() }).passthrough().optional() });
 
 export function severity(value: unknown): SecurityFinding["severity"] {
   const label = typeof value === "string" ? value.toLowerCase() : "";
@@ -31,7 +32,7 @@ export function parseOsv(raw: string) {
     const group = item.groups?.find(group => group.ids.includes(entry.id));
     const affected = z.array(z.object({ package: z.object({ name: z.string(), ecosystem: z.string() }), ranges: z.array(z.object({ events: z.array(z.object({ fixed: z.string().optional() })) })).optional() })).safeParse(entry.affected);
     const fixedVersions = affected.success ? [...new Set(affected.data.filter(affected => affected.package.name === item.package.name && affected.package.ecosystem === "npm").flatMap(affected => affected.ranges?.flatMap(range => range.events.flatMap(event => event.fixed && /^\d+\.\d+\.\d+$/.test(event.fixed) ? [event.fixed] : [])) || []))] : [];
-    findings.push(findingSchema.parse({ id: entry.id, aliases: entry.aliases || [], package: item.package.name, version: item.package.version || "unknown", scope: source.source.path.replaceAll("\\", "/"), fixedVersions, severity: severity(group?.max_severity || entry.database_specific?.severity) }));
+    findings.push(findingSchema.parse({ id: entry.id, title: descriptiveTitle(entry.summary, [entry.id, ...(entry.aliases ?? [])]), aliases: entry.aliases || [], package: item.package.name, version: item.package.version || "unknown", scope: source.source.path.replaceAll("\\", "/"), fixedVersions, severity: severity(group?.max_severity || entry.database_specific?.severity) }));
   }
   return { findings, sources: report.results.map(result => result.source.path.replaceAll("\\", "/")), coverage: report.results.map(result => ({ path: result.source.path.replaceAll("\\", "/"), packages: result.packages.length })), packages: report.results.flatMap(result => result.packages.map(item => item.package)) };
 }
@@ -43,7 +44,7 @@ export function parseTrivy(raw: string, baseline = false, scope?: "gobinary") {
   if (endOfLife && !baseline) throw new ApiError("L’image utilise une distribution système en fin de support. Publication annulée.");
   const findings: SecurityFinding[] = report.Results.flatMap(result => (result.Vulnerabilities || []).map(entry => {
     const fixedVersions = [...new Set(entry.FixedVersion?.split(",").map(version => version.trim()).filter(version => /^[a-z0-9][a-z0-9.+:~_-]{0,199}$/i.test(version)))].slice(0, 200);
-    const finding = findingSchema.parse({ id: entry.VulnerabilityID, aliases: [], package: entry.PkgName, version: entry.InstalledVersion, severity: severity(entry.Severity), ...(fixedVersions.length ? { fixedVersions } : {}) });
+    const finding = findingSchema.parse({ id: entry.VulnerabilityID, title: descriptiveTitle(entry.Title, [entry.VulnerabilityID]), aliases: [], package: entry.PkgName, version: entry.InstalledVersion, severity: severity(entry.Severity), ...(fixedVersions.length ? { fixedVersions } : {}) });
     if (result.Class === "os-pkgs" && result.Type === os?.Family) {
       if (result.Type === "alpine") return { ...finding, packageManager: "apk" as const };
       if (result.Type === "debian") return { ...finding, packageManager: "apt" as const };

@@ -1,0 +1,47 @@
+// Match the complete source title so that additional conditions in a revised
+// advisory are never silently dropped from its French wording.
+const frenchTitles = new Map([
+  ["cross-spawn: Command injection on Windows when spawning batch files", "cross-spawn sous Windows — le lancement d’un fichier batch peut exécuter des commandes imprévues"],
+  ["node-tar: Decompression/parse DoS via unlimited input", "tar — une archive peut épuiser les ressources du serveur lors de sa lecture ou de sa décompression"],
+  ["Next.js: Unauthenticated Remote Code Execution on windows-hosted servers", "Next.js sous Windows sans Cache Components — exécution de code à distance possible sans authentification"],
+  ["Next.js: Unauthenticated Remote Code Execution in Image Optimization API when SVG files are used", "Next.js sous Linux avec glibc — l’optimisation d’images SVG peut permettre l’exécution de code à distance sans authentification"],
+]);
+
+const riskNames = new Map([
+  ["denial of service", "interruption de service possible"],
+  ["remote code execution", "exécution de code à distance possible"],
+  ["unauthenticated remote code execution", "exécution de code à distance possible sans authentification"],
+  ["command injection", "injection de commandes possible"],
+  ["sql injection", "injection SQL possible"],
+  ["path traversal", "accès possible à des chemins hors du répertoire prévu"],
+  ["authentication bypass", "contournement possible de l’authentification"],
+  ["prototype pollution", "modification possible du prototype des objets JavaScript"],
+]);
+
+export function descriptiveTitle(value: unknown, ids: readonly string[]): string | undefined {
+  if (typeof value !== "string") return;
+  const text = value.replace(/\s+/gu, " ").trim();
+  if (!text || text.length > 2000 || /^(?:vulnérabilité (?:connue|signalée)|security advisory|vulnerability)$/i.test(text)) return;
+  const words = text.toUpperCase().split(/[\s,;:/|()[\]·]+/u).filter(word => /[\p{L}\p{N}]/u.test(word));
+  if (!words.length || words.every(word => ids.some(id => id.toUpperCase() === word) || /^(?:CVE-\d{4}-\d+|GHSA-[\w-]+)$/i.test(word))) return;
+  return text;
+}
+
+export function displayAdvisoryTitle(title: string, component?: string) {
+  const reviewed = frenchTitles.get(title);
+  if (reviewed) return reviewed;
+  const risk = riskNames.get(title.toLowerCase());
+  if (risk) return component ? `${component} — ${risk}` : risk[0].toUpperCase() + risk.slice(1);
+  if (component) {
+    // Translate only complete statements about this exact package. Preserve
+    // qualifiers (platform, configuration, privileges) in all other summaries.
+    const name = component.toLowerCase(), text = title.toLowerCase();
+    for (const [source, french] of riskNames) {
+      if ([`${source} in ${name}`, `${name}: ${source}`, `${name} is vulnerable to ${source}`].includes(text)) {
+        return `${component} — ${french}`;
+      }
+    }
+    if (!text.includes(name)) return `${component} — ${title}`;
+  }
+  return title;
+}

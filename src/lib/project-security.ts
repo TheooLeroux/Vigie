@@ -4,6 +4,7 @@ import { imageObservationPending } from "./updates/image-observation";
 import { projectHealth, type ProjectHealth } from "./project-health";
 import type { ProjectObservationDetail } from "./types";
 import type { SecurityFinding, UpdateState, UpdateTarget } from "./updates/types";
+import { descriptiveTitle } from "./advisory-title";
 import { groupVulnerabilityReferences, severityOrder } from "./vulnerability-references";
 import { activeRailpackImageReport, railpackImageIdentity } from "./updates/railpack-image-report";
 
@@ -66,7 +67,7 @@ export function normalizedVulnerabilities(evidence: ProjectHealth["securityEvide
       severity: finding.severity, usage: entries.some(item => item.finding.usage === "runtime") ? "runtime" as const : finding.usage || "unknown",
       kind: confirmed.length ? "vulnerability" as const : finding.kind || "unconfirmed" as const,
       checkedAt: entries.map(item => item.checkedAt).sort().at(-1)!, explanation: finding.explanation,
-      title: finding.title || entries.find(item => item.finding.title)?.finding.title,
+      title: [finding, ...entries.map(item => item.finding)].map(item => descriptiveTitle(item.title, ids)).find(Boolean),
       fixedVersions: fixedVersions.length ? fixedVersions : undefined,
       url: finding.url || entries.find(item => item.finding.url)?.finding.url,
       scanners,
