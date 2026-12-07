@@ -8,7 +8,8 @@ import { controlMatches, automaticControlFresh } from "./automatic-control-state
 import { imageObservationPending } from "./updates/image-observation";
 import { currentAssessmentResults } from "./updates/assessment";
 import { activeRailpackImageReport } from "./updates/railpack-image-report";
-import { deploymentObservationLifetime, observationIsFresh, wordpressInventoryIsFresh, wordpressUpdateIsFresh } from "./observation-freshness";
+import { deploymentObservationIsUsable, railwayProductionServices, vercelProductionPublished } from "./production-observation";
+import { wordpressInventoryIsFresh, wordpressUpdateIsFresh } from "./observation-freshness";
 
 export type ProjectHealth = {
   securityEvidence: { targetId: string; name: string; tool: UpdateCheck["tool"]; checkedAt: string; finding: SecurityFinding; railpackImage?: boolean; minimalStaticImage?: boolean }[];
@@ -68,8 +69,8 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
     }
   };
   for (const project of detail.railway || []) {
-    if (project.configured === false || project.connectionError || project.missingSince || !observationIsFresh(project.observedAt, deploymentObservationLifetime)) { incomplete = true; continue; }
-    for (const service of project.services) {
+    if (!deploymentObservationIsUsable(project)) { incomplete = true; continue; }
+    for (const service of railwayProductionServices(project.services)) {
       const active = railwayRuntimeDeployments(service);
       const result = latest?.results.find(result => latest.targets.some(target => target.id === result.targetId && target.connectionId === project.connectionId && target.remoteId === service.id && target.environmentId === service.environmentId));
       const proof = result?.checks?.findLast(check => check.tool === "Node" && check.phase === "after" && check.status === "passed");
@@ -86,9 +87,9 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
   }
   for (const project of detail.vercel || []) {
     if (project.excluded) continue;
-    if (project.configured === false || project.connectionError || project.missingSince || !observationIsFresh(project.observedAt, deploymentObservationLifetime)) { incomplete = true; continue; }
+    if (!deploymentObservationIsUsable(project)) { incomplete = true; continue; }
     const deployment = project.production;
-    if (!deployment) { incomplete = true; continue; }
+    if (!vercelProductionPublished(deployment)) { incomplete = true; continue; }
     const managed = history.flatMap(run => run.results.map(result => ({ run, result }))).find(({ run, result }) => {
       const target = run.targets.find(target => target.id === result.targetId);
       const proof = result.checks?.findLast(check => check.tool === "Node" && check.phase === "after" && check.status === "passed")?.nodeEvidence;
@@ -219,8 +220,8 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
       const service = project?.services.find(service => service.id === target.remoteId && service.environmentId === target.environmentId);
       const vercel = detail.vercel?.find(project => project.id === target.remoteId && project.connectionId === target.connectionId)?.production;
       const staticProof = result.checks?.findLast(check => check.tool === "Static" && check.phase === "after" && check.status === "passed")?.staticEvidence;
-      const staticBound = target.provider === "vercel" && target.capability?.adapter === "node-static" && staticProof?.projectId === target.remoteId && staticProof.deploymentId === vercel?.id && !!staticProof.commit && staticProof.commit === vercel.commit && vercel.state === "READY" && staticProof.fileCount > 0 && /^[a-f0-9]{64}$/.test(staticProof.artifactHash);
-      const bound = staticBound || proof && (target.provider === "vercel" ? proof.source === "vercel-function" && proof.projectId === target.remoteId && proof.deploymentId === vercel?.id && !!proof.commit && proof.commit === vercel.commit && vercel.state === "READY" : service && railwayRuntimeDeployments(service).some(deployment => deployment.id === proof.deploymentId && deployment.evidence?.imageDigest === proof.imageDigest));
+      const staticBound = target.provider === "vercel" && target.capability?.adapter === "node-static" && staticProof?.projectId === target.remoteId && staticProof.deploymentId === vercel?.id && !!staticProof.commit && staticProof.commit === vercel.commit && vercelProductionPublished(vercel) && staticProof.fileCount > 0 && /^[a-f0-9]{64}$/.test(staticProof.artifactHash);
+      const bound = staticBound || proof && (target.provider === "vercel" ? proof.source === "vercel-function" && proof.projectId === target.remoteId && proof.deploymentId === vercel?.id && !!proof.commit && proof.commit === vercel.commit && vercelProductionPublished(vercel) : service && railwayRuntimeDeployments(service).some(deployment => deployment.id === proof.deploymentId && deployment.evidence?.imageDigest === proof.imageDigest));
       if (bound) checks = (staticBound ? ["OSV"] : ["OSV", "Trivy"]).flatMap(tool => {
         const check = result.checks?.findLast(check => check.tool === tool && check.phase === "candidate");
         return check && check.status !== "blocked" && !check.scope.startsWith("Image Railpack Caddy ") ? [check] : [];

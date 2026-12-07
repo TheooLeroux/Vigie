@@ -3,7 +3,7 @@ import { severityOrder } from "./vulnerability-references";
 
 export function projectSeverityCounts(summary?: ProjectSummary) {
   if (summary?.lastKnown) return summary.lastKnown.severityCounts;
-  if (summary && (summary.count > 0 || summary.known || summary.partial)) return summary.severityCounts;
+  if (summary && (summary.count > 0 || summary.known || summary.partial && !summary.auditOnly)) return summary.severityCounts;
 }
 
 export function compareProjectSeverity(a?: ProjectSummary, b?: ProjectSummary) {

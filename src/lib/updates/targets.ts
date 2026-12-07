@@ -1,3 +1,4 @@
+import { railwayProductionServices } from "../production-observation";
 import { hostingControlIssue } from "../hosting-controls";
 import { suspendedVercelSibling } from "./source-impact";
 import { vercelState } from "../vercel";
@@ -36,7 +37,7 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
     targets.push({ id: `vercel:${item.connectionId}:${item.id}`, projectId, name: item.name, provider: "vercel", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: item.repository, branch: item.productionBranch || item.production?.branch || null, root: sourceRoot(item.rootDirectory), url: item.domains.find(domain => domain.environment === "production" && !domain.redirect)?.name ? `https://${item.domains.find(domain => domain.environment === "production" && !domain.redirect)!.name}/` : project.url || null, mode: item.repository ? "git" : "archive", configured: item.configured, unavailable: hostingControlIssue("Vercel", item) || (item.missingSince ? "Projet non retrouvé chez Vercel." : null) });
   }
   for (const item of railway) {
-    for (const service of item.services.filter(service => service.environmentName.toLowerCase() === "production")) {
+    for (const service of railwayProductionServices(item.services)) {
       const evidence = service.activeDeployments[0]?.evidence;
       targets.push({ id: `railway:${item.connectionId}:${service.id}:${service.environmentId}`, projectId, name: service.name, provider: "railway", builder: service.builder, connectionId: item.connectionId, remoteId: service.id, environmentId: service.environmentId, repository: service.repository, branch: evidence?.branch || null, root: sourceRoot(service.rootDirectory), url: service.domains[0] ? `https://${service.domains[0]}${service.healthcheckPath || "/"}` : null, mode: service.image ? "image" : service.repository ? "git" : "archive", ...(service.image ? { image: service.image } : {}), configured: item.configured, unavailable: hostingControlIssue("Railway", item) || (item.missingSince ? "Projet non retrouvé chez Railway." : !service.image && !["RAILPACK", "DOCKERFILE"].includes(service.builder) ? "Construction personnalisée : une adaptation est nécessaire." : null) });
     }

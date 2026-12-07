@@ -44,9 +44,9 @@ export function VercelPreviewAction({ projectId, target, request, multiple }: {
     {target.reason ? <span className="project-action-unavailable">{target.reason}</span> :
       <button type="button" className="button secondary small" disabled={busy || pending} onClick={() => void start()}
         aria-label={`Mettre à jour ${target.name} en production`}>{busy || pending ? "Mise à jour en cours…" : "Mettre à jour en production"}</button>}
-    {run && <div role="status"><small>{run.environment === "production" ? "Production" : "Préproduction"} du {new Date(run.startedAt).toLocaleString("fr-FR")} · {run.commit.slice(0, 7)}<br />{run.message}</small>
+    {run && <div role="status"><small>{run.environment === "production" ? "Production" : "Préproduction"} du {new Date(run.startedAt).toLocaleString("fr-FR")} · {run.commit.slice(0, 7)}<br />{run.state === "ready" && run.environment === "production" && run.lockDigest ? "Mise à jour publiée par Vercel." : run.message}</small>
       {run.url && <div><a href={run.url} target="_blank" rel="noreferrer">Ouvrir le déploiement</a></div>}
-      {!!run.changes?.length && <details><summary>{changed}/{run.changes.length} dépendances mises à jour</summary>
+      {!!run.changes?.length && <details><summary>{changed}/{run.changes.length} dépendances directes mises à jour</summary>
         <ul>{run.changes.map(p => <li key={p.name}>{p.name} · {p.from}{p.from !== p.to && ` → ${p.to}`}</li>)}</ul></details>}
     </div>}
     {error && <p className="updates-error" role="alert">{error}</p>}

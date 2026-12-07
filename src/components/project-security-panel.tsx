@@ -89,23 +89,22 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
   const security = projectSecurity(detail, updates, health);
   const explain = projectRemediation(detail, updates);
   const historical = security.lastKnown;
-  const npmAudits = security.services.flatMap(service => service.evidence?.npmAudit ? [{ name: service.name, audit: service.evidence.npmAudit }] : []);
-  const hasAlerts = security.count > 0 || security.signals.length > 0 || security.alerts.length > 0 || npmAudits.some(({ audit }) => audit.counts.total);
-  const npmOnly = npmAudits.length > 0 && npmAudits.length === security.totalServices;
-  const waitingVercel = security.services.some(service => service.waitingForPublication);
+  const hasAlerts = security.count > 0 || security.signals.length > 0 || security.alerts.length > 0 || security.buildAudits.some(({ audit }) => audit.counts.total);
+  const waitingForPublication = security.status === "pending" && security.services.some(service => service.waitingForPublication);
   const loading = updates === undefined;
   const secondarySummary = [security.signals.length > 0 ? `${security.signals.length} signalement(s) à confirmer` : "", security.alerts.length > 0 ? `${security.alerts.length} autre(s) alerte(s)` : ""].filter(Boolean).join(" · ");
   const Icon = hasAlerts ? ShieldAlert : security.known ? ShieldCheck : CircleHelp;
   return <article className={`project-health-card project-security-card ${hasAlerts ? "danger" : "neutral"}`}>
-    <div className="security-panel-heading"><div className="project-health-title"><Icon size={20} aria-hidden="true" /><div><span>Sécurité</span><h2>{security.count > 0 ? `${security.count} faille${security.count > 1 ? "s" : ""} connue${security.count > 1 ? "s" : ""}` : hasAlerts ? "Alertes de sécurité" : security.status === "error" && !loading ? "Contrôle de sécurité indisponible" : security.known ? "Aucune vulnérabilité connue" : npmOnly ? "0 alerte npm à la publication" : waitingVercel ? "Contrôle en attente de Vercel" : "Sécurité à vérifier"}</h2></div></div>
+    <div className="security-panel-heading"><div className="project-health-title"><Icon size={20} aria-hidden="true" /><div><span>Sécurité</span><h2>{security.count > 0 ? `${security.count} faille${security.count > 1 ? "s" : ""} connue${security.count > 1 ? "s" : ""}` : hasAlerts ? "Alertes de sécurité" : security.status === "error" && !loading ? "Contrôle de sécurité indisponible" : security.known ? "Aucune vulnérabilité connue" : waitingForPublication ? "Contrôle en attente de publication" : security.partial ? "Résultats partiels" : "Sécurité à vérifier"}</h2></div></div>
       <div className="security-panel-actions">
         <div className="security-coverage-summary"><span className={`badge ${security.known ? "sage" : "neutral"}`}>{loading ? "Chargement des contrôles" : security.label}</span><small>{security.coveredServices}/{security.totalServices} service(s) au périmètre couvert</small></div>
         {updateActionRef && <div className="security-update-action" ref={updateActionRef} />}
       </div>
     </div>
     {security.count > 0 && <div className="security-severities" aria-label="Répartition par gravité">{Object.entries(security.severityCounts).filter(([, count]) => count > 0).map(([severity, count]) => <span className={`security-severity ${severity}`} key={severity}>{count} {severityLabels[severity as keyof typeof severityLabels].toLowerCase()}{count > 1 ? "s" : ""}</span>)}</div>}
-    {npmAudits.map(({ name, audit }) => <p key={audit.lockDigest + name} className="security-coverage-note">
-      {name} · {audit.counts.total} alerte(s) npm au {date(audit.checkedAt)} · {audit.counts.critical} critique(s), {audit.counts.high} élevée(s).
+    {security.buildAudits.map(({ name, audit }) => <p key={audit.lockDigest + name} className="security-coverage-note">
+      <strong>{audit.counts.total} alerte{audit.counts.total > 1 ? "s" : ""} npm à la publication</strong> · {name} · {date(audit.checkedAt)}.
+      {audit.counts.total > 0 && ` ${audit.counts.critical} critique(s) et ${audit.counts.high} élevée(s).`}
     </p>)}
     {!security.known && <p className="security-coverage-note">Couverture partielle ou indisponible : les composants non analysés restent à vérifier.</p>}
     {security.count > 0 && <Findings items={security.vulnerabilities} explain={explain} />}

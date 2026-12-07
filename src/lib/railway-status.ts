@@ -52,6 +52,11 @@ export function railwayVersionAttention(service: RailwayService) {
     ),
   );
 }
+const inProgress = new Set(["WAITING", "QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"]);
+export function railwayPublicationPending(service: RailwayService) {
+  return !railwayRuntimeDeployments(service).length && inProgress.has(service.latestDeployment?.status || "");
+}
+
 export function railwayRuntimeDeployments(service: RailwayService) {
   return service.activeDeployments.filter((d) =>
     ["SUCCESS", "CRASHED", "SLEEPING", "REMOVING"].includes(d.status),

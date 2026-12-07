@@ -1,4 +1,5 @@
-import { automaticControlFresh, controlInterval, controlMatches, controlSource, vercelSecurityPending } from "./automatic-control-state";
+import { automaticControlFresh, controlInterval, controlMatches, controlSource, deploymentSecurityPending } from "./automatic-control-state";
+import { railwayProductionServices } from "./production-observation";
 import { imageObservationPending } from "./updates/image-observation";
 import { projectHealth, type ProjectHealth } from "./project-health";
 import type { ProjectObservationDetail } from "./types";
@@ -82,7 +83,7 @@ function expectedTargets(detail: ProjectObservationDetail, state?: UpdateState |
   };
   const base = { projectId: detail.project.id, branch: null, url: null, configured: false, unavailable: null };
   for (const item of detail.vercel || []) if (!item.excluded) add({ ...base, id: `vercel:${item.connectionId}:${item.id}`, name: item.name, provider: "vercel", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: item.production?.repository || item.repository, root: (item.production?.rootDirectory || item.rootDirectory || "").replace(/^\/+|\/+$/g, ""), mode: item.repository ? "git" : "archive" });
-  for (const item of detail.railway || []) for (const service of item.services) if (service.environmentName.toLowerCase() === "production") add({ ...base, id: `railway:${item.connectionId}:${service.id}:${service.environmentId}`, name: service.name, provider: "railway", connectionId: item.connectionId, remoteId: service.id, environmentId: service.environmentId, repository: service.repository, root: (service.rootDirectory || "").replace(/^\/+|\/+$/g, ""), mode: service.repository ? "git" : "archive" });
+  for (const item of detail.railway || []) for (const service of railwayProductionServices(item.services)) add({ ...base, id: `railway:${item.connectionId}:${service.id}:${service.environmentId}`, name: service.name, provider: "railway", connectionId: item.connectionId, remoteId: service.id, environmentId: service.environmentId, repository: service.repository, root: (service.rootDirectory || "").replace(/^\/+|\/+$/g, ""), mode: service.repository ? "git" : "archive" });
   for (const item of detail.hosting || []) if (!item.ignored) add({ ...base, id: `${item.kind === "wordpress" ? "wordpress" : "hosting"}:${item.id}`, name: item.domains[0] || detail.project.name, provider: "o2switch", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: null, root: item.documentRoot, mode: item.kind === "wordpress" ? "wordpress" : "archive" });
   return targets;
 }
@@ -101,13 +102,13 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
   const npmAudit = control?.securityCoverage?.npmAudit;
   const evidence = npmAudit && (!controlMatches(control, target, detail) || !automaticControlFresh(control)) ? undefined : control?.securityCoverage;
   const base = { id: target.id, name: target.name, provider: target.provider,
-    scope: evidence?.npmAudit ? "Verrou npm du déploiement Vercel publié" : scope, limitations: [] as string[],
+    scope: evidence?.npmAudit ? "Dépendances npm du déploiement publié" : scope, limitations: [] as string[],
     repository: target.repository, commit: controlSource(target, detail)?.commit, evidence,
     railpackImageCheckedAt: imageCheckedAt, minimalStaticImage: railpackReport?.caddy === "minimal-static" };
   const outcome = (status: CoverageStatus, reason: string, action: string, extra: Partial<ServiceCoverage> = {}): ServiceCoverage => ({ ...base, status, reason, action, ...extra });
-  if (vercelSecurityPending(target, detail)) return outcome("pending", "En attente de la publication Vercel.", "Le contrôle reprendra automatiquement.", { waitingForPublication: true });
+  if (deploymentSecurityPending(target, detail)) return outcome("pending", "En attente de la publication.", "Le contrôle reprendra automatiquement.", { waitingForPublication: true, evidence: undefined });
   if (!state) return outcome("error", "Les rapports de sécurité sont indisponibles.", "Recharger les contrôles du projet.");
-  const last = control?.checkedAt ? { checkedAt: evidence?.npmAudit?.checkedAt ?? control.checkedAt } : {};
+  const last = control?.checkedAt ? { checkedAt: control.checkedAt } : {};
   const sourceFresh = control && controlMatches(control, target, detail) && automaticControlFresh(control) && control.checks.some(check => check.tool === "OSV" && check.status !== "blocked");
   if (railpackReport && !sourceFresh) return outcome("partial", "Le scan de l’image est lié au déploiement actif. Le contrôle des dépendances doit être actualisé.", "Actualiser le contrôle des dépendances.", { ...last, limitations: imageLimitation ? [imageLimitation] : [] });
   if (imageObservationPending(target, detail, state)) return outcome("stale", "L’image a changé après le dernier relevé hébergeur. L’ancien compteur reste historique.", "Actualiser les relevés pour confirmer le compteur de la nouvelle image.", last);
@@ -120,7 +121,7 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
     return outcome("pending", "Aucun rapport automatique enregistré pour ce service.", "Attendre le prochain contrôle ou actualiser les relevés.");
   }
   if (!controlMatches(control, target, detail) || !automaticControlFresh(control)) return outcome("stale", "Le rapport a expiré, le déploiement a changé ou le relevé hébergeur doit être renouvelé.", "Actualiser les relevés et analyser le déploiement actuel.", last);
-  if (evidence?.npmAudit) return outcome("partial", "Audit npm du verrou publié vérifié.", "", {
+  if (evidence?.npmAudit) return outcome("partial", "Audit npm effectué à la publication.", "", {
     ...last, limitations: evidence.limitations,
   });
   if (!control.checks.some(check => securityTools.has(check.tool))) return outcome("pending", "Le contrôle n’a pas fourni de rapport de vulnérabilités exploitable.", "Relancer le contrôle automatique.", last);
@@ -186,6 +187,8 @@ export function projectSecurity(detail: ProjectObservationDetail, state?: Update
   const partial = !known && analyzedServices > 0;
   const status: CoverageStatus = known ? "covered" : partial ? "partial" : services.some(item => item.status === "error") ? "error" : services.some(item => item.status === "stale") ? "stale" : services.some(item => item.status === "missing") || !services.length ? "missing" : services.some(item => item.status === "unsupported") ? "unsupported" : "pending";
   const checkedAt = known ? services.map(item => item.checkedAt!).sort()[0] : undefined;
+  const buildAudits = services.flatMap(service => service.evidence?.npmAudit ? [{ name: service.name, audit: service.evidence.npmAudit }] : []);
+  const auditOnly = buildAudits.length > 0 && buildAudits.length === analyzedServices;
   const lastKnown = !known && !partial ? lastRecordedSecurity(detail.project.id, targets, state) : undefined;
-  return { ...vulnerabilityCounts(vulnerabilities), vulnerabilities, signals, alerts, services, known, partial, status, label: coverageLabels[status], coveredServices, analyzedServices, totalServices: services.length, checkedAt, lastKnown };
+  return { ...vulnerabilityCounts(vulnerabilities), vulnerabilities, signals, alerts, buildAudits, auditOnly, services, known, partial, status, label: coverageLabels[status], coveredServices, analyzedServices, totalServices: services.length, checkedAt, lastKnown };
 }

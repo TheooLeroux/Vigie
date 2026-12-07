@@ -87,7 +87,7 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
     const currentId = project.targets?.production?.id;
     const promoted = detail.readySubstate === "PROMOTED" || (!detail.readySubstate && detail.aliasAssigned === true);
     if (currentId === id && promoted) return { ...next, ...evidence, url, state: "ready",
-      message: verified ? "Mise à jour publiée par Vercel. Verrou npm vérifié." : "Déploiement publié par Vercel. Mise à jour des dépendances non confirmée dans le journal." };
+      message: verified ? "Mise à jour publiée par Vercel." : "Déploiement publié par Vercel. Mise à jour des dépendances non confirmée dans le journal." };
     if ((currentId === run.productionId || currentId === id) && detail.readySubstate !== "STAGED" && Date.now() - (detail.readyStateAt ?? Date.parse(run.startedAt)) < 300_000)
       return { ...next, state: "building", message: "Build réussi. Publication Vercel en cours de confirmation." };
     return { ...next, ...evidence, url, state: "built", message: "Build réussi. La publication de ce déploiement sur le domaine de production reste non confirmée." };
@@ -98,5 +98,5 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
     await response.body?.cancel();
     page = response.status === 200 ? "Page accessible." : `Accès à vérifier (HTTP ${response.status}).`;
   } catch { /* The build remains verifiable even when the page cannot be reached. */ }
-  return { ...next, state: "ready", message: "Build et verrou npm vérifiés. " + page, url, lockDigest, changes };
+  return { ...next, state: "ready", message: "Build validé. " + page, url, lockDigest, changes };
 }

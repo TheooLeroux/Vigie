@@ -24,5 +24,5 @@ export async function scanGitHubSources(target: UpdateTarget, commit: string | n
     if (bytes.length !== entry.size || createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !== entry.sha) throw new ApiError("Empreinte GitHub incohérente.");
     total += bytes.length; files.push({ path: entry.path.slice(prefix.length), content: new TextDecoder("utf-8", { fatal: true }).decode(bytes) });
   }
-  return dependencies.scan(files, { source: "github", limitations });
+  return dependencies.scan(files, { source: "github", limitations, root: target.root });
 }

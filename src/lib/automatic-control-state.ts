@@ -1,10 +1,11 @@
 import type { ProjectObservationDetail } from "./types";
 import type { UpdateCheck, UpdateTarget, UpdateState } from "./updates/types";
-import { railwayRuntimeDeployments } from "./railway-status";
+import { railwayPublicationPending, railwayRuntimeDeployments } from "./railway-status";
 import { wordpressSecurityVersions } from "./updates/wordpress-security-key";
 import { deployedImageReference } from "./image-reference";
 import type { VercelDeployment } from "./vercel-types";
-import { deploymentObservationLifetime, observationIsFresh, wordpressObservationLifetime } from "./observation-freshness";
+import { deploymentObservationIsUsable, vercelProductionPending, vercelProductionPublished } from "./production-observation";
+import { observationIsFresh, wordpressObservationLifetime } from "./observation-freshness";
 
 export const controlInterval = 60 * 60_000;
 export const controlRenewalInterval = controlInterval - 10 * 60_000;
@@ -38,18 +39,23 @@ export type AutomaticControl = {
 };
 export type AutomaticControlSchedule = Pick<AutomaticControl, "identity" | "attemptedAt" | "attemptRevision" | "checkedAt" | "error" | "incident"> & { retryAt?: string };
 
-function observedVercelProject(target: UpdateTarget, detail: ProjectObservationDetail) {
+function observedVercelProject(target: UpdateTarget, detail: ProjectObservationDetail, now: number) {
   return detail.vercel?.find(project => project.id === target.remoteId && project.connectionId === target.connectionId &&
-    project.configured !== false && !project.excluded && !project.missingSince && !project.connectionError);
+    !project.excluded && deploymentObservationIsUsable(project, now));
 }
 
-export function vercelSecurityPending(target: UpdateTarget, detail: ProjectObservationDetail, now = Date.now()) {
-  if (target.provider !== "vercel") return false;
-  const project = observedVercelProject(target, detail);
-  const deployment = project?.production;
-  return !!deployment && observationIsFresh(project.observedAt, deploymentObservationLifetime, now) &&
-    (["QUEUED", "INITIALIZING", "BUILDING"].includes(deployment.state) ||
-      deployment.state === "READY" && deployment.publication === "pending");
+function observedRailwayService(target: UpdateTarget, detail: ProjectObservationDetail, now: number) {
+  return detail.railway?.filter(project => project.connectionId === target.connectionId && deploymentObservationIsUsable(project, now))
+    .flatMap(project => project.services).find(service => service.id === target.remoteId && service.environmentId === target.environmentId);
+}
+
+export function deploymentSecurityPending(target: UpdateTarget, detail: ProjectObservationDetail, now = Date.now()) {
+  if (target.provider === "vercel") return vercelProductionPending(observedVercelProject(target, detail, now)?.production);
+  if (target.provider === "railway") {
+    const service = observedRailwayService(target, detail, now);
+    return !!service && railwayPublicationPending(service);
+  }
+  return false;
 }
 
 // Include deployment IDs as well as commits: redeploying the same sources also
@@ -65,7 +71,7 @@ type ControlSource = {
 
 export function controlSource(target: UpdateTarget, detail: ProjectObservationDetail, now = Date.now()): ControlSource | null {
   const root = (value?: string | null) => (value || "").replace(/^\/+|\/+$/g, "");
-  const recent = (at?: string | null, maxAge = deploymentObservationLifetime) => observationIsFresh(at, maxAge, now);
+  const recent = (at?: string | null) => observationIsFresh(at, wordpressObservationLifetime, now);
   let commit: string | null = null;
   let image: string | undefined;
   let deploymentId: string | undefined;
@@ -74,12 +80,12 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
   let deployments: unknown[] = [];
   if (target.mode === "wordpress") {
     const site = detail.hosting?.find(site => site.id === target.remoteId && site.connectionId === target.connectionId && site.documentRoot === target.root && !site.missingSince && !site.ignored);
-    if (!site?.inventory || site.inventory.error || !recent(site.inventory.observedAt, wordpressObservationLifetime)) return null;
+    if (!site?.inventory || site.inventory.error || !recent(site.inventory.observedAt)) return null;
     deployments = [wordpressSecurityVersions(site.inventory)];
   } else if (target.provider === "vercel") {
-    const project = observedVercelProject(target, detail);
+    const project = observedVercelProject(target, detail, now);
     const deployment = project?.production;
-    if (!project || !recent(project.observedAt) || !deployment || deployment.state !== "READY" || deployment.publication === "pending" || deployment.repository !== target.repository || root(deployment.rootDirectory ?? project.rootDirectory) !== target.root) return null;
+    if (!project || !vercelProductionPublished(deployment) || deployment.repository !== target.repository || root(deployment.rootDirectory ?? project.rootDirectory) !== target.root) return null;
     commit = deployment.commit;
     deploymentId = deployment.id;
     dependencyBuild = deployment.dependencyBuild;
@@ -87,11 +93,10 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
       ? [deployment.id, commit, dependencyBuild.requestId, dependencyBuild.audit?.lockDigest ?? null]
       : [deployment.id, commit]];
   } else if (target.provider === "railway") {
-    const project = detail.railway?.find(project => project.connectionId === target.connectionId && project.configured !== false && !project.missingSince && !project.connectionError && project.services.some(service => service.id === target.remoteId && service.environmentId === target.environmentId));
-    const service = project?.services.find(service => service.id === target.remoteId && service.environmentId === target.environmentId);
+    const service = observedRailwayService(target, detail, now);
     const active = service && railwayRuntimeDeployments(service);
     if (service?.image && !target.repository) {
-      if (!project || !recent(project.observedAt) || !active?.length || active.some(deployment => deployment.status !== "SUCCESS")) return null;
+      if (!active?.length || active.some(deployment => deployment.status !== "SUCCESS")) return null;
       const digest = active[0].evidence?.imageDigest;
       const reference = deployedImageReference(service.image, digest);
       if (!reference || active.some(deployment => deployedImageReference(service.image!, deployment.evidence?.imageDigest) !== reference)) return null;
@@ -99,14 +104,14 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
       deployments = active.map(deployment => [deployment.id, reference]).sort((a, b) => a[0].localeCompare(b[0]));
       return { commit, image, identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments]) };
     }
-    if (!project || !recent(project.observedAt) || !active?.length || active.some(deployment => deployment.status !== "SUCCESS" || deployment.evidence?.repository !== target.repository || root(deployment.evidence?.rootDirectory) !== target.root)) return null;
+    if (!active?.length || active.some(deployment => deployment.status !== "SUCCESS" || deployment.evidence?.repository !== target.repository || root(deployment.evidence?.rootDirectory) !== target.root)) return null;
     commit = active[0].evidence?.commit || null;
     if (active.length === 1) deploymentId = active[0].id;
     if (active.some(deployment => deployment.evidence?.commit !== commit)) return null;
     deployments = active.map(deployment => [deployment.id, deployment.evidence?.commit, deployment.evidence?.imageDigest]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   } else if (target.provider === "o2switch") {
     const site = detail.hosting?.find(site => site.id === target.remoteId && site.connectionId === target.connectionId && site.documentRoot === target.root && !site.ignored && !site.missingSince && !site.inspectionError);
-    if (!site || !recent(site.observedAt, wordpressObservationLifetime)) return null;
+    if (!site || !recent(site.observedAt)) return null;
     hosting = true; deployments = [site.observedAt, site.kind];
   } else return null;
   return { commit, image, deploymentId, hosting, ...(dependencyBuild && { dependencyBuild }), identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments]) };

@@ -9,6 +9,7 @@ import type { SiteInventory, WordPressComponent } from "../src/lib/types";
 import { wordpressSecurityVersions } from "../src/lib/updates/wordpress-security-key";
 import { UpdateReadiness } from "../src/components/project-updates";
 import { projectObservations } from "../src/lib/observation-freshness";
+import { productionVersions } from "../src/lib/production-observation";
 
 function component(slug: string, version: string, latestVersion = version): WordPressComponent {
   return { file: slug + "/main.php", slug, name: slug, version, latestVersion, updateState: version === latestVersion ? "current" : "available", updateCheckedAt: healthAt, updateSource: "wordpress", active: true, mustUse: false, autoUpdate: false, requiresPhp: null, requiresWordPress: null, template: null };
@@ -23,6 +24,26 @@ function wordpressFixture() {
   state.runs[0].results[0].warnings = ["private-pro : catalogue privé, non identifié ou fermé ; extension conservée, couverture de sécurité limitée."];
   return { detail, inventory, state };
 }
+
+test("Versions observées : PHP inconnu conserve WordPress et Railway exclut la recette", () => {
+  const { detail, inventory } = wordpressFixture();
+  detail.railway = healthFixture().railway;
+  const railway = detail.railway![0];
+  const preview = structuredClone(railway.services[0]);
+  preview.environmentName = "Recette";
+  preview.environmentId = "preview";
+  preview.activeDeployments[0].evidence!.packages[0].version = "99.1.0";
+  preview.activeDeployments[0].evidence!.packages[0].release!.securityUpdate = true;
+  railway.services.push(preview);
+  const versions = () => productionVersions(detail, Date.parse(healthAt));
+  assert.equal(versions().length, 2);
+  assert.deepEqual(versions().find(service => service.provider === "o2switch")?.components.map(item => item.version), ["7.1.3", null]);
+  assert.deepEqual(versions().find(service => service.provider === "Railway")?.components.map(item => item.version), ["24.22.1"]);
+  assert.ok(!projectHealth(detail).securityOtherAlerts.some(item => item.includes("99.1.0")));
+  inventory.error = "Source WordPress indisponible";
+  assert.deepEqual(versions().find(service => service.provider === "o2switch")?.components[0],
+    { name: "WordPress", version: "7.1.3", source: "Fichiers de l’hébergement" });
+});
 
 test("L’inventaire HTTP 405 reste en erreur pendant le délai de reprise", () => {
   const { detail, inventory } = wordpressFixture();

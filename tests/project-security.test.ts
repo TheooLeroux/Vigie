@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { projectSecurity, normalizedVulnerabilities } from "../src/lib/project-security";
 import { summarizeProject } from "../src/lib/project-summary";
-import { compareProjectSeverity } from "../src/lib/project-severity";
+import { compareProjectSeverity, projectSeverityCounts } from "../src/lib/project-severity";
 import { controlSource, controlInterval } from "../src/lib/automatic-control-state";
 import type { AutomaticControl } from "../src/lib/automatic-control-state";
 import { healthCheck, healthFixture, healthUpdates, healthRelease } from "./project-health-fixture";
@@ -21,6 +21,34 @@ function fixture(findings = healthCheck().findings) {
   const state: UpdateState = { enabled: false, targets: [target], runs: [], automaticControls: [report] };
   return { detail, target, report, state };
 }
+
+test("Railway : une première publication en cours laisse le contrôle en attente", () => {
+  const { detail, state, report } = fixture([]);
+  report.error = "Incident précédent";
+  const service = detail.railway![0].services[0];
+  const active = service.activeDeployments.pop()!;
+  service.latestDeployment = { ...active, status: "DEPLOYING" };
+  assert.equal(projectSecurity(detail, state).status, "pending");
+  assert.equal(projectSecurity(detail, state).services[0].waitingForPublication, true);
+  service.activeDeployments = [active];
+  report.error = undefined;
+  assert.equal(projectSecurity(detail, state).services[0].waitingForPublication, undefined);
+});
+
+test("Audit de publication : les signalements agrégés ne deviennent pas un zéro global", () => {
+  const { detail, state, report } = fixture([]);
+  const counts = { critical: 0, high: 1, moderate: 0, low: 0, info: 0, total: 1 };
+  report.securityCoverage = { scope: "dependencies", limitations: [], npmAudit: { checkedAt: report.checkedAt!, lockDigest: "a".repeat(64), counts } };
+  report.checks[0].tool = "npm audit";
+  const security = projectSecurity(detail, state), summary = summarizeProject(detail.project, detail, state);
+  assert.equal(security.buildAudits[0].audit.counts.high, 1);
+  assert.equal(summary.alertCount, 1);
+  assert.equal(projectSeverityCounts(summary), undefined);
+  const html = renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates: state }));
+  assert.match(html, /1 alerte npm à la publication/);
+  counts.high = counts.total = 0;
+  assert.match(renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates: state })), /0 alerte npm à la publication/);
+});
 
 test("Railpack : OSV et Trivy coexistent avec leurs dates pour le déploiement et l’image attestés", () => {
   const { detail, target, report, state } = fixture();

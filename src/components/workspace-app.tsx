@@ -65,6 +65,7 @@ import {
   ProviderBadge,
   TechIcon,
 } from "./ui";
+import { ProjectVersions } from "./project-versions";
 import { VercelInventoryPanel } from "./vercel-panel";
 import { WordPressInventoryPanel } from "./wordpress-inventory-panel";
 import { ProjectUpdates } from "./project-updates";
@@ -755,6 +756,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                 </button>
               </div>
             )}
+            <ProjectVersions detail={detail} />
             {detail.vercel?.map((item) => (
               <VercelInventoryPanel
                 key={`${item.connectionId}:${item.id}`}

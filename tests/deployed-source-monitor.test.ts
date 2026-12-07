@@ -49,6 +49,17 @@ test("Sources Vercel : propager le déploiement et les limites jusqu’au rappor
   assert.equal(result.securityCoverage?.files, 1); assert.ok(result.securityCoverage?.limitations.includes("fichier manquant"));
 });
 
+test("Sources déployées : garder les alertes du service quand le scanner renvoie un chemin relatif", async () => {
+  const input = [{ path: "prefix/composer.lock", content: "{}" }];
+  const findings = [{ id: "GHSA-exemple", aliases: [], package: "vendor/package", version: "1.0.0", severity: "high" as const }];
+  const result = await scanSourceSnapshot(input, { source: "hosting", root: "/home/site/public_html" }, {
+    node: async () => [], generic: async () => ({ findings, packages: 1 }), query: async () => [],
+  });
+  assert.equal(result.checks[0].findings[0].scope, "/home/site/public_html");
+  await assert.rejects(readVercelSources({ ...target, root: "autre-service" }, "dpl_example", vercelFixture().dependencies),
+    /répertoire configuré/);
+});
+
 test("Bibliothèques navigateur : CDN exacts, imports, alias et versions non résolues", () => {
   const result = browserDependencies([{ path: "index.html", content: html + '<script src="https://cdn.jsdelivr.net/npm/@scope/lib@1.2.3/dist.js"></script><script src="https://unpkg.com/lodash@latest/lodash.js"></script><link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter"><script src="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></script>' }, { path: "app.js", content: 'import "https://esm.sh/react@18.2.0"; import(userUrl)' }]);
   assert.deepEqual(result.inventory.map(i => i.name), ["jspdf", "@scope/lib", "@fortawesome/fontawesome-free", "react"]);

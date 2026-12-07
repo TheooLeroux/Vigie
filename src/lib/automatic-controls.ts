@@ -10,7 +10,7 @@ import { prepareUpdateTargets, updateTargets } from "./updates/targets";
 import { readConfiguredUpdateTargets } from "./updates/storage";
 import { currentWordPressSecurity } from "./updates/wordpress-current-security";
 import { scanCurrentDependencies } from "./updates/source-monitor";
-import { automaticControlDue, controlSource, vercelSecurityPending } from "./automatic-control-state";
+import { automaticControlDue, controlSource, deploymentSecurityPending } from "./automatic-control-state";
 import type { UpdateTarget } from "./updates/types";
 import { mapConcurrent } from "./updates/planning";
 import { readAutomaticControl, readAutomaticControls, readAutomaticControlSchedules, writeAutomaticControl, claimAutomaticControl } from "./automatic-control-storage";
@@ -65,10 +65,10 @@ async function readCurrentControlProject(project: Project, provider: UpdateTarge
   return { detail: prepared.detail, targets: prepared.targets.qualify(reports), reports };
 }
 
-function observationBlocked(target: UpdateTarget, detail: ProjectObservationDetail) {
+function observationBlocked(target: UpdateTarget, detail: ProjectObservationDetail, now: number) {
   if (target.mode === "wordpress") return detail.hosting?.some(site => site.id === target.remoteId && site.connectionId === target.connectionId && site.inventory?.error);
-  if (target.provider === "vercel") return vercelSecurityPending(target, detail) ||
-    detail.vercel?.some(item => item.connectionId === target.connectionId && item.connectionError);
+  if (deploymentSecurityPending(target, detail, now)) return true;
+  if (target.provider === "vercel") return detail.vercel?.some(item => item.connectionId === target.connectionId && item.connectionError);
   if (target.provider === "railway") return detail.railway?.some(item => item.connectionId === target.connectionId && item.connectionError);
   return false;
 }
@@ -98,7 +98,7 @@ async function readControlSchedules(batch: Awaited<ReturnType<typeof readControl
   return (detail: ProjectObservationDetail, target: UpdateTarget, now: number, force?: boolean, revision?: string, sourceAt = now, forceKnown = true) => {
     const identity = controlSource(target, detail, sourceAt)?.identity || "unavailable";
     const previous = schedules.get(target.id) ?? null;
-    if (identity === "unavailable" && observationBlocked(target, detail)) return false;
+    if (identity === "unavailable" && observationBlocked(target, detail, sourceAt)) return false;
     if (automaticControlDue(previous, identity, now, force && (forceKnown || !previous?.error), revision)) return true;
     const image = imageToCheck(target, detail);
     return !!image && railpackScanDue(image, scans.get(target.id), now, force, revision);
@@ -128,33 +128,41 @@ export async function automaticControlsNeeded(provider: UpdateTarget["provider"]
   return plan.some(project => !project || project.targets.length > 0);
 }
 
-export async function scanAutomaticTarget(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers = { dependencies: scanCurrentDependencies, railway: scanRailwaySources }): Promise<Pick<AutomaticControl, "checks" | "updates" | "warnings" | "sourceQualification" | "securityCoverage" | "coverage" | "sourceDigest">> {
+async function scanVercelBuildAudit(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>): Promise<ControlObservation | null> {
+  const build = source.dependencyBuild;
+  if (!build?.audit || !source.deploymentId) return null;
+  const { requestId, baselineId, audit } = build;
+  const { publishedDependencyReceipt } = await import("./updates/preview-service");
+  const receipt = await publishedDependencyReceipt(target, requestId);
+  if (receipt?.environment !== "production" || receipt.requestId !== requestId || receipt.state === "failed" ||
+      receipt.deploymentId !== source.deploymentId || receipt.productionId !== baselineId ||
+      receipt.commit !== source.commit || (receipt.lockDigest && receipt.lockDigest !== audit.lockDigest)) return null;
+  return {
+    checks: [{
+      tool: "npm audit", phase: "after", status: audit.counts.total ? "warning" : "passed",
+      checkedAt: audit.checkedAt, scope: "Dépendances npm du déploiement actif", findings: [],
+      message: audit.counts.total ? `${audit.counts.total} signalement(s) npm à la publication.` : "Aucune alerte npm à la publication.",
+    }],
+    updates: [], warnings: [],
+    securityCoverage: {
+      scope: "dependencies", source: "vercel", deploymentId: source.deploymentId, npmAudit: audit,
+      limitations: ["Résultat au moment de la publication. Les avis publiés depuis nécessitent un nouvel audit des dépendances."],
+    },
+  };
+}
+
+type ControlObservation = Pick<AutomaticControl, "checks" | "updates" | "warnings" | "sourceQualification" | "securityCoverage" | "coverage" | "sourceDigest">;
+
+export async function scanAutomaticTarget(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers = { dependencies: scanCurrentDependencies, railway: scanRailwaySources }): Promise<ControlObservation> {
   if (source.image) return scanDeployedImage(source.image);
   if (source.hosting) return scanHostingSources(target);
   if (target.provider === "vercel" && source.deploymentId) {
     if (source.dependencyBuild) {
-      const { requestId, baselineId, audit } = source.dependencyBuild;
-      if (!audit) throw new ApiError("L’audit npm du déploiement Vercel publié est indisponible.");
-      const { publishedDependencyReceipt } = await import("./updates/preview-service");
-      const receipt = await publishedDependencyReceipt(target, requestId);
-      if (receipt?.environment !== "production" || receipt.requestId !== requestId || receipt.state === "failed" || receipt.deploymentId !== source.deploymentId ||
-          receipt.productionId !== baselineId || receipt.commit !== source.commit || (receipt.lockDigest && receipt.lockDigest !== audit.lockDigest))
-        throw new ApiError("Le reçu Vigie ne confirme pas l’audit npm de ce déploiement.");
-      return {
-        checks: [{
-          tool: "npm audit", phase: "after", status: audit.counts.total ? "warning" : "passed",
-          checkedAt: audit.checkedAt, scope: "Verrou npm du déploiement actif", findings: [],
-          message: audit.counts.total ? `${audit.counts.total} signalement(s) npm à la publication.` : "Aucune alerte npm à la publication.",
-        }],
-        updates: [], warnings: [],
-        securityCoverage: {
-          scope: "dependencies", source: "vercel", deploymentId: source.deploymentId, npmAudit: audit,
-          limitations: ["Résultat au moment du build. Les avis publiés depuis nécessitent un nouvel audit du verrou."],
-        },
-      };
-    }
-    if (target.repository && source.commit) {
-      try { return await scanCurrentDependencies(target, source.commit); }
+      // A repository lock can describe different dependencies from this build.
+      const audit = await scanVercelBuildAudit(target, source);
+      if (audit) return audit;
+    } else if (target.repository && source.commit) {
+      try { return await readers.dependencies(target, source.commit); }
       catch { /* Try the independently retrievable deployed files. */ }
     }
     return scanVercelSources(target, source.deploymentId);
@@ -215,7 +223,7 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
           }
           const source = controlSource(target, detail);
           const identity = source?.identity || "unavailable";
-          if (!source && observationBlocked(target, detail)) { result.deferred++; continue; }
+          if (!source && observationBlocked(target, detail, Date.now())) { result.deferred++; continue; }
           const force = options.force && (!previous?.error || !options.projectIds || !!options.projectId);
           if (!automaticControlDue(previous, identity, Date.now(), force, options.forceRevision)) continue;
           const attemptedAt = new Date().toISOString();
@@ -233,7 +241,7 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
             if (!freshProject) throw new ApiError("Le relevé a changé pendant le contrôle. Une reprise automatique est prévue.");
             const { detail: fresh, targets: currentTargets } = freshProject;
             const current = currentTargets.find(item => item.id === target.id);
-            if (current && vercelSecurityPending(current, fresh)) { result.deferred++; continue; }
+            if (current && deploymentSecurityPending(current, fresh)) { result.deferred++; continue; }
             if (fresh.project.lifecycle !== "active" || !current || controlSource(current, fresh)?.identity !== identity) throw new ApiError("Le déploiement a changé pendant le contrôle. Une reprise automatique est prévue.");
             if (previous?.error && observation.coverage === "partial" && !observation.checks.length) throw new CoverageLimit(observation.warnings[0] || "Contrôle encore incomplet.");
             infrastructure = true;

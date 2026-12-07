@@ -45,7 +45,7 @@ export async function scanHostingSources(target: UpdateTarget, dependencies = { 
     const { files, limitations } = await readHostingSources(target.root, dependencies.client(credentials));
     const sourceDigest = limitations.length ? undefined : hostingSourcesDigest(files);
     limitations.push("Lecture des fichiers actuels du site ; les modifications intervenant pendant la collecte et les composants serveur non inventoriés restent à vérifier.");
-    const result = await dependencies.scan(files, { source: "hosting", limitations });
+    const result = await dependencies.scan(files, { source: "hosting", limitations, root: target.root });
     return { ...result, ...(sourceDigest && { sourceDigest }) };
   });
 }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { projectHealth } from "../src/lib/project-health";
+import { productionVersions } from "../src/lib/production-observation";
 import { ProjectHealthSummary, ProjectMaintenanceSummary } from "../src/components/project-health-summary";
 import { healthCheck, healthFixture, healthRelease, healthUpdates, healthAt } from "./project-health-fixture";
 
@@ -120,6 +121,16 @@ test("Résumé projet : Vercel distingue la branche Node du correctif exact et l
   const detail = healthFixture();
   detail.railway = [];
   detail.vercel = [{ id: "vercel", name: "Frontend", teamId: "team", teamSlug: "team", teamName: "Team", framework: "nextjs", nodeBranch: "24.x", rootDirectory: null, repository: "example/app", productionBranch: "main", domains: [], latest: null, excluded: false, clientSuggestion: null, connectionId: "connection", connectionName: "Vercel", configured: true, connectionError: null, observedAt: healthAt, missingSince: null, projectId: "project", projectName: "App", clientName: null, linkMethod: "manual", production: { id: "deployment", url: "example.test", state: "READY", target: "production", createdAt: healthAt, framework: "nextjs", nodeBranch: "24.x", repository: "example/app", branch: "main", commit: null, regions: [], nodeRelease: { ...healthRelease, state: "unknown", securityUpdate: null }, analysis: { status: "observed", checkedAt: healthAt, truncated: false, languages: [], runtimes: [], technologies: [{ name: "next", version: "16.0.0", usage: "framework", source: "build-log", update: "available", latestVersion: "16.1.0" }] } } }];
+  const observed = detail.vercel[0].production!;
+  const versions = () => productionVersions(detail).find(service => service.provider === "Vercel")!.components;
+  assert.deepEqual(versions(), [
+    { name: "Node.js", version: null, source: "Branche configurée 24.x" },
+    { name: "next", version: "16.0.0", source: "Journal de build" },
+  ]);
+  observed.publication = "pending";
+  assert.deepEqual(versions(), []);
+  assert.ok(!projectHealth(detail).updates.some(item => item.includes("16.1.0")));
+  observed.publication = "published";
   const health = projectHealth(detail);
   assert.equal(health.securityKnown, false);
   assert.equal(health.security.length, 0);

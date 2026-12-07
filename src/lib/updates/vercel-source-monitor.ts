@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { ApiError } from "../http";
+import { CoverageLimit } from "./capabilities";
 import { withVercelCredentials } from "../vercel";
 import type { UpdateTarget } from "./types";
 import { inspectableSource, scanSourceSnapshot, type SourceFile } from "./source-snapshot";
@@ -44,7 +45,7 @@ export async function readVercelSources(target: UpdateTarget, deploymentId: stri
     if (root) {
       const nested = files.filter(file => file.path.startsWith(root + "/"));
       if (nested.length) selected = nested.map(file => ({ ...file, path: file.path.slice(root.length + 1) }));
-      else limitations.push("Le répertoire configuré n’est pas présent dans les sources Vercel ; le périmètre exact reste à confirmer.");
+      else throw new CoverageLimit("Le répertoire configuré n’est pas identifiable dans les fichiers du déploiement Vercel.");
     }
     if (selected.length > 500) { selected = selected.slice(0, 500); limitations.push("Inventaire limité aux 500 premiers fichiers pertinents ; analyse partielle."); }
     const snapshot: SourceFile[] = []; let total = 0;
@@ -64,5 +65,5 @@ export async function readVercelSources(target: UpdateTarget, deploymentId: stri
 }
 export async function scanVercelSources(target: UpdateTarget, deploymentId: string, dependencies = { read: readVercelSources, scan: scanSourceSnapshot }) {
   const snapshot = await dependencies.read(target, deploymentId);
-  return dependencies.scan(snapshot.files, { source: "vercel", deploymentId, limitations: snapshot.limitations });
+  return dependencies.scan(snapshot.files, { source: "vercel", deploymentId, limitations: snapshot.limitations, root: target.root });
 }
