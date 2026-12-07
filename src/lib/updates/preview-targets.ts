@@ -1,0 +1,39 @@
+import type { VercelProjectView } from "../vercel-types";
+import type { Project, ProjectObservationDetail } from "../types";
+import type { UpdateState } from "./types";
+
+export type PreviewRun = {
+  requestId: string;
+  productionId: string;
+  commit: string;
+  startedAt: string;
+  previewId?: string;
+  state: "starting" | "building" | "ready" | "failed";
+  message: string;
+  url?: string;
+  lockDigest?: string;
+  changes?: { name: string; from: string; to: string }[];
+};
+export type PreviewTarget = {
+  remoteId: string; connectionId: string; name: string; reason: string; run?: PreviewRun;
+};
+
+function reason(project: Project, remote: VercelProjectView) {
+  if (project.lifecycle !== "active") return "Projet archivé.";
+  if (!remote.configured || remote.missingSince || remote.connectionError) return "Connexion Vercel à actualiser.";
+  if (remote.framework !== "nextjs") return remote.framework
+    ? `Framework ${remote.framework}. Le moteur prend en charge Next.js.`
+    : "Framework du projet à confirmer dans Vercel.";
+  if (remote.rootDirectory || remote.customBuildSettings) return "Configuration de build personnalisée à qualifier.";
+  if (remote.production?.state !== "READY" || !remote.production.commit || !remote.repository ||
+      remote.repository.toLowerCase() !== remote.production.repository?.toLowerCase()) return "Source de la production à confirmer dans Vercel.";
+  if (process.env.VIGIE_UPDATES_ENABLED !== "1") return "Mises à jour désactivées.";
+  return "";
+}
+
+export function previewTargets(project: Project, detail: ProjectObservationDetail | null, updates: UpdateState | null): PreviewTarget[] {
+  return (detail?.vercel ?? []).filter(remote => !remote.excluded && updates?.targets.some(t =>
+    t.remoteId === remote.id && t.connectionId === remote.connectionId && t.provider === "vercel" &&
+    t.capability?.family === "node" && t.capability.workload === "web"))
+    .map(remote => ({ remoteId: remote.id, connectionId: remote.connectionId, name: remote.name, reason: reason(project, remote) }));
+}

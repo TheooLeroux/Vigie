@@ -1,14 +1,7 @@
 import { ZodError } from "zod";
 import { trustedRequestOrigin } from "./request-origin";
-export class ApiError extends Error {
-  retryAfter?: number;
-  constructor(
-    message: string,
-    public status = 400,
-  ) {
-    super(message);
-  }
-}
+import { ApiError } from "./api-error";
+export { ApiError } from "./api-error";
 export function assertLocal(request: Request, allowOAuthCallback = false) {
   const url = new URL(request.url);
   const trustedOrigin = trustedRequestOrigin(request);

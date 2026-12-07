@@ -116,6 +116,7 @@ function projectBase(
       !excluded && link.type === "github"
         ? githubRepository(`${link.org}/${link.repo}`)
         : null,
+    customBuildSettings: !!(p.installCommand || p.buildCommand || p.commandForIgnoringBuildStep || p.outputDirectory),
     productionBranch: excluded ? null : text(link.productionBranch),
     domains: [],
     production: null,

@@ -1,5 +1,5 @@
-import { compare, minVersion, rcompare, satisfies, validRange } from "semver";
-import { ApiError } from "../http";
+import { compare, intersects, minVersion, prerelease, valid, rcompare, satisfies, validRange } from "semver";
+import { ApiError } from "../api-error";
 import type { PeerConflict } from "./process";
 import { mapConcurrent, planningCatalog } from "./planning";
 import { packageIdentity, type PackageIdentity } from "./advisories";
@@ -17,15 +17,32 @@ async function loadMetadata(name: string, transport: typeof fetch, all: boolean)
   for (let attempt = 0; attempt < 2; attempt++) {
     try { return await readMetadata(name, transport, all); }
     catch (error) {
-      if (error instanceof ApiError) throw error;
+      if (error instanceof ApiError && !(error instanceof RegistryUnavailable)) throw error;
+      if (error instanceof RegistryUnavailable && (attempt === 1 || error.delay > 2000)) throw error;
+      if (!attempt) await new Promise(resolve => setTimeout(resolve, error instanceof RegistryUnavailable ? error.delay : 250));
       if (attempt === 1) throw new ApiError(`La lecture du catalogue de ${name} a échoué après deux tentatives. Aucune version non vérifiée n’a été retenue.`, 502);
     }
   }
   throw new ApiError(`Le catalogue de ${name} est indisponible.`, 502);
 }
+class RegistryUnavailable extends ApiError {
+  constructor(name: string, status: number, readonly delay: number) {
+    super(`Catalogue npm de ${name} temporairement indisponible (HTTP ${status}).`, 503);
+    this.retryAfter = Math.ceil(delay / 1000);
+  }
+}
 async function readMetadata(name: string, transport: typeof fetch, all: boolean) {
   const response = await transport(`https://registry.npmjs.org/${encodeURIComponent(name)}${all ? "" : "/latest"}`, { headers: { Accept: all ? "application/vnd.npm.install-v1+json" : "application/json" }, redirect: "error", signal: AbortSignal.timeout(30_000) });
-  if (!response.ok || !response.body) throw new ApiError(`Le catalogue de ${name} est indisponible. Aucune version n’a été choisie au hasard.`, 502);
+  if (!response.ok) {
+    await response.body?.cancel();
+    if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
+      const header = response.headers.get("Retry-After");
+      const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header || "") - Date.now();
+      throw new RegistryUnavailable(name, response.status, Number.isFinite(delay) ? Math.max(0, delay) : 250);
+    }
+    throw new ApiError(`Le catalogue de ${name} est indisponible (HTTP ${response.status}).`, 502);
+  }
+  if (!response.body) throw new ApiError(`Catalogue npm de ${name} vide.`, 502);
   const reader = response.body.getReader(), chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
@@ -37,6 +54,20 @@ async function readMetadata(name: string, transport: typeof fetch, all: boolean)
   }
   return { value: JSON.parse(Buffer.concat(chunks).toString("utf8")), bytes: size };
 }
+async function stableHead(name: string, transport: typeof fetch): Promise<PackageVersion> {
+  const head = await metadata(name, transport) as PackageVersion;
+  if (stableVersion(head.version) || !valid(head.version) || !prerelease(head.version)) return head;
+  const catalog = await metadata(name, transport, true);
+  if (catalog.name !== name || catalog["dist-tags"]?.latest !== head.version || catalog.versions?.[head.version]?.version !== head.version) {
+    throw new ApiError(`Le catalogue et le tag latest de ${name} divergent.`, 502);
+  }
+  const candidates = Object.entries(catalog.versions as Record<string, PackageVersion>)
+    .filter(([version, item]) => stableVersion(version) && valid(version) && version === item?.version && !item.deprecated && compare(version, head.version) < 0)
+    .sort(([a], [b]) => rcompare(a, b));
+  if (!candidates.length) throw new ApiError(`Aucune version stable vérifiée pour ${name}.`, 502);
+  return candidates[0][1];
+}
+
 export async function packageCatalog(name: string, transport: typeof fetch = fetch) {
   if (!/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name)) throw new ApiError("Nom de paquet invalide pour la remédiation.");
   const data = await metadata(name, transport, true);
@@ -64,6 +95,28 @@ export async function verifiedPeerConflicts(conflicts: PeerConflict[], selected:
   return verified;
 }
 
+// A top-level npm peer is shared even when it is absent from dependencies.
+// Learn a rejection only for the consumer versions that cannot coexist.
+async function sharedPeerConflict(selected: Map<string, PackageVersion>, manifest: Record<string, any>, nodeVersion: string,
+  catalog: (name: string) => Promise<PackageVersion[]>) {
+  const groups = new Map<string, { name: string; version: string; range: string; optional: boolean }[]>();
+  for (const [name, item] of selected) for (const [peer, range] of Object.entries(item.peerDependencies || {})) {
+    if (selected.has(peer)) continue;
+    const entries = groups.get(peer) || [];
+    entries.push({ name, version: item.version, range, optional: !!item.peerDependenciesMeta?.[peer]?.optional });
+    groups.set(peer, entries);
+  }
+  for (const [peer, entries] of groups) {
+    const declared = Object.hasOwn(manifest.peerDependencies || {}, peer) ? manifest.peerDependencies[peer] : undefined;
+    if (entries.every(entry => entry.optional) && (!declared || manifest.peerDependenciesMeta?.[peer]?.optional)) continue;
+    const ranges = [...new Set([...entries.map(entry => entry.range), ...(declared ? [declared] : [])])];
+    if (ranges.length < 2) continue;
+    const overlap = ranges.every((range, index) => validRange(range) && ranges.slice(0, index).every(other => intersects(range, other)));
+    if (overlap && (await catalog(peer)).some(item => (!item.engines?.node || satisfies(nodeVersion, item.engines.node)) && ranges.every(range => satisfies(item.version, range)))) continue;
+    return { peer, versions: Object.fromEntries(entries.map(entry => [entry.name, entry.version])) };
+  }
+}
+
 export type VersionSelectionOptions = {
   screen?: (items: PackageIdentity[]) => Promise<Set<string>>;
   rejectedCombinations?: Record<string, string>[];
@@ -72,10 +125,24 @@ export type VersionSelectionOptions = {
   preferredRanges?: Record<string, string>;
   platform?: { os: string; cpu: string; libc?: string };
   searchBudget?: number;
+  lockedVersions?: Record<string, string>;
+  migrateNode?: boolean;
+  recoverPrereleaseTag?: boolean;
+  retainLockedDeprecated?: ReadonlySet<string>;
 };
 
 export async function compatibleVersions(manifest: Record<string, any>, nodeVersion: string, transport: typeof fetch = fetch, extra: Record<string, string> = {}, limits: Record<string, string | string[]> = {}, options: VersionSelectionOptions = {}) {
   const next = structuredClone(manifest), warnings: string[] = [];
+  const migrateNode = options.migrateNode ?? true;
+  if (!migrateNode) {
+    const runtime = next.devEngines?.runtime;
+    if (runtime && (Array.isArray(runtime) || runtime.name !== "node")) throw new ApiError("Moteur de développement non pris en charge.");
+    for (const range of [next.engines?.node, runtime?.version]) {
+      if (range !== undefined && (typeof range !== "string" || !validRange(range) || !satisfies(nodeVersion, range))) {
+        throw new ApiError(`Node ${nodeVersion} ne respecte pas la contrainte du projet. Une migration Node distincte est nécessaire.`, 422);
+      }
+    }
+  }
   const ranges = new Map<string, string[]>();
   for (const section of [...sections, "extra"] as const) for (const [name, range] of Object.entries(section === "extra" ? extra : manifest[section] || {})) {
     if (!/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name) || typeof range !== "string" || !validRange(range)) {
@@ -87,9 +154,13 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
   if (ranges.size > 250) throw new ApiError("Le projet contient trop de dépendances directes pour cette validation automatique.");
   const domains = new Map<string, PackageVersion[]>(), latest = new Map<string, PackageVersion>(), expanded = new Set<string>();
   const ranks = new Map<string, Map<string, number>>(), screened = new Map<string, boolean>();
-  const floor = (name: string) => (ranges.get(name) || []).map(range => minVersion(range)?.version || "0.0.0").sort(rcompare)[0];
+  const floors = new Map([...ranges].map(([name, declared]) => {
+    const versions = declared.map(range => minVersion(range)?.version || "0.0.0");
+    if (options.lockedVersions && Object.hasOwn(options.lockedVersions, name)) versions.push(options.lockedVersions[name]);
+    return [name, versions.sort(rcompare)[0]];
+  }));
   const permits = (values: string[] | undefined, value: string) => !values?.length || !values.includes(`!${value}`) && (!values.some(item => !item.startsWith("!")) || values.includes(value) || values.includes("any"));
-  const usable = (name: string, item: PackageVersion) => stableVersion(item.version) && !item.deprecated && compare(item.version, floor(name)) >= 0 && (name !== "@types/node" || item.version.split(".")[0] === nodeVersion.split(".")[0]) && (!Object.hasOwn(limits, name) || [limits[name]].flat().every(range => satisfies(item.version, range))) && (!item.engines?.node || !!validRange(item.engines.node) && satisfies(nodeVersion, item.engines.node)) && (!options.platform || permits(item.os, options.platform.os) && permits(item.cpu, options.platform.cpu) && (!options.platform.libc || permits(item.libc, options.platform.libc)));
+  const usable = (name: string, item: PackageVersion) => stableVersion(item.version) && (!item.deprecated || !!options.screen && options.retainLockedDeprecated?.has(name) && item.version === options.lockedVersions?.[name]) && compare(item.version, floors.get(name)!) >= 0 && (!Object.hasOwn(manifest.peerDependencies || {}, name) || satisfies(item.version, manifest.peerDependencies[name])) && (name !== "@types/node" || item.version.split(".")[0] === nodeVersion.split(".")[0]) && (!Object.hasOwn(limits, name) || [limits[name]].flat().every(range => satisfies(item.version, range))) && (!item.engines?.node || !!validRange(item.engines.node) && satisfies(nodeVersion, item.engines.node)) && (!options.platform || permits(item.os, options.platform.os) && permits(item.cpu, options.platform.cpu) && (!options.platform.libc || permits(item.libc, options.platform.libc)));
   async function screen() {
     const pending = [...domains].flatMap(([name, items]) => items.map(item => ({ name, version: item.version }))).filter(item => !screened.has(packageIdentity(item)));
     const safe = options.screen && pending.length ? await options.screen(pending) : new Set(pending.map(packageIdentity));
@@ -97,7 +168,7 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
     for (const [name, items] of domains) domains.set(name, items.filter(item => screened.get(packageIdentity({ name, version: item.version }))));
   }
   const packageNames = [...ranges.keys()].sort();
-  const heads = await mapConcurrent(packageNames, 8, name => metadata(name, transport) as Promise<PackageVersion>);
+  const heads = await mapConcurrent(packageNames, 8, name => options.recoverPrereleaseTag ? stableHead(name, transport) : metadata(name, transport) as Promise<PackageVersion>);
   for (const [index, name] of packageNames.entries()) {
     const item = heads[index];
     if (!stableVersion(item.version)) throw new ApiError(`La dernière version stable de ${name} n’est pas vérifiable.`, 502);
@@ -125,13 +196,19 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
   let attempts = 0;
   const budget = options.searchBudget ?? 100_000;
   if (!Number.isInteger(budget) || budget < 1) throw new ApiError("Budget de recherche invalide.");
-  for (let round = 0; round <= domains.size * 2; round++) {
+  const rejected = [...options.rejectedCombinations || []];
+  const peerCatalogs = new Map<string, PackageVersion[]>();
+  const readPeer = async (name: string) => {
+    if (!peerCatalogs.has(name)) peerCatalogs.set(name, await packageCatalog(name, transport));
+    return peerCatalogs.get(name)!;
+  };
+  for (;;) {
     const conflicts = new Set<string>(), selected = new Map<string, PackageVersion>();
     const neighbors = new Map([...domains.keys()].map(name => [name, new Set<string>()]));
     for (const [name, candidates] of domains) for (const item of candidates) for (const peer of Object.keys(item.peerDependencies || {})) if (peer !== name && neighbors.has(peer)) {
       neighbors.get(name)!.add(peer); neighbors.get(peer)!.add(name);
     }
-    for (const combination of options.rejectedCombinations || []) {
+    for (const combination of rejected) {
       const names = Object.keys(combination).filter(name => neighbors.has(name)).sort();
       for (const name of names.slice(1)) { neighbors.get(names[0])!.add(name); neighbors.get(name)!.add(names[0]); }
     }
@@ -148,7 +225,7 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
     }
     // Once one package needs alternatives, expand its entire peer component.
     // Otherwise a valid first answer can hide a fresher coordinated solution.
-    const rejectedNames = new Set((options.rejectedCombinations || []).flatMap(combination => Object.keys(combination)));
+    const rejectedNames = new Set(rejected.flatMap(combination => Object.keys(combination)));
     const incomplete = components.filter(component => component.some(name => expanded.has(name) || rejectedNames.has(name) || !!options.preferredRanges?.[name])).flat().filter(name => !expanded.has(name));
     if (incomplete.length) {
       await mapConcurrent(incomplete, 8, expand);
@@ -177,7 +254,7 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
       const assigned = new Map<string, PackageVersion>();
       function search(remaining: string[], current: Score) {
         if (++attempts > budget) throw new ApiError(`Budget de recherche épuisé (${budget} états). Recherche incomplète ; aucun optimum affirmé ni changement publié.`, 422);
-        if (options.rejectedCombinations?.some(combination => Object.keys(combination).length && Object.entries(combination).every(([name, version]) => assigned.get(name)?.version === version))) return;
+        if (rejected.some(combination => Object.keys(combination).length && Object.entries(combination).every(([name, version]) => assigned.get(name)?.version === version))) return;
         if (!remaining.length) {
           if (less(current, score)) { best = new Map(assigned); score = current; }
           return;
@@ -215,17 +292,25 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
       if (!solution) { solved = false; failed.push(...component); }
       else for (const [name, item] of solution) selected.set(name, item);
     }
-    if (solved) { chosen = selected; break; }
+    if (solved) {
+      const conflict = await sharedPeerConflict(selected, manifest, nodeVersion, readPeer);
+      if (!conflict) { chosen = selected; break; }
+      rejected.push(conflict.versions);
+      const notice = `Versions coordonnées pour respecter la dépendance partagée ${conflict.peer}.`;
+      if (!warnings.includes(notice)) warnings.push(notice);
+      continue;
+    }
     const changed = (await mapConcurrent([...new Set([...conflicts, ...failed])].sort(), 8, expand)).some(Boolean);
     await screen();
     if (!changed) break;
   }
-  if (!chosen) throw new CompatibilitySelectionError("Aucun ensemble de versions stables compatible avec Node et les dépendances du projet n’a été trouvé. Rien n’a été publié.");
+  if (!chosen) throw new CompatibilitySelectionError("Aucun ensemble de versions stables compatible avec Node et les dépendances du projet n’a été trouvé." +
+    (Object.keys(options.lockedVersions || {}).length ? " Les versions directes verrouillées servent de minimum. Une rétrogradation éventuelle demande un examen distinct." : ""));
   const versions = Object.fromEntries([...chosen].map(([name, item]) => [name, item.version]));
   for (const [name, item] of chosen) if (item.version !== latest.get(name)!.version) warnings.push(`${name} : ${item.version} retenue pour la compatibilité de l’ensemble (dernière publiée : ${latest.get(name)!.version}).`);
   for (const section of sections) for (const name of Object.keys(next[section] || {})) if (versions[name]) next[section][name] = versions[name];
-  next.engines = { ...next.engines, node: nodeVersion };
-  if (next.devEngines?.runtime) {
+  if (migrateNode) next.engines = { ...next.engines, node: nodeVersion };
+  if (migrateNode && next.devEngines?.runtime) {
     if (Array.isArray(next.devEngines.runtime) || next.devEngines.runtime.name !== "node") throw new ApiError("La configuration des moteurs exige une adaptation manuelle.");
     next.devEngines.runtime.version = next.engines.node;
   }

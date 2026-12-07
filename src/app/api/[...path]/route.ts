@@ -1,3 +1,4 @@
+import { startPreview, previewStatus } from "@/lib/updates/preview-service";
 import { randomUUID } from "node:crypto";
 import { observedProjectDetail } from "@/lib/project-observations";
 import {
@@ -149,6 +150,12 @@ async function handleRequest(request: Request, context: Context) {
     const { path } = await context.params;
     const [root, id, child] = path;
     const method = request.method;
+    if (root === "previews" && path.length === 4 && ["POST", "GET"].includes(method)) {
+      const key = { projectId: z.uuid().parse(id), connectionId: z.uuid().parse(child), remoteId: z.string().regex(/^prj_[\w-]+$/).parse(path[3]) };
+      if (method === "GET") return Response.json(await previewStatus(key));
+      const { requestId } = z.object({ requestId: z.uuid() }).strict().parse(await body(request));
+      return Response.json(await startPreview(key, requestId), { status: 202 });
+    }
     if (method === "POST" && root === "project-summaries" && path.length === 1) {
       const input = z.object({ ids: z.array(z.string().uuid()).max(200) }).parse(await body(request));
       return Response.json(await projectSummaries(input.ids, request.signal));

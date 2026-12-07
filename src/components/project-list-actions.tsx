@@ -4,6 +4,7 @@ import { Loader2, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import type { Project } from "@/lib/types";
 import { useProjectSummary } from "./project-summaries";
+import { VercelPreviewAction } from "./vercel-preview-action";
 import { ProjectSecurityBadge } from "./project-security-badge";
 
 type Request = (path: string, method?: string, payload?: unknown) => Promise<any>;
@@ -39,7 +40,7 @@ export function ProjectListActions({ project, request, onOpen, layout = "list" }
   const security = loading ? <span className="subtle" role="status"><Loader2 size={14} className="spin" aria-label="Chargement des contrôles" /></span> :
     <ProjectSecurityBadge summary={summary} onOpen={onOpen} />;
   const maintenance = <>
-      {loading ? <span className="subtle">Chargement…</span> : unavailable ? <span className="project-action-unavailable">{unavailable}</span> : <button
+      {loading ? <span className="subtle">Chargement…</span> : unavailable ? summary?.previews?.length ? null : <span className="project-action-unavailable">{unavailable}</span> : <button
         type="button"
         className="button secondary small record-secondary"
         disabled={busy}
@@ -49,6 +50,8 @@ export function ProjectListActions({ project, request, onOpen, layout = "list" }
         {busy || active ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <RefreshCw size={13} aria-hidden="true" />}
         {busy ? refreshNeeded ? "Actualisation…" : "Lancement…" : action}
       </button>}
+      {summary?.previews?.map(target => <VercelPreviewAction key={target.connectionId + target.remoteId}
+        projectId={project.id} target={target} request={request} multiple={summary.previews.length > 1} />)}
       {error && <p className="updates-error record-secondary" role="alert">{error}</p>}
   </>;
 

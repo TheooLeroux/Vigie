@@ -1,0 +1,227 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { satisfies, validRange } from "semver";
+import { CompatibilitySelectionError, compatibleVersions, verifiedPeerConflicts } from "../src/lib/updates/versions";
+import type { PeerConflict } from "../src/lib/updates/process";
+import { withPlanningSession } from "../src/lib/updates/planning";
+import { checkPackageVersions } from "../src/lib/updates/advisories";
+import { buildSuspect } from "./vercel-dependency-diagnostic";
+import { npm, selectLock, strict } from "./vercel-dependency-lock";
+
+const saved = "/tmp/vigie-dependency-state.json";
+const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+type Candidate = { versions: Record<string, string>; manifestHash: string; lockHash: string };
+type State = {
+  sha: string;
+  manifest: Record<string, any>;
+  originalLock: string;
+  originalManifest: string;
+  file: string;
+  locked: Record<string, string>;
+  limits: Record<string, string[]>;
+  held: string[];
+  attempts: string[];
+  candidate?: Candidate;
+};
+
+async function prepare(state: State) {
+  const { manifest, locked, limits } = state;
+  let peers: PeerConflict[] = [];
+  while (state.attempts.length < 16) {
+    let plan: Awaited<ReturnType<typeof compatibleVersions>>;
+    try {
+      plan = await compatibleVersions(manifest, process.versions.node, fetch, {}, limits, {
+        migrateNode: false,
+        lockedVersions: locked,
+        platform: { os: process.platform, cpu: process.arch, libc: "glibc" },
+        screen: (items) => checkPackageVersions(items),
+        recoverPrereleaseTag: true,
+        retainLockedDeprecated: new Set(state.held),
+      });
+    } catch (error) {
+      if (!(error instanceof CompatibilitySelectionError)) throw error;
+      const eligible = [...new Set(peers.map((c) => c.peer))].filter(
+        (name) =>
+          !state.held.includes(name) &&
+          Object.hasOwn(locked, name) &&
+          limits[name].every((range) => satisfies(locked[name], range)),
+      );
+      if (eligible.length !== 1) throw error;
+      const name = eligible[0];
+      state.held.push(name);
+      limits[name].push(locked[name]);
+      console.log("Vigie conservation après conflit de pairs", name, locked[name]);
+      continue;
+    }
+    const key = JSON.stringify(Object.entries(plan.versions).sort());
+    if (state.attempts.includes(key)) throw new Error("Cette combinaison a déjà été essayée.");
+    state.attempts.push(key);
+    const content = JSON.stringify(plan.manifest, null, 2) + "\n";
+    writeFileSync("package.json", content);
+    const result = selectLock(state.file, state.originalLock, plan.versions);
+    if (!result.winner) {
+      peers = await verifiedPeerConflicts(result.conflicts, plan.versions);
+      if (!peers.length) throw new Error("Conflit npm sans contrainte de pair vérifiable.");
+      for (const p of peers) {
+        console.log("Vigie conflit confirmé", p.consumer, p.version, p.peer, p.range);
+        (limits[p.peer] ??= []).push(p.range);
+      }
+      continue;
+    }
+    npm(["ci", "--no-audit", ...strict]);
+    execFileSync("npm", ["ls", "--all", "--json"], { stdio: "ignore", timeout: 60_000 });
+    const candidate = { versions: plan.versions, manifestHash: digest(content), lockHash: digest(result.winner.lock) };
+    verifyFiles(state.file, candidate);
+    for (const warning of plan.warnings) console.log(warning);
+    return candidate;
+  }
+  throw new Error("Budget de 16 combinaisons atteint. La qualification est incomplète.");
+}
+
+function verifyFiles(file: string, c: Candidate) {
+  if (
+    digest(readFileSync(file, "utf8")) !== c.lockHash ||
+    digest(readFileSync("package.json", "utf8")) !== c.manifestHash
+  ) {
+    throw new Error("Le manifeste ou le verrou a changé pendant la qualification.");
+  }
+}
+
+function applicationBuild(manifest: State["manifest"], cwd: string) {
+  const commands = ["typecheck", "test"].filter((k) => manifest.scripts?.[k]).map((k) => ["npm", "run", k]);
+  commands.push(
+    manifest.scripts?.build ? ["npm", "run", "build"] : [process.execPath, "node_modules/next/dist/bin/next", "build"],
+  );
+  for (const [command, ...args] of commands) {
+    const r = spawnSync(command, args, { cwd, encoding: "utf8", timeout: 300_000, maxBuffer: 16_000_000 });
+    if (r.error || r.signal || r.status === null) throw r.error || new Error("Construction interrompue.");
+    const output = r.stdout + "\n" + r.stderr;
+    console.log(output);
+    if (r.status !== 0) return { output };
+  }
+}
+
+function checkTypes(state: State, cwd: string) {
+  // Reproduce the project's declared Prisma code generation before running its local compiler.
+  if (/^\s*prisma generate\s*&&/.test(state.manifest.scripts?.build || "")) {
+    execFileSync(process.execPath, ["node_modules/prisma/build/index.js", "generate"], {
+      cwd,
+      stdio: "inherit",
+      timeout: 90_000,
+    });
+  }
+  const check = spawnSync(
+    process.execPath,
+    ["node_modules/typescript/bin/tsc", "--noEmit", "--incremental", "false", "--pretty", "false"],
+    { cwd, encoding: "utf8", timeout: 120_000, maxBuffer: 16_000_000 },
+  );
+  if (check.error || check.signal || check.status === null)
+    throw check.error || new Error("Vérification TypeScript interrompue.");
+  if (check.status !== 0) return { output: check.stdout + "\n" + check.stderr };
+}
+
+function verifyBaseline(state: State) {
+  const dir = mkdtempSync(join(tmpdir(), "vigie-types-"));
+  try {
+    cpSync(".", dir, {
+      recursive: true,
+      filter: (path) => !["node_modules", ".next", ".git", ".vercel"].includes(basename(path)),
+    });
+    writeFileSync(join(dir, "package.json"), state.originalManifest);
+    writeFileSync(join(dir, state.file), state.originalLock);
+    npm(["ci", "--no-audit", ...strict], dir);
+    const failure = checkTypes(state, dir);
+    if (failure) {
+      console.log(failure.output);
+      throw new Error("Le verrou d’origine échoue au contrôle TypeScript. Reprise interrompue.");
+    }
+    console.log("Vigie TypeScript du verrou initial confirmé");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function build(state: State) {
+  let candidate = state.candidate;
+  if (!candidate || state.sha !== process.env.VERCEL_GIT_COMMIT_SHA) throw new Error("État de préproduction invalide.");
+  state.limits = Object.assign(Object.create(null), state.limits);
+  let suspect: string | undefined;
+  for (;;) {
+    verifyFiles(state.file, candidate);
+    const diagnostic = suspect ? checkTypes(state, process.cwd()) : undefined;
+    const sameFailure = diagnostic && buildSuspect(diagnostic.output, candidate.versions, state.locked) === suspect;
+    const failure = sameFailure ? diagnostic : applicationBuild(state.manifest, process.cwd());
+    if (!failure) break;
+    const name = buildSuspect(failure.output, candidate.versions, state.locked);
+    if (!name || (suspect && suspect !== name))
+      throw new Error("Échec du build sans régression attribuable à une seule dépendance directe.");
+    if (!suspect) {
+      const reproduced = checkTypes(state, process.cwd());
+      if (!reproduced || buildSuspect(reproduced.output, candidate.versions, state.locked) !== name)
+        throw new Error("Le compilateur ne reproduit pas le diagnostic du build.");
+      verifyBaseline(state);
+      suspect = name;
+      for (const [other, v] of Object.entries(candidate.versions)) if (other !== name) state.limits[other] = [v];
+    }
+    console.log("Vigie essai isolé refusé", name, candidate.versions[name]);
+    (state.limits[name] ??= []).push("<" + candidate.versions[name]);
+    candidate = await prepare(state);
+  }
+  for (const script of ["test:integration", "test:e2e"]) if (state.manifest.scripts?.[script]) npm(["run", script]);
+  verifyFiles(state.file, candidate);
+  for (const [name, version] of Object.entries(candidate.versions))
+    console.log(`Vigie npm · ${name} · ${state.locked[name]} → ${version}`);
+  console.log("VIGIE_NPM_LOCK " + candidate.lockHash);
+  console.log("VIGIE_NPM_OK");
+}
+async function run() {
+  if (
+    process.env.VERCEL_ENV !== "preview" ||
+    !/^[a-f0-9]{40}$/.test(process.env.VIGIE_SOURCE_SHA || "") ||
+    process.env.VERCEL_GIT_COMMIT_SHA !== process.env.VIGIE_SOURCE_SHA
+  )
+    throw new Error("Identité du build Vercel non confirmée.");
+  if (process.argv[2] === "build") return build(JSON.parse(readFileSync(saved, "utf8")));
+  const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+  const lockFile = existsSync("npm-shrinkwrap.json") ? "npm-shrinkwrap.json" : "package-lock.json";
+  if (
+    manifest.workspaces ||
+    (manifest.packageManager && !manifest.packageManager.startsWith("npm@")) ||
+    ["yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"].some((file) => existsSync(file))
+  )
+    throw new Error("Cette préproduction demande un projet npm à racine unique.");
+  const lock = JSON.parse(readFileSync(lockFile, "utf8"));
+  if (![2, 3].includes(lock.lockfileVersion) || !lock.packages?.[""]) throw new Error("Verrou npm v2 ou v3 requis.");
+  for (const [path, entry] of Object.entries(lock.packages) as [string, { resolved?: string }][]) {
+    if (path && (!entry.resolved || new URL(entry.resolved).origin !== "https://registry.npmjs.org"))
+      throw new Error("Une source de dépendances demande une qualification dédiée.");
+  }
+  const direct = { ...manifest.dependencies, ...manifest.devDependencies, ...manifest.optionalDependencies };
+  const lockedVersions: Record<string, string> = Object.create(null);
+  for (const [name, range] of Object.entries(direct)) {
+    const version = lock.packages["node_modules/" + name]?.version;
+    if (typeof range !== "string" || !validRange(range) || !version)
+      throw new Error("Déclaration ou version directe non qualifiée : " + name);
+    lockedVersions[name] = version;
+  }
+  const state: State = {
+    sha: process.env.VIGIE_SOURCE_SHA!,
+    manifest,
+    originalManifest: readFileSync("package.json", "utf8"),
+    originalLock: readFileSync(lockFile, "utf8"),
+    file: lockFile,
+    locked: lockedVersions,
+    limits: Object.create(null),
+    held: [],
+    attempts: [],
+  };
+  state.candidate = await prepare(state);
+  writeFileSync(saved, JSON.stringify(state), { mode: 0o600 });
+}
+withPlanningSession(run).catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

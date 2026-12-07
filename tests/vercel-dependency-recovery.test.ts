@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { jsxImportAt } from "../scripts/vercel-dependency-diagnostic";
+import { changedEntries, compareLocks } from "../scripts/vercel-dependency-lock";
+import { compatibleVersions, type PackageVersion } from "../src/lib/updates/versions";
+import { packageIdentity } from "../src/lib/updates/advisories";
+
+const parse = createRequire(resolve("package.json"))("next/dist/compiled/babel/parser").parse;
+
+test("le diagnostic JSX désigne le composant importé dont la prop contient l’erreur", () => {
+  const jsx =
+    'import {Box} from "layout"; import {Widget as Chart} from "@scope/charts/widget";\nconst v = <Box><Chart label={value => new Date(value)} /></Box>;';
+  assert.equal(jsxImportAt(jsx, 2, jsx.split("\n")[1].indexOf("new Date") + 1, parse), "@scope/charts");
+  assert.equal(jsxImportAt(jsx, 2, 1, parse), undefined);
+});
+test("audit du verrou : gravité puis nombre de changements, intégrité comprise", () => {
+  const counts = { critical: 0, high: 0, moderate: 0, low: 0, info: 0 };
+  assert.ok(compareLocks({ counts, changes: 40 }, { counts: { ...counts, high: 1 }, changes: 2 }) < 0);
+  assert.ok(compareLocks({ counts, changes: 2 }, { counts, changes: 40 }) < 0);
+  assert.equal(
+    changedEntries(
+      { "": {}, a: { version: "1", integrity: "abc" }, b: { version: "2" } },
+      { "": {}, a: { version: "1", integrity: "def" }, c: { version: "3" } },
+    ),
+    3,
+  );
+});
+
+function catalog(head: string, releases: PackageVersion[], tag = head): typeof fetch {
+  const entries = Object.fromEntries(releases.map((x) => [x.version, x]));
+  return async (url) =>
+    Response.json(
+      String(url).endsWith("/latest")
+        ? entries[head]
+        : { name: "lib", "dist-tags": { latest: tag }, versions: entries },
+    );
+}
+const manifest = { dependencies: { lib: "1.0.0" } };
+test("une préversion déclenche une recherche stable soumise aux contrôles Node et OSV", async () => {
+  const versions = [
+    { version: "4.0.0-rc.3" },
+    { version: "3.0.0", deprecated: "obsolete" },
+    { version: "2.3.0", engines: { node: ">=28" } },
+    { version: "2.2.0" },
+    { version: "2.1.0" },
+  ];
+  const options = {
+    recoverPrereleaseTag: true,
+    screen: async (items: { name: string; version: string }[]) =>
+      new Set(items.filter((x) => x.version !== "2.2.0").map(packageIdentity)),
+  };
+  const run = (api: typeof fetch) => compatibleVersions(manifest, "24.22.3", api, {}, {}, options);
+  assert.equal((await run(catalog(versions[0].version, versions))).versions.lib, "2.1.0");
+  await assert.rejects(run(catalog(versions[0].version, versions, "2.1.0")), /divergent/);
+  await assert.rejects(run(catalog(versions[0].version, versions.slice(0, 1))), /Aucune version stable/);
+});
+test("la conservation ne permet que la version verrouillée et exige le filtrage de sécurité", async () => {
+  const versions = [
+    { version: "2.0.0" },
+    { version: "1.0.1", deprecated: "eol" },
+    { version: "1.0.0", deprecated: "eol" },
+  ];
+  const api = catalog("2.0.0", versions);
+  const options = { lockedVersions: { lib: "1.0.0" }, retainLockedDeprecated: new Set(["lib"]) };
+  const run = (screen?: (items: { name: string; version: string }[]) => Promise<Set<string>>) =>
+    compatibleVersions(manifest, "24.22.3", api, {}, { lib: "<2" }, { ...options, screen });
+  await assert.rejects(run(), /Aucun ensemble/);
+  await assert.rejects(
+    run(async () => new Set()),
+    /Aucun ensemble/,
+  );
+  assert.equal((await run(async (xs) => new Set(xs.map(packageIdentity)))).versions.lib, "1.0.0");
+});

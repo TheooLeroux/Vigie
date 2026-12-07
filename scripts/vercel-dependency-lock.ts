@@ -1,0 +1,111 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { npmPeerConflicts, type PeerConflict } from "../src/lib/updates/process";
+
+export const strict = [
+  "--strict-peer-deps",
+  "--legacy-peer-deps=false",
+  "--force=false",
+  "--engine-strict",
+  "--include=dev",
+  "--include=optional",
+  "--include=peer",
+  "--no-fund",
+];
+export function npm(args: string[], cwd = process.cwd()) {
+  execFileSync("npm", args, { stdio: "inherit", timeout: 300_000, cwd });
+}
+
+function capture(args: string[]) {
+  const result = spawnSync("npm", args, { encoding: "utf8", timeout: 300_000, maxBuffer: 16_000_000 });
+  if (result.error || result.signal || result.status === null) throw result.error || new Error("npm interrompu.");
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+type Counts = { critical: number; high: number; moderate: number; low: number; info: number };
+const severities = ["critical", "high", "moderate", "low", "info"] as const;
+function audit(args: string[]) {
+  const result = capture(["audit", ...args, "--json", "--include=dev"]);
+  if (result.status > 1) throw new Error("Échec du contrôle npm audit.");
+  const report = JSON.parse(result.stdout);
+  const counts: Counts = report.metadata?.vulnerabilities;
+  if (report.error || !counts || severities.some((k) => !Number.isSafeInteger(counts[k]) || counts[k] < 0))
+    throw new Error("Rapport npm audit incomplet.");
+  return counts;
+}
+
+type Entry = { version?: string; integrity?: string; resolved?: string };
+export function changedEntries(before: Record<string, Entry>, after: Record<string, Entry>) {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
+    (key) =>
+      key &&
+      (!before[key] ||
+        !after[key] ||
+        before[key].version !== after[key].version ||
+        before[key].integrity !== after[key].integrity ||
+        before[key].resolved !== after[key].resolved),
+  ).length;
+}
+type Candidate = { strategy: string; lock: string; counts: Counts; changes: number };
+export function compareLocks(a: Pick<Candidate, "counts" | "changes">, b: Pick<Candidate, "counts" | "changes">) {
+  for (const severity of severities)
+    if (a.counts[severity] !== b.counts[severity]) return a.counts[severity] - b.counts[severity];
+  return a.changes - b.changes;
+}
+
+export function selectLock(file: string, original: string, versions: Record<string, string>) {
+  const before = JSON.parse(original).packages;
+  const candidates: Candidate[] = [];
+  const conflicts: PeerConflict[][] = [];
+  for (const strategy of ["install", "update"]) {
+    writeFileSync(file, original);
+    const result = capture([strategy, "--package-lock-only", "--ignore-scripts", "--no-audit", ...strict]);
+    if (result.status !== 0) {
+      const peers = npmPeerConflicts(result.stderr);
+      if (!peers.length)
+        throw new Error(
+          "Échec de résolution npm (" +
+            (result.stderr.match(/npm error code ([A-Z0-9_]+)/)?.[1] || result.status) +
+            ").",
+        );
+      conflicts.push(peers);
+      continue;
+    }
+    const record = (label: string) => {
+      const lock = readFileSync(file, "utf8"),
+        packages = JSON.parse(lock).packages;
+      for (const [name, version] of Object.entries(versions)) {
+        if (packages["node_modules/" + name]?.version !== version)
+          throw new Error("Version directe inattendue pour " + name);
+      }
+      const counts = audit([]),
+        changes = changedEntries(before, packages);
+      console.log("Vigie verrou", label, JSON.stringify(counts), "entrées modifiées", changes);
+      candidates.push({ strategy: label, counts, changes, lock });
+      return counts;
+    };
+    const counts = record(strategy);
+    if (strategy === "install" && severities.some((k) => counts[k])) {
+      const fix = capture(["audit", "fix", "--package-lock-only", "--ignore-scripts", ...strict, "--json"]);
+      const report = JSON.parse(fix.stdout || "{}");
+      if (fix.status <= 1 && !report.error && report.audit?.metadata?.vulnerabilities) record("install + audit fix");
+    }
+  }
+  if (!candidates.length) {
+    // Learn only ranges on which both lock strategies agree.
+    const shared = conflicts[0].filter((c) =>
+      conflicts.every((group) => group.some((p) => p.peer === c.peer && p.range === c.range)),
+    );
+    return { conflicts: shared };
+  }
+  const winner = candidates.sort(compareLocks)[0];
+  console.log(
+    "Vigie verrou retenu",
+    winner.strategy,
+    JSON.stringify(winner.counts),
+    "entrées modifiées",
+    winner.changes,
+  );
+  writeFileSync(file, winner.lock);
+  return { winner };
+}

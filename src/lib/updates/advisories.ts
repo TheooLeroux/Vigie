@@ -1,13 +1,13 @@
-import { z } from "zod";
-import { ApiError } from "../http";
+import * as z from "zod/mini";
+import { ApiError } from "../api-error";
 import { mapConcurrent, planningCatalog } from "./planning";
 
 export type PackageIdentity = { name: string; version: string };
 export const packageIdentity = (item: PackageIdentity) => JSON.stringify([item.name, item.version]);
-const reportSchema = z.object({ results: z.array(z.object({
-  vulns: z.array(z.object({ id: z.string().min(1) })).optional(),
-  next_page_token: z.string().optional(),
-}).passthrough()) });
+const reportSchema = z.object({ results: z.array(z.looseObject({
+  vulns: z.optional(z.array(z.object({ id: z.string().check(z.minLength(1)) }))),
+  next_page_token: z.optional(z.string()),
+})) });
 
 // Planning hints only: the resolved graph and the final sources still require
 // their own complete scans. Cache belongs to this update, never to another job.

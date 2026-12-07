@@ -43,6 +43,7 @@ export type VercelProject = {
   nodeBranch: string | null;
   rootDirectory: string | null;
   repository: string | null;
+  customBuildSettings?: boolean;
   productionBranch: string | null;
   domains: {
     name: string;

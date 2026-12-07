@@ -293,7 +293,7 @@ for (const mode of ["reactive", "planned", "retry", "validation", "unavailable"]
       planned: { installed: [preferred], scanned: ["2.0.0"], validated: [preferred] },
       retry: { installed: [preferred, alternate], scanned: ["1.0.0", "2.0.0"], validated: [alternate] },
       validation: { installed: [latest, preferred, alternate], scanned: ["1.0.0", "2.0.0", "2.0.0"], validated: [preferred, alternate] },
-      unavailable: { installed: [latest, preferred], scanned: ["1.0.0", "2.0.0"], validated: [preferred] },
+      unavailable: { installed: [preferred], scanned: ["2.0.0"], validated: [preferred] },
     };
     assert.deepEqual({ installed, scanned, validated }, expected[mode]);
   } finally { await rm(folder, { recursive: true, force: true }); }

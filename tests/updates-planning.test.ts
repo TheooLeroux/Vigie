@@ -50,14 +50,14 @@ test("Planification : échec, péremption et budget mémoire ne créent pas de r
 test("Planification : le registre complet est dédupliqué sans cacher une panne", async () => {
   let calls = 0;
   const transport: typeof fetch = async () => {
-    if (++calls === 1) return new Response("unavailable", { status: 503 });
+    if (++calls <= 2) return new Response("unavailable", { status: 503, headers: { "Retry-After": "0" } });
     return Response.json({ "dist-tags": { latest: "2.0.0" }, versions: { "2.0.0": { version: "2.0.0" } } });
   };
   await withPlanningSession(async () => {
     await assert.rejects(packageCatalog("library", transport), /indisponible/);
     const versions = await Promise.all([packageCatalog("library", transport), packageCatalog("library", transport)]);
     assert.deepEqual(versions[0], versions[1]);
-    assert.equal(calls, 2);
+    assert.equal(calls, 3);
   });
 });
 
