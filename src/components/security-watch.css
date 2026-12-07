@@ -43,6 +43,11 @@
 .watch-panel header p {
   margin-top: 6px;
 }
+.watch-panel .watch-subtitle {
+  margin-top: 3px;
+  color: color-mix(in srgb, var(--text), var(--muted));
+  line-height: 1.45;
+}
 .watch-panel a {
   color: var(--green);
   text-decoration: underline;

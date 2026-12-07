@@ -41,13 +41,22 @@ function AffectedProjects({ affected, onProject }: { affected: WatchItem["affect
   </div>;
 }
 
+function AdvisoryHeading({ title }: { title: string }) {
+  const parts = title.match(/^(.+?) — (.+)$/u) ?? title.match(/^((?:@[\w.-]+\/)?[\w.-]+):\s+(.+)$/u);
+  if (!parts) return <h3>{title}</h3>;
+  return <>
+    <h3>{parts[1]}</h3>
+    <p className="watch-subtitle">{parts[2]}</p>
+  </>;
+}
+
 function AdvisoryList({ items, onProject }: { items: WatchItem[]; onProject: (id: string) => void }) {
   return <ul className="watch-list">
     {items.map(item => <li className="watch-advisory" key={item.id}>
       <div className="watch-row">
         <div>
           <p className="watch-meta">{[item.id, ...item.aliases].join(" · ")}</p>
-          <h3>{item.title}</h3>
+          <AdvisoryHeading title={item.title} />
           {item.packages.length > 0 && <p>{item.packages.join(" · ")}</p>}
           {item.publishedAt && <p className="watch-meta">Publié le <time dateTime={item.publishedAt}>{formatDate(item.publishedAt)}</time></p>}
         </div>
