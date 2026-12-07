@@ -85,11 +85,12 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
   if (production) {
     const evidence = verified ? { lockDigest, changes } : {};
     const currentId = project.targets?.production?.id;
-    if (currentId === id) return { ...next, ...evidence, url, state: "ready",
+    const promoted = detail.readySubstate === "PROMOTED" || (!detail.readySubstate && detail.aliasAssigned === true);
+    if (currentId === id && promoted) return { ...next, ...evidence, url, state: "ready",
       message: verified ? "Mise à jour publiée par Vercel. Verrou npm vérifié." : "Déploiement publié par Vercel. Mise à jour des dépendances non confirmée dans le journal." };
-    if (currentId === run.productionId && detail.readySubstate !== "STAGED" && Date.now() - (detail.readyStateAt ?? Date.parse(run.startedAt)) < 300_000)
+    if ((currentId === run.productionId || currentId === id) && detail.readySubstate !== "STAGED" && Date.now() - (detail.readyStateAt ?? Date.parse(run.startedAt)) < 300_000)
       return { ...next, state: "building", message: "Build réussi. Publication Vercel en cours de confirmation." };
-    return { ...next, ...evidence, url, state: "built", message: "Build réussi. Vercel sert un autre déploiement en production." };
+    return { ...next, ...evidence, url, state: "built", message: "Build réussi. La publication de ce déploiement sur le domaine de production reste non confirmée." };
   }
   let page = "Page injoignable.";
   try {

@@ -39,7 +39,7 @@ test("Le tableau lance une seule mise à jour en production et retrouve le résu
     if (url.pathname.endsWith(productionId)) return Response.json({id: productionId, projectId: remoteId, target: "production", readyState: "READY", gitSource, meta: {githubCommitSha: commit}});
     if (init?.method === "POST") { assert.equal(JSON.parse(String(init.body)).target, "production"); submissions++; return rejectCreation ? new Response(null, {status: 403}) : Response.json({id: "dpl_Preview"}); }
     if (url.pathname.endsWith("/events")) return Response.json([{text:"VIGIE_NPM_OK"}, {text:"VIGIE_NPM_LOCK " + "c".repeat(64)}]);
-    return Response.json({id: "dpl_Preview", projectId: remoteId, target: "production", readyState: "READY", gitSource, url: "test-preview.vercel.app",
+    return Response.json({id: "dpl_Preview", projectId: remoteId, target: "production", readyState: "READY", readySubstate: "PROMOTED", gitSource, url: "test-preview.vercel.app",
       meta: {vigieRequest: requestId, vigieBaseline: productionId, vigieDependencyMode: "npm"}});
   };
   try {

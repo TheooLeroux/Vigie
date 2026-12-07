@@ -49,7 +49,7 @@ test("Reprise d’une création interrompue, verrou, changements et accès HTTP 
 
 test("Vercel gère la publication du build exact et conserve son état après un échec", async () => {
   const operation: PreviewRun = { ...run, environment: "production" };
-  const deployment = { ...preview, target: "production", readyStateAt: Date.now() };
+  const deployment = { ...preview, target: "production", readyStateAt: Date.now(), readySubstate: "PROMOTED" };
   const published = { ...project, targets: { production: { id: deployment.id } } };
   const http = async () => { throw new Error("Une publication standard ne demande aucun contrôle HTTP."); };
   const inspect = (detail: object, settings: object = published, events = logs) =>
@@ -62,6 +62,8 @@ test("Vercel gère la publication du build exact et conserve son état après un
   assert.equal((await inspect({ ...deployment, readyState: "ERROR" }, project)).state, "failed");
   assert.equal((await inspect({ ...deployment, target: null })).state, "failed");
   assert.equal((await inspect(deployment, project)).state, "building");
+  assert.equal((await inspect({ ...deployment, readySubstate: "STAGED" }, published)).state, "built");
+  assert.equal((await inspect({ ...deployment, readySubstate: null, aliasAssigned: false }, published)).state, "building");
   assert.equal((await inspect({ ...deployment, readySubstate: "STAGED" }, project)).state, "built");
   assert.equal((await inspect(deployment, { ...project, targets: { production: { id: "dpl_other" } } })).state, "built");
   assert.match((await inspect(deployment, published, [])).message, /non confirmée/);
