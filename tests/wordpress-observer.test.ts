@@ -214,6 +214,21 @@ test("observateur : HTTPS public, IP privées et redirections bloquées ; répon
     /redirige/,
   );
 });
+test("observateur : un HTTP 503 avec Retry-After reporte aussi le repli signé", async () => {
+  const dns = (async () => [{ address: "109.234.161.69", family: 4 }]) as any;
+  for (const header of ["120", new Date(Date.now() + 120_000).toUTCString()]) {
+    let calls = 0;
+    const transport: typeof fetch = async () => {
+      calls++;
+      return new Response(null, { status: 503, headers: { "Retry-After": header } });
+    };
+    const start = Date.now();
+    await assert.rejects(collectObserver("https://site.example.org/", root, secret, transport, dns), (error: any) =>
+      error.status === 503 && error.retryAfter >= start + 118_000 && /HTTP 503/.test(error.message));
+    assert.equal(calls, 1);
+  }
+});
+
 test("observateur : erreur PHP diagnostiquée après un repli signé valide, sans conserver sa trace", async () => {
   const dns = (async () => [{ address: "109.234.161.69", family: 4 }]) as any;
   let calls = 0;

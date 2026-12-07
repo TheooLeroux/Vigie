@@ -44,6 +44,11 @@ test("Contrôle WordPress en lecture seule : cache lié aux versions, aucun ordr
   const failed = await currentWordPressSecurity(target, { ...dependencies, transport: (async () => { throw new Error("offline"); }) as typeof fetch });
   assert.ok(failed.error);
   assert.equal(failed.check, undefined);
+  const upstreamError = await currentWordPressSecurity(target, { ...dependencies, fresh: true,
+    transport: async () => new Response("private response", { status: 503 }) });
+  assert.match(upstreamError.error!, /WPVulnerability.*plugin\/example.*HTTP 503/);
+  assert.doesNotMatch(upstreamError.error!, /private response/);
+  assert.equal(upstreamError.check, undefined);
 });
 
 test("Contrôle en lecture seule : interventions manuelles avant exécution et mises à jour publiques laissées admissibles", async () => {

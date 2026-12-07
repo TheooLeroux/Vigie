@@ -17,6 +17,21 @@ const maxCaptureBytes = 20 * 1024 ** 3;
 type Operation = "preflight" | "database" | "files";
 type SshAccount = { host: string; username: string };
 
+// Archive each entry once. A transient entry can touch a directory's mtime
+// without changing the files that must be restored.
+const archiveSiteFiles = String.raw`umask 077
+cd -- "$root" || fail root
+manifest_dir=$(mktemp -d /tmp/vigie-manifest.XXXXXXXX) || fail files
+trap 'rm -f -- "$manifest_dir/before" "$manifest_dir/after"; rmdir -- "$manifest_dir"' EXIT
+manifest() {
+  LC_ALL=C find . -type d -printf 'd:%D:%i:%m:%U:%G %p\0' -o -printf '%y:%D:%i:%m:%U:%G:%s:%T@:%C@ %p\0' | LC_ALL=C sort -z
+}
+manifest > "$manifest_dir/before" || fail files
+if LC_ALL=C grep -zqv '^[df]:' "$manifest_dir/before"; then fail special_files; fi
+cut -z -d ' ' -f 2- "$manifest_dir/before" | tar --no-recursion --hard-dereference -czf - --null -T - || fail archive
+manifest > "$manifest_dir/after" || fail files
+cmp -s "$manifest_dir/before" "$manifest_dir/after" || fail changed`;
+
 export function wordpressCaptureScript(root: string, domain: string, operation: Operation, aliases: string[] = []) {
   const origins = [domain, ...aliases].flatMap(host => ["https://" + host, "http://" + host]);
   const allowedUrls = origins.flatMap(origin => [shellQuote(origin), shellQuote(origin + "/") + "*"]).join("|");
@@ -78,8 +93,7 @@ case "$operation" in
     wp_site db export - --tables="$table_list" --single-transaction --skip-lock-tables --quick --hex-blob --add-drop-table --dump-date </dev/null || fail database
     ;;
   files)
-    # Full root, including hidden files. GNU tar fails if a file changes while read.
-    tar --hard-dereference -czf - -C "$root" . || fail files
+    ${archiveSiteFiles}
     ;;
 esac
 `;
@@ -92,7 +106,7 @@ fail() { printf 'VIGIE_BACKUP_ERROR=%s\n' "$1" >&2; exit 1; }
 test "$(realpath -- "$root")" = "$root" && test -f "$root/index.html" || fail root
 dynamic=$(find "$root" \( ! -type f ! -type d -o -iname '*.php*' -o -iname '*.phtml' -o -name 'composer.json' -o -name '.env' \) -print -quit) || fail files
 test -z "$dynamic" || fail static_layout
-${operation === "files" ? 'tar --hard-dereference -czf - -C "$root" . || fail files' : String.raw`size=$(du -sb -- "$root" | cut -f1) || fail files
+${operation === "files" ? archiveSiteFiles : String.raw`size=$(du -sb -- "$root" | cut -f1) || fail files
 printf '{"filesBytes":%s,"databaseBytesEstimate":0,"tables":0}\n' "$size"`}
 `;
 }
@@ -106,7 +120,9 @@ const remoteErrors: Record<string, string> = {
   layout: "installation multisite ou dossiers WordPress non standard à qualifier",
   engine: "le périmètre SQL contient des objets autres que des tables InnoDB",
   database: "contrôle ou export de la base WordPress impossible",
-  files: "lecture ou archive des fichiers impossible",
+  files: "la liste ou la taille des fichiers du site n’a pas pu être lue",
+  archive: "tar n’a pas pu lire tous les fichiers ou terminer leur compression",
+  changed: "des entrées du site ont changé pendant la copie, archive refusée",
   static_layout: "la racine statique contient un lien, un fichier spécial ou du code serveur",
   account: "le compte SSH ne correspond pas au compte o2switch",
 };

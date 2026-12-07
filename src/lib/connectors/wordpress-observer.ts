@@ -315,24 +315,25 @@ export async function collectObserver(
             cache: "no-store",
             signal: options?.signal ?? AbortSignal.timeout(90_000),
           });
-    if (response.status === 429) {
-      const retry = response.headers.get("retry-after"),
-        seconds =
-          retry && /^\d+$/.test(retry)
-            ? Number(retry)
-            : retry
-              ? Math.ceil((Date.parse(retry) - Date.now()) / 1000)
-              : 60;
+    const retry = response.headers.get("retry-after");
+    const seconds = retry && /^\d+$/.test(retry)
+      ? Number(retry)
+      : Math.ceil((Date.parse(retry ?? "") - Date.now()) / 1000);
+    const retryRequested = Number.isFinite(seconds) && seconds > 0;
+    if (response.status === 429 || (response.status === 503 && retryRequested)) {
+      await response.body?.cancel();
       if (checked[0])
         nextRequestAt.set(
           checked[0].address,
-          Date.now() + Math.max(60, Math.min(seconds || 60, 300)) * 1000,
+          Date.now() + Math.max(60, Math.min(retryRequested ? seconds : 60, 300)) * 1000,
         );
       const error = new ApiError(
-        "Le site limite temporairement les requêtes. Réessayez après le délai du serveur (au moins une minute).",
-        429,
+        response.status === 503
+          ? "Le connecteur WordPress est indisponible (HTTP 503). Le serveur a demandé de différer la collecte."
+          : "Le site limite temporairement les requêtes. Réessayez après le délai du serveur (au moins une minute).",
+        response.status,
       );
-      if (Number.isFinite(seconds) && seconds > 0) error.retryAfter = Date.now() + Math.min(seconds, (8e15 - Date.now()) / 1000) * 1000;
+      if (retryRequested) error.retryAfter = Date.now() + Math.min(seconds, (8e15 - Date.now()) / 1000) * 1000;
       throw error;
     }
     if (response.status >= 500 && !early) {
@@ -384,6 +385,10 @@ export async function collectObserver(
     );
   } catch (e) {
     if (e instanceof ApiError) throw e;
+    if (e instanceof SyntaxError) throw new ApiError("Le connecteur WordPress a renvoyé un inventaire JSON illisible.", 502);
+    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
+      throw new ApiError("La requête d’inventaire WordPress a été interrompue avant sa réponse complète.", 502);
+    }
     throw new ApiError(
       "La collecte WordPress a échoué. Le dernier relevé est conservé.",
       502,

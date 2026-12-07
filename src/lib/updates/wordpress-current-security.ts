@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ApiError } from "../http";
 import { hostingInstallation } from "../hosting-discovery";
 import { hostingStorage, readCatalogReports } from "../hosting-storage";
 import type { HostingInstallationView } from "../types";
@@ -69,7 +70,9 @@ export async function currentWordPressSecurity(target: UpdateTarget, dependencie
           ...(inventory.collectionMode === "early" ? ["Inventaire de secours : le chargement complet de WordPress n’est pas confirmé."] : []),
         ],
       };
-    } catch { result = { ...unavailable, error: "Le contrôle de sécurité actuel est indisponible. Les anciens rapports restent dans l’historique et ne constituent pas un nouveau contrôle." }; }
+    } catch (error) {
+      result = { ...unavailable, error: error instanceof ApiError ? error.message : "Le contrôle de sécurité actuel est indisponible. Les anciens rapports restent dans l’historique et ne constituent pas un nouveau contrôle." };
+    }
     await db.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET data=excluded.data,expires_at=excluded.expires_at").run(key, JSON.stringify(result), new Date(Date.now() + (result.error ? 60_000 : 3600_000)).toISOString());
     return result;
   })();

@@ -117,12 +117,18 @@ export function freeWordPressScanner(transport: typeof fetch = fetch, options: {
     let report: Advisory;
     try {
       const response = await transport(`https://www.wpvulnerability.net/${kind}/${encodeURIComponent(identity)}/`, { redirect: "error", signal: AbortSignal.timeout(30_000), headers: { Accept: "application/json" } });
-      if (!response.ok) throw new Error();
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new ApiError(`Le catalogue WPVulnerability est indisponible pour ${kind}/${identity} (HTTP ${response.status}).`, 502);
+      }
       const body = await response.text();
       if (Buffer.byteLength(body) > 3_000_000) throw new Error();
       report = advisory.parse(JSON.parse(body));
       if (report.data[kind] !== identity) throw new Error();
-    } catch { throw new ApiError("Le contrôle gratuit WPVulnerability est indisponible ou son rapport est incomplet. Aucune mise à jour supplémentaire autorisée.", 502); }
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw new ApiError(`Le catalogue WPVulnerability est indisponible ou son rapport est incomplet pour ${kind}/${identity}.`, 502);
+    }
     cache.set(key, report);
     if (persistent) await (await hostingStorage()).prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET data=excluded.data,expires_at=excluded.expires_at").run(key, JSON.stringify(report), new Date(Date.now() + 3600_000).toISOString());
     return report;
