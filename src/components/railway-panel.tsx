@@ -559,6 +559,7 @@ export function RailwayInventoryPanel({
       <div className="panel-heading">
         <div>
           <h2>Railway · {item.name}</h2>
+          {item.serviceScope && <p className="subtle">Services rattachés à cette fiche</p>}
           <ObservationDetails label={`Relevé du ${formatDate(item.observedAt)}`} action={item.configured && !showRefresh && refreshButton} />
         </div>
         {showRefresh && refreshButton}
@@ -586,7 +587,7 @@ export function RailwayInventoryPanel({
             Le relevé a expiré. Les informations affichées datent de la dernière collecte réussie.
           </p>
         )}
-        {item.environments.map((env) => (
+        {item.environments.filter(env => !item.serviceScope || item.services.some(service => service.environmentId === env.id)).map((env) => (
           <div className="railway-environment" key={env.id}>
             <h3>
               {env.name}

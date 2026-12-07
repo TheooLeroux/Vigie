@@ -55,6 +55,7 @@ import {
 } from "./forms";
 import { installationLabels } from "./hosting-discovery-panel";
 import { RailwayInventoryPanel } from "./railway-panel";
+import { RailwayMoves } from "./railway-moves";
 import { RecordLink } from "./record-link";
 import { ThemeToggle } from "./theme-toggle";
 import {
@@ -759,6 +760,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
               </div>
             )}
             <ProjectRouting report={detail.routing} />
+            <RailwayMoves key={p.id} projectId={p.id} moves={detail.railwayMoves ?? []} request={api} onRefresh={refresh} />
             <ProjectVersions detail={detail} updates={projectUpdateState?.projectId === p.id ? projectUpdateState.state : undefined} />
             {detail.vercel?.map((item) => (
               <VercelInventoryPanel

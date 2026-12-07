@@ -69,6 +69,7 @@ export type RailwayProjectView = RailwayProject & {
   projectId: string | null;
   projectName: string | null;
   linkMethod: "automatic" | "manual" | "created" | null;
+  serviceScope?: boolean;
 };
 export type RailwayConnection = {
   id: string;

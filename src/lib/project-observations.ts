@@ -1,7 +1,8 @@
 import { projectDetail } from "./db";
 import { projectHostingInstallations } from "./hosting-discovery";
 import { vercelState } from "./vercel";
-import { railwayState } from "./railway";
+import { railwayTrackingState } from "./railway";
+import { listRailwayMoveCandidates } from "./railway-relocations";
 import { readProjectRouting } from "./production-routing";
 import type { ProjectDetail, Workspace } from "./types";
 
@@ -9,9 +10,10 @@ import type { ProjectDetail, Workspace } from "./types";
 // and background scans must assemble the same complete snapshot.
 export async function observedProjectDetail(id: string, workspace: Workspace): Promise<ProjectDetail> {
   const detail = await projectDetail(id, workspace);
-  const [hosting, vercel, railway, routing] = await Promise.allSettled([
-    projectHostingInstallations(id), vercelState({ projectIds: [id] }), railwayState({ projectIds: [id] }),
+  const [hosting, vercel, railway, routing, railwayMoves] = await Promise.allSettled([
+    projectHostingInstallations(id), vercelState({ projectIds: [id] }), railwayTrackingState({ projectIds: [id], includeDisplayLabels: true }),
     workspace === "live" ? readProjectRouting(id, detail.project.url) : null,
+    workspace === "live" ? listRailwayMoveCandidates(id) : [],
   ]);
   const unavailableProviders = [
     ...(hosting.status === "rejected" ? ["o2switch" as const] : []),
@@ -20,5 +22,6 @@ export async function observedProjectDetail(id: string, workspace: Workspace): P
   ];
   return { ...detail, unavailableProviders, hosting: hosting.status === "fulfilled" ? hosting.value : [],
     vercel: vercel.status === "fulfilled" ? vercel.value.projects : [], railway: railway.status === "fulfilled" ? railway.value.projects : [],
+    railwayMoves: railwayMoves.status === "fulfilled" ? railwayMoves.value : undefined,
     routing: routing.status === "fulfilled" ? routing.value : null };
 }

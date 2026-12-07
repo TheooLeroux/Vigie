@@ -2,7 +2,7 @@ import { productionTargetHeld, railwayProductionServices } from "../production-o
 import { hostingControlIssue } from "../hosting-controls";
 import { suspendedVercelSibling } from "./source-impact";
 import { vercelState } from "../vercel";
-import { railwayState } from "../railway";
+import { railwayTrackingState } from "../railway";
 import { projectHostingInstallations } from "../hosting-discovery";
 import { requireProject } from "../db";
 import { ApiError } from "../http";
@@ -23,9 +23,9 @@ export function sourceRoot(value: string | null) {
 export function updateScope(target: UpdateTarget) {
   return target.mode === "git" ? `git:${target.repository!.toLowerCase()}` : `${target.provider}:${target.connectionId}:${target.remoteId}:${target.environmentId || ""}`;
 }
-export async function updateTargets(projectId: string, railwaySnapshot?: ReturnType<typeof railwayState>): Promise<UpdateTarget[]> {
+export async function updateTargets(projectId: string, railwaySnapshot?: ReturnType<typeof railwayTrackingState>): Promise<UpdateTarget[]> {
   const project = await requireProject(projectId, "live");
-  const [vercel, railway, hosting, routing] = await Promise.all([vercelState(), railwaySnapshot ?? railwayState(), projectHostingInstallations(projectId), readProjectRouting(projectId, project.url)]);
+  const [vercel, railway, hosting, routing] = await Promise.all([vercelState(), railwaySnapshot ?? railwayTrackingState({ projectIds: [projectId] }), projectHostingInstallations(projectId), readProjectRouting(projectId, project.url)]);
   const prepared = await prepareUpdateTargets({ project, vercel: vercel.projects.filter(item => item.projectId === projectId), railway: railway.projects.filter(item => item.projectId === projectId), hosting, routing });
   return prepared.qualify(await readAutomaticControls(prepared.ids), vercel.projects);
 }

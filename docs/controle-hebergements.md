@@ -114,6 +114,12 @@ Deux tâches indépendantes vérifient les connexions et relisent les projets, s
 
 Une panne de connexion conserve le dernier relevé daté et son erreur. Un relevé de plus de quinze minutes expire également si le contrôle périodique ne passe plus. Elle empêche de proposer la cible comme disponible pour une mise à jour. Les autres comptes et l’autre hébergeur continuent d’être vérifiés. Les conflits de synchronisation et les limites temporaires sont différés au passage suivant. Un jeton révoqué, expiré ou insuffisant doit être remplacé dans Connexions : Vigie ne peut pas recréer une autorisation chez l’hébergeur sans accès valide.
 
+### Blocs déplacés entre projets Railway
+
+Vigie mémorise le bloc de production lorsqu’une collecte complète le voit disparaître ou perdre un domaine. Si ce domaine passe à un seul bloc du même compte, deux observations concordantes et une vérification des domaines sur l’API Railway permettent le rattachement automatique. Une nouvelle adresse peut être proposée à partir de la source attestée du bloc. La fiche demande alors une confirmation explicite.
+
+Le rattachement porte sur le service et son environnement. Les autres blocs du projet de destination conservent leur rattachement. Une ressource déjà suivie par une autre fiche reste hors du rapprochement automatique. La migration PostgreSQL `012-railway-service-moves.sql` doit être appliquée avant de publier ce parcours.
+
 ## Exécution et validation
 
 Le contrôle nécessite la publication du code et du workflow sur la branche principale, ainsi que les secrets de surveillance existants (`VIGIE_UPDATES_DATABASE_URL`, `VIGIE_UPDATES_ENCRYPTION_KEY`). Aucun nouveau secret ni migration n’est ajouté. Les contrôles web WordPress du worker passent par `VIGIE_WORDPRESS_CONTROL_URL`, configuré sur le serveur Vigie. La collecte web peut réparer uniquement le connecteur d’inventaire autorisé ; les mises à jour WordPress sont suspendues.

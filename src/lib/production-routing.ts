@@ -4,7 +4,9 @@ import { claimHostingObservation, hostingStorage, readCatalogReports } from "./h
 import { observationIsFresh, wordpressObservationLifetime } from "./observation-freshness";
 import { deploymentObservationIsUsable, publicProviderObservation, railwayProductionServices, vercelProductionPublished } from "./production-observation";
 import { inspectPublicProduction, type PublicProduction } from "./public-production";
-import { railwayState } from "./railway";
+import { railwayTrackingState } from "./railway";
+import { railwayMoveDomainVerified, reconcileRailwayServiceMove } from "./railway-relocations";
+import { ApiError } from "./http";
 import type { Project } from "./types";
 import { mapConcurrent } from "./updates/planning";
 import { vercelState } from "./vercel";
@@ -122,14 +124,14 @@ async function attachConfirmedDestination(project: Project, report: ProjectRouti
   });
 }
 
-export async function auditProductionRouting(options: { persist?: boolean; inspect?: typeof inspectPublicProduction } = {}) {
+export async function auditProductionRouting(options: { persist?: boolean; inspect?: typeof inspectPublicProduction; verifyRailwayDomain?: typeof railwayMoveDomainVerified } = {}) {
   const { persist = false, inspect = inspectPublicProduction } = options;
   const release = persist ? await claimHostingObservation("production-routing", 4 * 60_000) : undefined;
   if (release === null) return [];
   try {
     const projects = (await list<Project>("projects", "live")).filter(project => project.lifecycle === "active");
     const [vercel, railway, hosting] = await Promise.allSettled([
-      vercelState({ includeDisplayLabels: false }), railwayState({ includeDisplayLabels: false }),
+      vercelState({ includeDisplayLabels: false }), railwayTrackingState(),
       projectHostingInstallationsByProject(new Set(projects.map(project => project.id)), projects, false),
     ]);
     const assignments: Assignment[] = [
@@ -169,7 +171,13 @@ export async function auditProductionRouting(options: { persist?: boolean; inspe
       return { projectId: project.id, project: project.name, report };
     });
     if (persist) for (const [index, item] of observations.entries()) {
-      if (item.report) await attachConfirmedDestination(projects[index], item.report, assignments);
+      if (!item.report) continue;
+      try {
+        if (item.report.provider === "railway") await reconcileRailwayServiceMove(projects[index], item.report, options.verifyRailwayDomain);
+        else await attachConfirmedDestination(projects[index], item.report, assignments);
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 409)) throw error;
+      }
     }
     return observations;
   } finally { await release?.(); }

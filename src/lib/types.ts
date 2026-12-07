@@ -250,6 +250,7 @@ export type WorkspaceData = {
 export type ProjectObservationDetail = Pick<ProjectDetail, "project" | "hosting" | "vercel" | "railway" | "routing" | "unavailableProviders">;
 
 export type ProjectDetail = {
+  railwayMoves?: import('./railway-relocations').RailwayMoveCandidate[];
   routing?: import('./production-routing').ProjectRoutingReport | null;
   unavailableProviders?: ("o2switch" | "vercel" | "railway")[];
   vercel?: import('./vercel-types').VercelProjectView[];

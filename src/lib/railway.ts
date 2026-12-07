@@ -6,6 +6,8 @@ import { HostingObservationFailure, recordWatchFailure } from "./watch-incident"
 import { ApiError } from "./http";
 import { sealConnectorSecret, openConnectorSecret } from "./connector-secrets";
 import { collectRailway } from "./connectors/railway";
+import { captureRailwayDepartures, readRailwayMoves, scopeRailwayProjects } from "./railway-service-links";
+import { railwayProductionServices } from "./production-observation";
 import { claimHostingObservation } from "./hosting-storage";
 import { createProjectSchema } from "./validation";
 import type { Access, Project, Service, Environment } from "./types";
@@ -39,6 +41,12 @@ async function storage() {
     CREATE INDEX IF NOT EXISTS railway_project_link ON railway_projects(project_id);`));
   return db;
 }
+export async function railwayTrackingState({ includeDisplayLabels = false, projectIds }: { includeDisplayLabels?: boolean; projectIds?: string[] } = {}): Promise<RailwayState> {
+  const [inventory, moves] = await Promise.all([railwayState({ includeDisplayLabels }), readRailwayMoves()]);
+  const projects = scopeRailwayProjects(inventory.projects, moves);
+  return { ...inventory, projects: projectIds ? projects.filter(project => project.projectId && projectIds.includes(project.projectId)) : projects };
+}
+
 const inputSchema = z.object({
   name: z.string().trim().min(1).max(100),
   workspaceId: z.string().uuid(),
@@ -179,7 +187,7 @@ export async function railwayMatches(remote: RailwayProject) {
   const accesses = (await list<Access>("accesses", "live")),
     services = (await list<Service>("services", "live")),
     environments = (await list<Environment>("environments", "live"));
-  const domains = new Set(remote.services.flatMap((s) => s.domains));
+  const domains = new Set(railwayProductionServices(remote.services, remote.productionEnvironmentId).flatMap(service => service.domains));
   const matches = (await list<Project>("projects", "live"))
     .filter((p) => p.lifecycle === "active")
     .map((p) => {
@@ -212,21 +220,24 @@ export async function applyRailwaySnapshot(
   )
     throw new ApiError("Périmètre Railway incohérent.", 502);
   (await transaction(async () => {
+    const before = (await railwayState({ includeDisplayLabels: false })).projects;
+    await captureRailwayDepartures(connectionId, before.filter(project => project.connectionId === connectionId), projects, observedAt);
+    const attached = new Set(before.map(project => project.projectId).filter(Boolean));
     for (const remote of projects) {
       const previous = (await (await storage())
         .prepare(
           "SELECT * FROM railway_projects WHERE connection_id=? AND remote_id=?",
         )
         .get(connectionId, remote.id)) as ProjectRow | undefined;
-      const matches = previous?.project_id ? [] : (await railwayMatches(remote));
-      const linked =
-        previous?.project_id || (matches.length === 1 ? matches[0].id : null);
-      const method = previous?.link_method || (linked ? "automatic" : null);
       const old = previous ? JSON.parse(previous.data) as RailwayProject : null;
       const previousEnvironment = old?.productionEnvironmentId ?? old?.environments.find(item => !item.ephemeral && item.name.toLowerCase() === "production")?.id;
       const namedEnvironments = remote.environments.filter(item => !item.ephemeral && item.name.toLowerCase() === "production");
       const productionEnvironmentId = namedEnvironments.length === 1 ? namedEnvironments[0].id :
         remote.environments.find(item => !item.ephemeral && item.id === previousEnvironment)?.id ?? (remote.environments.length ? null : undefined);
+      const matches = previous?.project_id ? [] : await railwayMatches({ ...remote, productionEnvironmentId });
+      const linked = previous?.project_id || (matches.length === 1 && !attached.has(matches[0].id) ? matches[0].id : null);
+      const method = previous?.link_method || (linked ? "automatic" : null);
+      if (linked) attached.add(linked);
       (await (await storage())
         .prepare(
           "INSERT INTO railway_projects(connection_id,remote_id,project_id,link_method,observed_at,missing_since,data) VALUES (?,?,?,?,?,NULL,?) ON CONFLICT(connection_id,remote_id) DO UPDATE SET project_id=excluded.project_id,link_method=excluded.link_method,observed_at=excluded.observed_at,missing_since=NULL,data=excluded.data",

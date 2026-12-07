@@ -10,6 +10,8 @@ WITH targets AS (
     FROM wordpress_catalog c JOIN railway_projects r ON r.connection_id = split_part(c.cache_key, ':', 5)
       AND r.data::jsonb->'services' @> jsonb_build_array(jsonb_build_object('id', split_part(c.cache_key, ':', 6), 'environmentId', split_part(c.cache_key, ':', 7)))
     WHERE c.cache_key LIKE 'control:report:1:railway:%'
+  UNION ALL SELECT 'railway:' || connection_id || ':' || next_service_id || ':' || next_environment_id, project_id
+    FROM railway_service_moves WHERE next_service_id IS NOT NULL
   UNION ALL SELECT 'wordpress:' || id, project_id FROM hosting_installations
   UNION ALL SELECT 'hosting:' || id, project_id FROM hosting_installations
 ), revisions AS (
@@ -34,6 +36,11 @@ WITH targets AS (
     FROM vercel_projects p JOIN vercel_connections c ON c.id = p.connection_id WHERE p.project_id IS NOT NULL
   UNION ALL SELECT 'railway:' || p.connection_id || ':' || p.remote_id, p.project_id, 'detail', md5(p.data || p.observed_at || COALESCE(p.missing_since, '') || c.data || COALESCE(c.secret_cipher, ''))
     FROM railway_projects p JOIN railway_connections c ON c.id = p.connection_id WHERE p.project_id IS NOT NULL
+  UNION ALL SELECT 'railway-move:' || m.id, m.project_id, 'project', md5(m.former || COALESCE(m.confirmed_at, ''))
+    FROM railway_service_moves m
+  UNION ALL SELECT 'railway-move-target:' || m.id, m.project_id, 'detail', md5(p.data || p.observed_at || COALESCE(p.missing_since, '') || c.data)
+    FROM railway_service_moves m JOIN railway_projects p ON p.connection_id = m.connection_id AND p.remote_id = m.next_project_id
+    JOIN railway_connections c ON c.id = p.connection_id WHERE m.next_service_id IS NOT NULL
   UNION ALL SELECT c.cache_key, t.project_id, 'detail', md5(c.data)
     FROM wordpress_catalog c JOIN targets t ON c.cache_key = 'control:report:1:' || t.target_id WHERE t.project_id IS NOT NULL
   UNION ALL SELECT 'update:' || id, project_id, 'detail', md5(data) FROM update_runs

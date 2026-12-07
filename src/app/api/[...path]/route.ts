@@ -18,6 +18,7 @@ import {
   disconnectRailway,
 } from "@/lib/railway";
 import { requireSession } from "@/lib/auth";
+import { confirmRailwayServiceMove } from "@/lib/railway-relocations";
 import { projectUpdates, startProjectUpdate, configureUpdateSource, closeInterruptedUpdate } from "@/lib/updates/service";
 import { readUpdateSource } from "@/lib/updates/storage";
 import { updateTargets } from "@/lib/updates/targets";
@@ -356,6 +357,10 @@ async function handleRequest(request: Request, context: Context) {
               z.object({ projectId: z.string().uuid() }).parse(raw).projectId,
             )),
           );
+      }
+      if (root === "railway" && id === "service-moves" && path.length === 2) {
+        await confirmRailwayServiceMove(raw);
+        return Response.json({ ok: true });
       }
       if (root === "railway" && path.length === 1)
         return Response.json((await saveRailwayConnection(raw)), { status: 201 });

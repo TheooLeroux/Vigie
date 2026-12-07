@@ -18,7 +18,7 @@ import { allowsAutomaticMaintenance, wordpressSuspended, vercelNodeSuspended } f
 import { refreshProjectHosting } from "./refresh-hosting";
 import { observedProjectDetail } from "../project-observations";
 import { controlSource } from "../automatic-control-state";
-import { railwayState } from "../railway";
+import { railwayTrackingState } from "../railway";
 import { railpackImageIdentity } from "./railpack-image-report";
 import { projectRailpackReports } from "./railpack-image-control";
 import { assessmentHasNoTarget, noAssessmentTargetMessage } from "./assessment";
@@ -37,7 +37,7 @@ export function updatesDisabledReason() {
   if (!updateRunner()) return "L’exécuteur de maintenance n’est pas connecté à cette instance de Vigie.";
 }
 export async function projectUpdates(projectId: string): Promise<UpdateState> {
-  const railway = railwayState();
+  const railway = railwayTrackingState({ projectIds: [projectId] });
   const [targets, { projects }] = await Promise.all([updateTargets(projectId, railway), railway]);
   const db = await updateStorage();
   const { runs, assessment } = (await readUpdateHistory([projectId])).get(projectId)!;

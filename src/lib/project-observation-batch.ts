@@ -1,6 +1,6 @@
 import { projectHostingInstallationsByProject } from "./hosting-discovery";
 import { vercelState } from "./vercel";
-import { railwayState } from "./railway";
+import { railwayTrackingState } from "./railway";
 import { readProjectRoutings } from "./production-routing";
 import { readAutomaticControls } from "./automatic-control-storage";
 import type { Project, ProjectObservationDetail } from "./types";
@@ -22,7 +22,7 @@ export async function readProjectObservationBatch(projects: Project[], workspace
   const [hostingResult, vercelResult, railwayResult, routingResult] = await Promise.allSettled([
     projectHostingInstallationsByProject(new Set(projectIds), workspaceProjects),
     vercelState({ includeDisplayLabels: false }),
-    railwayState({ includeDisplayLabels: false }),
+    railwayTrackingState(),
     readProjectRoutings(projects),
   ]);
   if (signal?.aborted) return batch;

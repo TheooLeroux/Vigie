@@ -4,7 +4,7 @@ import { recordWatchFailure } from "./watch-incident";
 import { observedProjectDetail } from "./project-observations";
 import { projectHostingInstallationsByProject } from "./hosting-discovery";
 import { vercelState } from "./vercel";
-import { railwayState } from "./railway";
+import { railwayTrackingState } from "./railway";
 import { readProjectRoutings } from "./production-routing";
 import { productionTargetHeld } from "./production-observation";
 import type { Project, ProjectObservationDetail } from "./types";
@@ -46,7 +46,7 @@ async function readControlProjects(projects: Project[], provider?: UpdateTarget[
   const [hosting, vercel, railway, configured, routing] = await Promise.all([
     !provider || provider === "o2switch" ? projectHostingInstallationsByProject(new Set(ids), projects, false) : null,
     !provider || provider === "vercel" ? vercelState(query) : null,
-    !provider || provider === "railway" ? railwayState(query) : null,
+    !provider || provider === "railway" ? railwayTrackingState(query) : null,
     readConfiguredUpdateTargets(ids),
     readProjectRoutings(projects),
   ]);
