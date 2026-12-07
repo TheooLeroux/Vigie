@@ -22,16 +22,18 @@ function capture(args: string[]) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-type Counts = { critical: number; high: number; moderate: number; low: number; info: number };
+export type Counts = { critical: number; high: number; moderate: number; low: number; info: number };
 const severities = ["critical", "high", "moderate", "low", "info"] as const;
-function audit(args: string[]) {
+export type Finding = { nodes: string[]; via: (string | { dependency: string; range: string; severity: string })[] };
+export function audit(args: string[]) {
   const result = capture(["audit", ...args, "--json", "--include=dev"]);
   if (result.status > 1) throw new Error("Échec du contrôle npm audit.");
   const report = JSON.parse(result.stdout);
   const counts: Counts = report.metadata?.vulnerabilities;
   if (report.error || !counts || severities.some((k) => !Number.isSafeInteger(counts[k]) || counts[k] < 0))
     throw new Error("Rapport npm audit incomplet.");
-  return counts;
+  if (!report.vulnerabilities || typeof report.vulnerabilities !== "object") throw new Error("Détail npm audit absent.");
+  return { counts, findings: report.vulnerabilities as Record<string, Finding> };
 }
 
 type Entry = { version?: string; integrity?: string; resolved?: string };
@@ -78,7 +80,7 @@ export function selectLock(file: string, original: string, versions: Record<stri
         if (packages["node_modules/" + name]?.version !== version)
           throw new Error("Version directe inattendue pour " + name);
       }
-      const counts = audit([]),
+      const { counts } = audit([]),
         changes = changedEntries(before, packages);
       console.log("Vigie verrou", label, JSON.stringify(counts), "entrées modifiées", changes);
       candidates.push({ strategy: label, counts, changes, lock });

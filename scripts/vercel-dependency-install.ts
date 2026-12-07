@@ -10,6 +10,7 @@ import { withPlanningSession } from "../src/lib/updates/planning";
 import { checkPackageVersions } from "../src/lib/updates/advisories";
 import { buildSuspect } from "./vercel-dependency-diagnostic";
 import { npm, selectLock, strict } from "./vercel-dependency-lock";
+import { improveSecurity } from "./vercel-dependency-security";
 
 const saved = "/tmp/vigie-dependency-state.json";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -170,16 +171,25 @@ async function build(state: State) {
     (state.limits[name] ??= []).push("<" + candidate.versions[name]);
     candidate = await prepare(state);
   }
-  for (const script of ["test:integration", "test:e2e"]) if (state.manifest.scripts?.[script]) npm(["run", script]);
+  const integrationTests = () => {
+    for (const script of ["test:integration", "test:e2e"]) if (state.manifest.scripts?.[script]) npm(["run", script]);
+  };
+  integrationTests();
   verifyFiles(state.file, candidate);
+  await improveSecurity(state.file, candidate.versions, () => {
+    npm(["ci", "--no-audit", ...strict]);
+    execFileSync("npm", ["ls", "--all", "--json"], { stdio: "ignore", timeout: 60_000 });
+    if (applicationBuild(state.manifest, process.cwd())) throw new Error("Échec du build ou des tests applicatifs.");
+    integrationTests();
+  });
   for (const [name, version] of Object.entries(candidate.versions))
     console.log(`Vigie npm · ${name} · ${state.locked[name]} → ${version}`);
-  console.log("VIGIE_NPM_LOCK " + candidate.lockHash);
+  console.log("VIGIE_NPM_LOCK " + digest(readFileSync(state.file, "utf8")));
   console.log("VIGIE_NPM_OK");
 }
 async function run() {
   if (
-    process.env.VERCEL_ENV !== "production" ||
+    process.env.VERCEL_ENV !== (process.argv.includes("--preview") ? "preview" : "production") ||
     !/^[a-f0-9]{40}$/.test(process.env.VIGIE_SOURCE_SHA || "") ||
     process.env.VERCEL_GIT_COMMIT_SHA !== process.env.VIGIE_SOURCE_SHA
   )

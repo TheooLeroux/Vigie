@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { jsxImportAt } from "../scripts/vercel-dependency-diagnostic";
 import { changedEntries, compareLocks } from "../scripts/vercel-dependency-lock";
+import { affectedParents, priorityAlerts } from "../scripts/vercel-dependency-security";
 import { compatibleVersions, type PackageVersion } from "../src/lib/updates/versions";
 import { packageIdentity } from "../src/lib/updates/advisories";
 
@@ -26,6 +27,34 @@ test("audit du verrou : gravité puis nombre de changements, intégrité compris
     ),
     3,
   );
+});
+
+
+test("la recherche traite une critique avant plusieurs élevées et ignore les alertes héritées", () => {
+  const finding = (name: string, severity: string) => ({
+    via: [{ dependency: name, severity, range: "<1.2.0" }], nodes: ["node_modules/" + name],
+  });
+  const alerts = priorityAlerts({
+    first: finding("first", "high"), second: finding("second", "high"),
+    medium: finding("medium", "moderate"), urgent: finding("urgent", "critical"),
+    wrapper: { nodes: ["node_modules/wrapper"], via: ["urgent"] },
+  });
+  assert.deepEqual(alerts.map(a => a.name), ["urgent", "first", "second"]);
+  const counts = { critical: 0, high: 12, moderate: 10, low: 100, info: 0 };
+  assert.ok(compareLocks({ counts, changes: 100 }, { counts: { ...counts, critical: 1, high: 0, moderate: 0, low: 0 }, changes: 1 }) < 0);
+});
+
+test("l’exception suit le parent réel même si npm a remonté la dépendance à la racine", () => {
+  const packages = {
+    "": { dependencies: { parent: "2.0.0" } },
+    "node_modules/parent": { version: "2.0.0", dependencies: { leaf: "1.0.0" } },
+    "node_modules/leaf": { version: "1.0.0" },
+    "node_modules/other": { version: "3.0.0", dependencies: { leaf: "^1.3.0" } },
+    "node_modules/other/node_modules/leaf": { version: "1.3.2" },
+  };
+  assert.deepEqual(affectedParents(packages, {
+    name: "leaf", severity: "critical", ranges: ["<1.2.0"], nodes: ["node_modules/leaf"],
+  }), [{ scope: "parent@2.0.0", path: "node_modules/parent", version: "1.0.0" }]);
 });
 
 function catalog(head: string, releases: PackageVersion[], tag = head): typeof fetch {
