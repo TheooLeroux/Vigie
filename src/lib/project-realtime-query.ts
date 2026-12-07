@@ -18,6 +18,9 @@ WITH targets AS (
     FROM wordpress_catalog WHERE cache_key = '${securityWatchSnapshotKey}'
   UNION ALL SELECT 'project:' || id, id, 'project', md5(data || COALESCE(client_id, '')) FROM projects WHERE workspace = 'live'
   UNION ALL SELECT 'client:' || id, NULL, 'workspace', md5(data) FROM clients WHERE workspace = 'live'
+  UNION ALL SELECT c.cache_key, p.id, 'project', md5((c.data::jsonb - 'checkedAt' #- '{lastPublicProvider,checkedAt}')::text)
+    FROM wordpress_catalog c JOIN projects p ON replace(c.cache_key, 'production:routing:1:', '') = p.id
+    WHERE c.cache_key LIKE 'production:routing:1:%' AND p.workspace = 'live'
   UNION ALL SELECT 'service:' || id, project_id, 'project', md5(data) FROM services WHERE workspace = 'live'
   UNION ALL SELECT 'environment:' || id, project_id, 'project', md5(data) FROM environments WHERE workspace = 'live'
   UNION ALL SELECT 'access:' || id, project_id, 'project', md5(data) FROM accesses WHERE workspace = 'live'

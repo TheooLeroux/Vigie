@@ -100,6 +100,14 @@ La dernière vérification réussie est enregistrée côté serveur. Après quin
 
 Les sites o2switch autres que WordPress restent suivis par la découverte cPanel. Cette version n’y installe pas d’agent de maintenance.
 
+## Shopify
+
+Le premier pilote prévu est Lovidol. Vigie confirme déjà la destination Shopify et la disponibilité publique de `lovidol.fr`. L’installation WordPress conservée chez o2switch est un rattachement historique.
+
+Pour enrichir le suivi, un administrateur de Lovidol pourra installer une application Vigie depuis le [Dev Dashboard Shopify](https://shopify.dev/docs/apps/build/dev-dashboard/create-apps-using-dev-dashboard). Vigie interrogera l’API Admin depuis son serveur avec la permission en lecture `read_themes`. Le premier relevé portera sur le thème publié (`MAIN`), son identifiant et sa date de modification. Le contrôle réutilisera la connexion de la boutique pour les relevés suivants. [API Shopify des thèmes](https://shopify.dev/docs/api/admin-graphql/latest/queries/themes)
+
+L’accès Admin reste à obtenir. La couverture des applications installées, de leurs versions et des vulnérabilités devra être qualifiée séparément selon les données que Shopify et les éditeurs exposent.
+
 ## Vercel et Railway
 
 Deux tâches indépendantes vérifient les connexions et relisent les projets, services et déploiements par les API des hébergeurs. Leur contrôle ne dépend pas d’un fichier dans les sources du site : un redéploiement retrouve son état au passage suivant, sans ajout de code au projet ni modification de son déploiement.

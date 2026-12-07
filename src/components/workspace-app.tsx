@@ -38,6 +38,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ProjectSummaries, useProjectSummary } from "./project-summaries";
 import { ProjectRealtime, ProjectRealtimeStatus, useProjectRealtime } from "./project-realtime";
 import { createRefreshQueue } from "@/lib/project-realtime";
+import { projectHostingLabels, publicHosting, productionTargetHeld } from "@/lib/production-observation";
 import { BackupsPanel } from "./backups-panel";
 import { ActivityPanel } from "./activity-panel";
 import { SecurityWatchPanel, securityWatchCacheKey } from "./security-watch-panel";
@@ -434,18 +435,17 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
   const projects = data?.projects || [];
   const currentClient = view === "clients" ? data?.clients.find(client => client.id === selectedClient) : undefined;
   const unassignedOnly = clientFilter === unassignedClientFilter;
-  const providers = Array.from(
-    new Set(data?.services.map((s) => s.provider).filter(Boolean)),
-  ).sort();
-  const technologies = Array.from(
-    new Set(data?.services.map((s) => s.technology).filter(Boolean)),
-  ).sort();
+  const hostingLabels = new Map(projects.map(project => [project.id,
+    projectHostingLabels(data?.services.filter(service => service.projectId === project.id) ?? [], data?.publicHosting?.[project.id]),
+  ]));
+  const providers = [...new Set([...hostingLabels.values()].flatMap(labels => labels.providers))].sort();
+  const technologies = [...new Set([...hostingLabels.values()].flatMap(labels => labels.technologies))].sort();
   const filtered = (data?.projects || [])
     .filter((p) => {
-      const services = data?.services.filter((s) => s.projectId === p.id) || [];
+      const labels = hostingLabels.get(p.id)!;
       return (
-        (!provider || services.some((s) => s.provider === provider)) &&
-        (!technology || services.some((s) => s.technology === technology)) &&
+        (!provider || labels.providers.includes(provider)) &&
+        (!technology || labels.technologies.includes(technology)) &&
         (!clientFilter ||
           (unassignedOnly
             ? isActiveUnassignedProject(p)
@@ -457,7 +457,8 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
           p.client,
           p.description,
           ...p.tags,
-          ...services.flatMap((s) => [s.provider, s.technology]),
+          ...labels.providers,
+          ...labels.technologies,
         ]
           .join(" ")
           .toLowerCase()
@@ -476,7 +477,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
     Number(incompleteOnly);
 
   function renderProjectProviders(projectId: string) {
-    const providers = [...new Set(data?.services.filter(service => service.projectId === projectId && service.provider).map(service => service.provider))].sort();
+    const providers = hostingLabels.get(projectId)?.providers ?? [];
     return <span className="project-provider-list">{providers.length ? providers.map(name => <ProviderBadge key={name} name={name} />) : <ProviderBadge name="" />}</span>;
   }
   function renderProjects(rows: Project[]) {
@@ -520,11 +521,11 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
       return (
         <div className="project-grid">
           {rows.map((p) => {
-            const s = data!.services.find((s) => s.projectId === p.id);
+            const mainTechnology = hostingLabels.get(p.id)?.technologies[0] ?? "";
             return (
               <article className="project-card project-card-with-actions" key={p.id}>
                 <div className="project-card-head">
-                  <TechIcon name={s?.technology || ""} />
+                  <TechIcon name={mainTechnology} />
                   <Status project={p} data={data!} />
                 </div>
                 <h3>
@@ -568,7 +569,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
           </thead>
           <tbody>
             {rows.map((p) => {
-              const s = data!.services.find((s) => s.projectId === p.id);
+              const mainTechnology = hostingLabels.get(p.id)?.technologies[0] ?? "";
               return (
                 <tr key={p.id} className="record-row">
                   <td>
@@ -578,7 +579,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                       onNavigate={() => openProject(p.id)}
                       stretch
                     >
-                      <TechIcon name={s?.technology || ""} />
+                      <TechIcon name={mainTechnology} />
                       <span>
                         <strong>
                           {p.name}
@@ -654,7 +655,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
         </button>
         <div className="detail-heading">
           <div className="detail-identity">
-            <TechIcon name={service?.technology || ""} size="large" />
+            <TechIcon name={projectHostingLabels(detail.services, publicHosting(detail.routing)).technologies[0] ?? ""} size="large" />
             <div>
               <div className="eyebrow">
                 {p.clientId ? (
@@ -776,7 +777,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
               />
             ))}
             {detail.hosting
-              ?.filter((i) => i.kind === "wordpress")
+              ?.filter((i) => i.kind === "wordpress" && !productionTargetHeld(detail, "o2switch", i.id))
               .map((installation) => (
                 <WordPressInventoryPanel
                   key={installation.id}
@@ -1011,11 +1012,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
               <ProviderBadge name={p} />
               <span>
                 {
-                  projects.filter((a) =>
-                    data?.services.some(
-                      (s) => s.projectId === a.id && s.provider === p,
-                    ),
-                  ).length
+                  projects.filter((a) => hostingLabels.get(a.id)?.providers.includes(p)).length
                 }
               </span>
             </button>

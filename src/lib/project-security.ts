@@ -1,5 +1,5 @@
 import { automaticControlFresh, controlInterval, controlMatches, controlSource, deploymentSecurityPending } from "./automatic-control-state";
-import { productionTargetHeld, railwayProductionServices } from "./production-observation";
+import { productionTargetHeld, publicHosting, railwayProductionServices } from "./production-observation";
 import { imageObservationPending } from "./updates/image-observation";
 import { projectHealth, type ProjectHealth } from "./project-health";
 import type { ProjectObservationDetail } from "./types";
@@ -191,5 +191,6 @@ export function projectSecurity(detail: ProjectObservationDetail, state?: Update
   const buildAudits = services.flatMap(service => service.evidence?.npmAudit ? [{ name: service.name, audit: service.evidence.npmAudit }] : []);
   const auditOnly = buildAudits.length > 0 && buildAudits.length === analyzedServices;
   const lastKnown = !known && !partial ? lastRecordedSecurity(detail.project.id, targets, state) : undefined;
-  return { ...vulnerabilityCounts(vulnerabilities), vulnerabilities, signals, alerts, buildAudits, auditOnly, services, known, partial, status, label: coverageLabels[status], coveredServices, analyzedServices, totalServices: services.length, checkedAt, lastKnown };
+  const label = !services.length && publicHosting(detail.routing)?.provider === "Shopify" ? "Sécurité Shopify non couverte" : coverageLabels[status];
+  return { ...vulnerabilityCounts(vulnerabilities), vulnerabilities, signals, alerts, buildAudits, auditOnly, services, known, partial, status, label, coveredServices, analyzedServices, totalServices: services.length, checkedAt, lastKnown };
 }

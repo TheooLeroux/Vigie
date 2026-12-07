@@ -237,6 +237,7 @@ export type Activity = {
   createdAt: string;
 };
 export type WorkspaceData = {
+  publicHosting?: Record<string, import('./production-observation').PublicHosting>;
   clients: Client[];
   projects: Project[];
   services: Service[];

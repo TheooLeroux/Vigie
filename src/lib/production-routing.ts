@@ -2,7 +2,7 @@ import { list, log, transaction } from "./db";
 import { projectHostingInstallationsByProject } from "./hosting-discovery";
 import { claimHostingObservation, hostingStorage, readCatalogReports } from "./hosting-storage";
 import { observationIsFresh, wordpressObservationLifetime } from "./observation-freshness";
-import { deploymentObservationIsUsable, railwayProductionServices, vercelProductionPublished } from "./production-observation";
+import { deploymentObservationIsUsable, publicProviderObservation, railwayProductionServices, vercelProductionPublished } from "./production-observation";
 import { inspectPublicProduction, type PublicProduction } from "./public-production";
 import { railwayState } from "./railway";
 import type { Project } from "./types";
@@ -30,6 +30,7 @@ export type ProjectRoutingReport = {
   displaced: string[];
   observations: number;
   lastConfirmed: string[];
+  lastPublicProvider?: { provider: Provider; checkedAt: string };
   held: string[];
 };
 
@@ -55,6 +56,7 @@ export function productionRouting(project: Pick<Project, "id" | "url">, publicSi
   if (matches.length > 1 || matches.some(item => item.projectId && item.projectId !== project.id)) status = "ambiguous";
   else if (matches.length === 1 && matches[0].projectId === project.id && !routeMoved &&
     !corresponding.some(item => item.projectId === project.id && item.provider !== matches[0].provider)) status = "confirmed";
+  else if (publicSite.provider === "shopify" && !existing.length && publicSite.status === 200) status = "confirmed";
   else if (publicSite.provider && (matches.length === 1 || corresponding.some(item => item.projectId === project.id && item.provider !== publicSite.provider) ||
     publicSite.provider === "shopify" && existing.length > 0)) status = "changed";
   const code = publicSite.status;
@@ -78,7 +80,9 @@ export function productionRouting(project: Pick<Project, "id" | "url">, publicSi
     for (const binding of displaced) held.add(binding);
   }
   const lastConfirmed = status === "confirmed" || (observations >= 2 && matches.length === 1 && linkedMatches.length === 1) ? candidates.map(key) : old?.lastConfirmed ?? [];
-  return { host, checkedAt, availability, provider: publicSite.provider, status, candidates, displaced, observations, lastConfirmed, held: [...held].sort() };
+  const lastPublicProvider = publicProviderObservation({ provider: publicSite.provider, status, observations, availability, checkedAt }) ??
+    old?.lastPublicProvider ?? publicProviderObservation(old);
+  return { host, checkedAt, availability, provider: publicSite.provider, status, candidates, displaced, observations, lastConfirmed, lastPublicProvider, held: [...held].sort() };
 }
 
 export async function readProjectRoutings(projects: Pick<Project, "id" | "url">[]) {

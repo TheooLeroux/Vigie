@@ -23,6 +23,8 @@ import { readUpdateSource } from "@/lib/updates/storage";
 import { updateTargets } from "@/lib/updates/targets";
 import { refreshProjectHosting, retryProjectControls } from "@/lib/updates/refresh-hosting";
 import { projectSummaries } from "@/lib/project-summaries";
+import { readProjectRoutings } from "@/lib/production-routing";
+import { publicHosting } from "@/lib/production-observation";
 import { invalidateMaintenanceCache } from "@/lib/scheduled-maintenance-cache";
 import { loadSecurityWatchSnapshot } from "@/lib/security-watch-cache";
 import { activityPage } from "@/lib/activity";
@@ -228,8 +230,15 @@ async function handleRequest(request: Request, context: Context) {
         path.length === 3
       )
         return Response.json((await hostingDiscovery(id)));
-      if (root === "workspace" && path.length === 1)
-        return Response.json((await workspaceData(workspace)));
+      if (root === "workspace" && path.length === 1) {
+        const data = await workspaceData(workspace);
+        if (workspace !== "live") return Response.json(data);
+        const reports = await readProjectRoutings(data.projects).catch(() => null);
+        return Response.json({ ...data, publicHosting: Object.fromEntries([...(reports ?? [])].flatMap(([projectId, report]) => {
+          const hosting = publicHosting(report);
+          return hosting ? [[projectId, hosting]] : [];
+        })) });
+      }
       if (root === "projects" && id && path.length === 2)
         return Response.json(await observedProjectDetail(id, workspace));
       if (root === "export" && path.length === 1) {

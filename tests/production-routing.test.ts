@@ -4,7 +4,7 @@ import type { VercelProject } from "../src/lib/vercel-types";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { productionRouting } from "../src/lib/production-routing";
-import { productionTargetHeld } from "../src/lib/production-observation";
+import { productionTargetHeld, publicHosting } from "../src/lib/production-observation";
 import { inspectPublicProduction } from "../src/lib/public-production";
 
 const project = { id: "lovidol", url: "https://lovidol.example.test/" };
@@ -24,9 +24,16 @@ test("Un changement Shopify doit être confirmé avant d’écarter le WordPress
   const failure = productionRouting(project, {}, [wp], at(20), confirmed)!;
   assert.equal(failure.status, "unknown");
   assert.deepEqual(failure.held, confirmed.held);
+  assert.equal(publicHosting(failure, Date.parse(at(20)))?.provider, "Shopify");
   const rollback = productionRouting(project, { provider: "o2switch", status: 200 }, [wp], at(30), failure)!;
   assert.deepEqual(rollback.held, confirmed.held);
   assert.deepEqual(productionRouting(project, { provider: "o2switch", status: 200 }, [wp], at(40), rollback)!.held, []);
+});
+
+test("Une boutique Shopify découverte sans installation historique confirme son hébergeur", () => {
+  const discovered = productionRouting(project, { provider: "shopify", status: 200 }, [], at(0))!;
+  assert.equal(discovered.status, "confirmed");
+  assert.equal(publicHosting(discovered, Date.parse(at(0)))?.provider, "Shopify");
 });
 
 test("Le service Vercel actif reste suivi lorsque le répertoire o2switch est écarté", () => {

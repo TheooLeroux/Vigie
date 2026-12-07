@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { projectHostingLabels, publicHosting } from "../src/lib/production-observation";
 import { projectSecurity, normalizedVulnerabilities } from "../src/lib/project-security";
 import { summarizeProject } from "../src/lib/project-summary";
 import { compareProjectSeverity, projectSeverityCounts } from "../src/lib/project-severity";
@@ -70,6 +71,31 @@ test("Une lecture d’hébergeur manquante conserve les résultats des autres se
   assert.equal(security.status, "partial");
   assert.equal(security.count, 1);
   assert.equal(security.known, false);
+});
+
+
+test("Une production Shopify confirmée remplace le badge WordPress historique et reste sans compteur", () => {
+  const { detail, state } = fixture([]);
+  detail.project.url = "https://boutique.example.test/";
+  detail.railway = [];
+  state.targets = [];
+  detail.routing = {
+    host: "boutique.example.test", checkedAt: new Date().toISOString(), provider: "shopify", status: "changed",
+    availability: "available", candidates: [], displaced: ["o2switch:ancien"], held: ["o2switch:ancien"], observations: 2, lastConfirmed: [],
+  };
+  const wordpress = { id: "ancien", projectId: detail.project.id, environmentId: "production", name: "Ancien site",
+    kind: "web" as const, technology: "WordPress", provider: "o2switch", url: "https://www.boutique.example.test/",
+    repository: "", runtime: "PHP", version: "" };
+  const worker = { ...wordpress, id: "worker", kind: "worker" as const, url: "", provider: "Railway", technology: "Node.js" };
+  assert.deepEqual(projectHostingLabels([wordpress, worker], publicHosting(detail.routing)), {
+    providers: ["Shopify", "Railway"], technologies: ["Shopify", "Node.js"],
+  });
+  const result = summarizeProject(detail.project, detail, state);
+  assert.equal(result.unknownLabel, "Sécurité Shopify non couverte");
+  assert.equal(result.disabledReason, "Maintenance Shopify indisponible.");
+  assert.equal(projectSeverityCounts(result), undefined);
+  detail.routing.observations = 1;
+  assert.equal(publicHosting(detail.routing), null);
 });
 
 test("Railpack : OSV et Trivy coexistent avec leurs dates pour le déploiement et l’image attestés", () => {

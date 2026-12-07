@@ -1,4 +1,4 @@
-import type { ProjectObservationDetail } from "./types";
+import type { ProjectObservationDetail, Service } from "./types";
 import { railwayRuntimeDeployments } from "./railway-status";
 import { deploymentObservationLifetime, observationIsFresh, wordpressInventoryIsFresh, wordpressObservationLifetime } from "./observation-freshness";
 import type { RailwayService } from "./railway-types";
@@ -28,6 +28,36 @@ export function railwayProductionServices(services: RailwayService[], environmen
 
 export function productionTargetHeld(detail: Pick<ProjectObservationDetail, "routing">, provider: string, remoteId: string) {
   return detail.routing?.held?.includes(`${provider}:${remoteId}`) ?? false;
+}
+
+export const productionProviderLabels = { vercel: "Vercel", railway: "Railway", o2switch: "o2switch", shopify: "Shopify" };
+
+export type PublicHosting = { host: string; provider: string; formerProviders: string[] };
+
+type ProviderReport = Pick<NonNullable<ProjectObservationDetail["routing"]>, "provider" | "status" | "observations" | "availability" | "checkedAt">;
+
+export function publicProviderObservation(report?: ProviderReport | null) {
+  return report?.provider && (report.status === "confirmed" || report.status === "changed" && report.observations >= 2 && report.availability === "available")
+    ? { provider: report.provider, checkedAt: report.checkedAt } : undefined;
+}
+
+export function publicHosting(report: ProjectObservationDetail["routing"], now = Date.now()): PublicHosting | null {
+  if (!report) return null;
+  const observation = publicProviderObservation(report) ?? report.lastPublicProvider;
+  if (!observation || !observationIsFresh(observation.checkedAt, wordpressObservationLifetime, now)) return null;
+  const former = new Set((report.held || []).map(id => id.split(":", 1)[0]));
+  const formerProviders = Object.entries(productionProviderLabels).filter(([id]) => former.has(id)).map(([, name]) => name);
+  return { host: report.host, provider: productionProviderLabels[observation.provider], formerProviders };
+}
+
+export function projectHostingLabels(services: Service[], hosting?: PublicHosting | null) {
+  const mainHost = hosting?.host.replace(/^www\./, "");
+  const current = services.filter(service => !hosting?.formerProviders.includes(service.provider) || service.kind !== "web" ||
+    URL.parse(service.url)?.hostname.replace(/^www\./, "") !== mainHost);
+  return {
+    providers: [...new Set([hosting?.provider, ...current.map(service => service.provider)].filter((value): value is string => !!value))],
+    technologies: [...new Set([hosting?.provider === "Shopify" ? "Shopify" : "", ...current.map(service => service.technology)].filter(Boolean))],
+  };
 }
 
 type ObservedComponent = { name: string; version: string | null; source: string };

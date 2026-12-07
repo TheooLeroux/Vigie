@@ -2,6 +2,7 @@
 import type { Ref } from "react";
 import { projectHealth } from "@/lib/project-health";
 import { projectObservations } from "@/lib/observation-freshness";
+import { productionTargetHeld } from "@/lib/production-observation";
 import type { ProjectDetail } from "@/lib/types";
 import type { UpdateState } from "@/lib/updates/types";
 import { ProjectSecurityPanel } from "./project-security-panel";
@@ -18,7 +19,8 @@ export function ProjectHealthSummary({ detail, updates, updatesUnavailable = fal
 
 export function ProjectMaintenanceSummary({ detail, updates }: ProjectHealthProps) {
   const health = projectHealth(detail, updates);
-  const wordpress = detail.hosting?.some(site => site.kind === "wordpress") || updates?.targets.some(target => target.mode === "wordpress");
+  const wordpress = detail.hosting?.some(site => site.kind === "wordpress" && !productionTargetHeld(detail, "o2switch", site.id)) ||
+    updates?.targets.some(target => target.mode === "wordpress" && !productionTargetHeld(detail, target.provider, target.remoteId));
   const manualLabels = new Set(health.manualUpdates.map(item => item.label));
   const security = health.security.length > 0;
   const manualFixes = new Set(health.manualSecurityFixes);

@@ -3,13 +3,13 @@ import { projectHealth } from "./project-health";
 import { projectSecurity } from "./project-security";
 import { controlInterval } from "./automatic-control-state";
 import { projectObservations, wordpressInventoryIsFresh, wordpressObservationLifetime, observationIsFresh } from "./observation-freshness";
-import { deploymentObservationIsUsable, railwayProductionServices, vercelProductionPublished } from "./production-observation";
+import { deploymentObservationIsUsable, productionTargetHeld, publicHosting, railwayProductionServices, vercelProductionPublished } from "./production-observation";
 import { activeUpdateStages, type UpdateState } from "./updates/types";
 import type { Project, ProjectObservationDetail } from "./types";
 export function observedInventory(detail?: ProjectObservationDetail | null) {
-  return !!(detail?.hosting?.some(site => site.kind === "wordpress"
+  return !!(detail?.hosting?.some(site => !productionTargetHeld(detail, "o2switch", site.id) && (site.kind === "wordpress"
     ? wordpressInventoryIsFresh(site) && site.inventory?.collectionMode !== "early"
-    : !site.ignored && !site.missingSince && !site.inspectionError && !!site.version && observationIsFresh(site.observedAt, wordpressObservationLifetime)) ||
+    : !site.ignored && !site.missingSince && !site.inspectionError && !!site.version && observationIsFresh(site.observedAt, wordpressObservationLifetime))) ||
     detail?.vercel?.some(project => !project.excluded && deploymentObservationIsUsable(project) && vercelProductionPublished(project.production)) ||
     detail?.railway?.some(project => deploymentObservationIsUsable(project) && railwayProductionServices(project.services, project.productionEnvironmentId)
       .some(service => service.activeDeployments.some(deployment => deployment.status === "SUCCESS"))));
@@ -28,7 +28,8 @@ export function summarizeProject(project: Project, detail: ProjectObservationDet
   ].filter(Number.isFinite);
   const revalidateAfterMs = deadlines.length ? Math.max(0, Math.min(...deadlines) - now) : undefined;
   const attention = updates?.runs[0]?.stage === "attention";
-  const disabledReason = project.lifecycle !== "active" ? "Projet archivé." : !updates ? "Mise à jour indisponible." : !updates.enabled ? "Mises à jour désactivées." : !updates.targets.some(target => !target.unavailable) ? "Aucun service éligible." : "";
+  const shopify = publicHosting(detail?.routing, now)?.provider === "Shopify" && !security?.totalServices;
+  const disabledReason = project.lifecycle !== "active" ? "Projet archivé." : shopify ? "Maintenance Shopify indisponible." : !updates ? "Mise à jour indisponible." : !updates.enabled ? "Mises à jour désactivées." : !updates.targets.some(target => !target.unavailable) ? "Aucun service éligible." : "";
   const unknownLabel = security?.label || "Contrôle indisponible";
   const signalCount = security?.signals.length || 0;
   const alertCount = (security?.alerts.length || 0) + (security?.buildAudits.filter(({ audit }) => audit.counts.total > 0).length || 0);
