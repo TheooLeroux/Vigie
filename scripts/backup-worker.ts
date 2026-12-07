@@ -24,13 +24,18 @@ cd -- "$root" || fail root
 manifest_dir=$(mktemp -d /tmp/vigie-manifest.XXXXXXXX) || fail files
 trap 'rm -f -- "$manifest_dir/before" "$manifest_dir/after"; rmdir -- "$manifest_dir"' EXIT
 manifest() {
-  LC_ALL=C find . -type d -printf 'd:%D:%i:%m:%U:%G %p\0' -o -printf '%y:%D:%i:%m:%U:%G:%s:%T@:%C@ %p\0' | LC_ALL=C sort -z
+  LC_ALL=C find . -type d -printf 'd:%D:%i:%m:%U:%G %p\0' \
+    -o -type f -size 0c -printf 'e:%D:%i:%m:%U:%G %p\0' \
+    -o -printf '%y:%D:%i:%m:%U:%G:%s:%T@:%C@ %p\0' | LC_ALL=C sort -z
 }
 manifest > "$manifest_dir/before" || fail files
-if LC_ALL=C grep -zqv '^[df]:' "$manifest_dir/before"; then fail special_files; fi
+if LC_ALL=C grep -zqv '^[def]:' "$manifest_dir/before"; then fail special_files; fi
 cut -z -d ' ' -f 2- "$manifest_dir/before" | tar --no-recursion --hard-dereference -czf - --null -T - || fail archive
 manifest > "$manifest_dir/after" || fail files
-cmp -s "$manifest_dir/before" "$manifest_dir/after" || fail changed`;
+cmp -s "$manifest_dir/before" "$manifest_dir/after" || fail changed
+# The runner verifies these names, in archive order, against actual zero-byte entries.
+empty_hash=$(LC_ALL=C sed -zn 's/^e:[^ ]* //p' "$manifest_dir/before" | sha256sum) || fail files
+printf 'VIGIE_EMPTY_SHA256=%.64s\n' "$empty_hash" >&2`;
 
 export function wordpressCaptureScript(root: string, domain: string, operation: Operation, aliases: string[] = []) {
   const origins = [domain, ...aliases].flatMap(host => ["https://" + host, "http://" + host]);
@@ -162,7 +167,7 @@ async function transferOverSsh(account: SshAccount, script: string, output: () =
   const transfer = pipeline(child.stdout, limit, output());
   try {
     await Promise.all([transfer, exited]);
-    return bytes;
+    return { bytes, emptyHash: diagnostics.match(/(?:^|\n)VIGIE_EMPTY_SHA256=([a-f0-9]{64})\r?\n?$/)?.[1] };
   } catch (error) {
     child.kill("SIGKILL");
     await Promise.allSettled([transfer, exited]);
@@ -265,11 +270,12 @@ async function main(args: string[]) {
           const database = wordpress ? join(folder, "database.sql") : "-";
           const download = (script: string, path: string, limit: number) => transferOverSsh(ssh, script,
             () => createWriteStream(path, { mode: 0o600, flags: "wx" }), limit, 40 * 60_000);
-          const sqlBytes = wordpress ? await download(wordpressCaptureScript(root, domain, "database", aliases), database, maxCaptureBytes) : 0;
-          await download(wordpress ? wordpressCaptureScript(root, domain, "files", aliases) : staticCaptureScript(root, "files"),
+          const sqlBytes = wordpress ? (await download(wordpressCaptureScript(root, domain, "database", aliases), database, maxCaptureBytes)).bytes : 0;
+          const capture = await download(wordpress ? wordpressCaptureScript(root, domain, "files", aliases) : staticCaptureScript(root, "files"),
             files, maxCaptureBytes - sqlBytes);
+          if (!capture.emptyHash) throw new Error("Empreinte des fichiers vides absente de la collecte.");
           await runCommand(process.env.VIGIE_BACKUP_PYTHON || (process.platform === "win32" ? "python" : "python3"),
-            ["scripts/pack-site-backup.py", files, database, zip, site.projectId || "-", domain], { timeout: 30 * 60_000 });
+            ["scripts/pack-site-backup.py", files, database, zip, site.projectId || "-", domain, capture.emptyHash], { timeout: 30 * 60_000 });
           if (linked) {
             const current = (await backupHostingInstallations()).find(installation => installation.id === site.id);
             if (!current || !eligible(current) || current.projectId !== site.projectId ||

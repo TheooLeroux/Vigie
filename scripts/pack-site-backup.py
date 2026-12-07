@@ -3,6 +3,7 @@ import datetime
 import gzip
 import hashlib
 import json
+import os
 import pathlib
 import sys
 import tarfile
@@ -23,14 +24,17 @@ def copy_and_hash(source, destination):
     return count, digest.hexdigest()
 
 
-def validate_files(archive, wordpress):
+def validate_files(archive, wordpress, expected_empty_hash=None):
     entries = set()
+    empty_hash = hashlib.sha256()
     with archive.open("files.tar.gz") as compressed, gzip.GzipFile(fileobj=compressed) as data:
         with tarfile.open(fileobj=data, mode="r|") as files:
             for entry in files:
                 name = pathlib.PurePosixPath(entry.name)
                 if name.is_absolute() or ".." in name.parts or not (entry.isfile() or entry.isdir()):
                     raise ValueError("Entrée WordPress non autorisée")
+                if entry.isfile() and entry.size == 0:
+                    empty_hash.update(os.fsencode(entry.name) + b"\0")
                 if ((name.as_posix() in {"wp-config.php", "index.php", "index.html"} and entry.isfile())
                         or (name.as_posix() == "wp-content" and entry.isdir())):
                     entries.add(name.as_posix())
@@ -40,6 +44,8 @@ def validate_files(archive, wordpress):
     required = {"wp-config.php", "index.php", "wp-content"} if wordpress else {"index.html"}
     if not required.issubset(entries):
         raise ValueError("Archive du site incomplète")
+    if expected_empty_hash is not None and empty_hash.hexdigest() != expected_empty_hash:
+        raise ValueError("Les fichiers vides de l’archive diffèrent du relevé du site")
 
 
 def validate_database(archive):
@@ -56,7 +62,7 @@ def validate_database(archive):
             raise ValueError("Export SQL incomplet")
 
 
-def pack(files, database, destination, project_id, domain):
+def pack(files, database, destination, project_id, domain, expected_empty_hash=None):
     manifest = {
         "format": "vigie.site-backup",
         "version": 1,
@@ -84,13 +90,13 @@ def pack(files, database, destination, project_id, domain):
             manifest["files"][name] = {"bytes": count, "sha256": digest}
         archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     with zipfile.ZipFile(destination) as archive:
-        validate_files(archive, database is not None)
+        validate_files(archive, database is not None, expected_empty_hash)
         if database is not None:
             validate_database(archive)
         archive.read("manifest.json")
 
 
 if __name__ == "__main__":
-    files, database, output, project, host = sys.argv[1:]
+    files, database, output, project, host, *empty_hash = sys.argv[1:]
     pack(pathlib.Path(files), pathlib.Path(database) if database != "-" else None,
-         pathlib.Path(output), project if project != "-" else None, host)
+         pathlib.Path(output), project if project != "-" else None, host, *empty_hash)
