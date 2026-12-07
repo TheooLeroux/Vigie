@@ -42,7 +42,7 @@ async function lookupTitle(id: string, signal: AbortSignal) {
   ].map(text => descriptiveTitle(text, [id])).find(Boolean);
 }
 
-const cachePrefix = "advisory-title:1:";
+const cachePrefix = "advisory-title:2:";
 const hour = 3_600_000;
 
 export async function fillMissingAdvisoryTitles(items: WatchItem[], signal: AbortSignal) {
@@ -72,8 +72,10 @@ export async function fillMissingAdvisoryTitles(items: WatchItem[], signal: Abor
       if (title || deadline.aborted) break;
     }
     if (title) cached.set(key, title);
-    if (signal.aborted) return;
-    const ttl = title ? 7 * 24 * hour : failed ? hour : 24 * hour;
+    // A timeout or a temporary catalogue failure says nothing about whether
+    // this advisory has a title. Retry it on the next refresh.
+    if (signal.aborted || (!title && (failed || deadline.aborted))) return;
+    const ttl = title ? 7 * 24 * hour : 24 * hour;
     return [key, title ?? "", new Date(Date.now() + ttl).toISOString()];
   });
   for (const { key, item } of candidates) {

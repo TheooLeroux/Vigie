@@ -68,6 +68,22 @@ test("Une fiche retirée utilise son alias CVE publié, un avis rejeté ou sans 
   assert.ok(items.filter(item => item.id !== cve).every(item => item.title === "demo — vulnérabilité signalée"));
 });
 
+test("Une indisponibilité temporaire est réessayée au relevé suivant", async t => {
+  const id = "GHSA-2464-fhr4-w9xw";
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => ++requests === 1
+    ? new Response(null, { status: 503 })
+    : Response.json({ id, summary: "Denial of service in demo" }));
+  const read = () => rankSecurityWatch([], [finding(id)]).detected;
+  const first = read();
+  await fillMissingAdvisoryTitles(first, signal());
+  assert.ok(first[0].titleFallback);
+  const next = read();
+  await fillMissingAdvisoryTitles(next, signal());
+  assert.equal(next[0].title, "demo — interruption de service possible");
+  assert.equal(requests, 2);
+});
+
 test("Les actualisations successives complètent les grandes listes en commençant par les premiers avis", async t => {
   const entries = Array.from({ length: 60 }, (_, i) => finding(`CVE-2026-${8000 + i}`));
   const transport = t.mock.method(globalThis, "fetch", async (url: string) => Response.json({
