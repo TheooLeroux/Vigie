@@ -1,5 +1,5 @@
 import { controlInterval } from "./automatic-control-state";
-import type { ProjectFinding } from "./security-watch";
+import { resolvedWatchCutoff, type ProjectFinding, type PublicAdvisory } from "./security-watch";
 import type { UpdateCheck } from "./updates/types";
 import { groupVulnerabilityReferences } from "./vulnerability-references";
 
@@ -9,7 +9,7 @@ export type WatchScan = {
 
 // Keep the last positive observation until a newer comparable scan clears it.
 // An unavailable project, changed scope or incomplete scan cannot close an alert.
-export function reconcileWatchFindings(previous: ProjectFinding[], observed: ProjectFinding[], scans: WatchScan[], activeProjects: Set<string>, now: number) {
+export function reconcileWatchFindings(previous: ProjectFinding[], observed: ProjectFinding[], scans: WatchScan[], activeProjects: Set<string>, now: number, advisories: PublicAdvisory[] = []) {
   const byScope = new Map<string, { checkedAt: string; present: Set<string>; complete: boolean }>();
   const positiveScopes = new Map<string, Set<string>>();
   const packageKey = (project: string, target: string, pkg: string) => JSON.stringify([project, target, pkg]);
@@ -37,7 +37,19 @@ export function reconcileWatchFindings(previous: ProjectFinding[], observed: Pro
   }
   const locations = new Map<string, ProjectFinding[]>();
   const seen = new Set(observed);
-  for (const entry of [...previous, ...observed]) {
+  const cutoff = resolvedWatchCutoff(now);
+  let retained = previous.filter(entry => activeProjects.has(entry.project.id));
+  if (retained.some(entry => Date.parse(entry.resolvedAt ?? "") <= cutoff)) {
+    // Drop the whole advisory only after its last affected service was cleared.
+    // Observations and public aliases link identities; a new positive starts its own history.
+    const groups = groupVulnerabilityReferences([...retained, ...advisories, ...observed.map(entry => entry.finding)],
+      item => "finding" in item ? item.finding : item);
+    retained = groups.flatMap(group => {
+      const history = group.items.filter(item => "finding" in item);
+      return history.every(entry => Date.parse(entry.resolvedAt ?? "") <= cutoff) ? [] : history;
+    });
+  }
+  for (const entry of [...retained, ...observed]) {
     if (!activeProjects.has(entry.project.id)) continue;
     const key = packageKey(entry.project.id, entry.finding.targetId, entry.finding.package);
     const group = locations.get(key) ?? [];

@@ -58,13 +58,6 @@
 .watch-panel p, .watch-toolbar p { color: var(--text); font-size: 13px; }
 .watch-panel header p { margin-top: 6px; }
 .watch-panel a { color: var(--green); text-underline-offset: 3px; }
-.watch-level {
-  margin: 0;
-  padding: 0 clamp(14px, 2.4vw, 24px) 7px;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-}
 .watch-list {
   list-style: none;
   padding: 0 clamp(14px, 2.4vw, 24px) 16px;
@@ -97,6 +90,9 @@
 .watch-summary:hover, .watch-advisory details[open] > summary { background: var(--soft); }
 .watch-summary:focus-visible, .watch-archive-heading:focus-visible { outline: 2px solid var(--green); outline-offset: -3px; }
 .watch-copy { display: grid; gap: 4px; min-width: 0; }
+.watch-card-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.watch-card-title strong { min-width: 0; }
+.watch-card-title .watch-severity { min-width: 0; padding: 1px 6px; font-size: 11px; line-height: 1.5; white-space: nowrap; }
 .watch-copy strong { font-size: 16px; color: var(--ink); line-height: 1.35; }
 .watch-subtitle { color: var(--text); font-size: 13px; line-height: 1.45; }
 .watch-advisory details:not([open]) .watch-subtitle {

@@ -111,7 +111,7 @@ export async function securityWatch(workspace: Workspace, signal: AbortSignal, p
   ]);
   const recent = feed.status === "fulfilled" ? feed.value : null;
   const park = inventory.status === "fulfilled" ? inventory.value : null;
-  const findings = park ? reconcileWatchFindings(previous, park.findings, park.scans, park.activeProjects, Date.now()) : [];
+  const findings = park ? reconcileWatchFindings(previous, park.findings, park.scans, park.activeProjects, Date.now(), recent?.items) : [];
   const watch = rankSecurityWatch(recent?.items ?? [], findings);
   await fillMissingAdvisoryTitles([...watch.detected, ...watch.resolved], signal).catch(() => {
     // A catalogue or cache outage must not hide findings from the scan.

@@ -5,6 +5,11 @@ import { groupVulnerabilityReferences, severityOrder } from "./vulnerability-ref
 import { controlInterval } from "./observation-freshness";
 
 export const securityWatchSnapshotKey = "security-watch:snapshot:1:live";
+export const resolvedWatchDays = 30;
+
+export function resolvedWatchCutoff(now: number) {
+  return now - resolvedWatchDays * 24 * 60 * 60_000;
+}
 
 type Severity = ProjectVulnerability["severity"];
 
@@ -165,5 +170,8 @@ export function currentWatch(watch: SecurityWatch, now = Date.now()): SecurityWa
     });
     return affected.length ? [{ ...item, affected }] : [];
   });
-  return { ...watch, detected, resolved: watch.resolved ?? [], ...(expired && { expiredDetections: true }) };
+  const cutoff = resolvedWatchCutoff(now);
+  const resolved = (watch.resolved ?? []).filter(item =>
+    item.fixedOn?.some(location => Date.parse(location.resolvedAt ?? "") > cutoff));
+  return { ...watch, detected, resolved, ...(expired && { expiredDetections: true }) };
 }

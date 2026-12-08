@@ -3,9 +3,8 @@
 import { ChevronDown, CircleCheck, Folder, RefreshCw, ScanLine, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { displayAdvisoryTitle } from "@/lib/advisory-title";
-import { severityOrder } from "@/lib/vulnerability-references";
 import { createRefreshQueue } from "@/lib/project-realtime";
-import { currentWatch, filterSecurityWatch, severityLabels, type SecurityWatch, type SecurityWatchSnapshot, type WatchItem } from "@/lib/security-watch";
+import { currentWatch, filterSecurityWatch, resolvedWatchDays, severityLabels, type SecurityWatch, type SecurityWatchSnapshot, type WatchItem } from "@/lib/security-watch";
 import { useProjectRealtime } from "./project-realtime";
 import { formatDate, OutLink } from "./ui";
 import "./security-watch.css";
@@ -62,7 +61,12 @@ function AdvisoryList({ items, resolved = false, publicFeed = false, onProject }
         <details>
           <summary className="watch-summary">
             <span className="watch-copy">
-              <strong>{parts?.[1] ?? title}</strong>
+              <span className="watch-card-title">
+                <strong>{parts?.[1] ?? title}</strong>
+                {!resolved && !publicFeed && <span className={`watch-severity security-severity ${item.severity}`}>
+                  <span className="sr-only">Gravité </span>{severityLabels[item.severity]}
+                </span>}
+              </span>
               {parts && <span className="watch-subtitle">{parts[2]}</span>}
             </span>
             <span className="watch-impact">
@@ -209,14 +213,7 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
         </header>
         {matches.detected.length > 0
           ? <>
-            {severityOrder.map(severity => {
-              const visible = showAllFindings ? matches.detected : matches.detected.slice(0, visibleFindings);
-              const items = visible.filter(item => item.severity === severity);
-              return items.length > 0 && <div className="watch-group" key={severity}>
-                <h3 className="watch-level">Gravité {severityLabels[severity].toLocaleLowerCase("fr")}</h3>
-                <AdvisoryList items={items} onProject={onProject} />
-              </div>;
-            })}
+            <AdvisoryList items={showAllFindings ? matches.detected : matches.detected.slice(0, visibleFindings)} onProject={onProject} />
             {matches.detected.length > visibleFindings && <div className="watch-list-footer">
               <button type="button" className="button secondary" aria-expanded={showAllFindings} onClick={() => setShowAllFindings(!showAllFindings)}>
                 {showAllFindings ? "Afficher les six premières failles" : `Afficher toutes les failles (${matches.detected.length})`}
@@ -231,7 +228,7 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
             : "Les relevés disponibles ne permettent pas d’établir le nombre de failles sur tout le parc."}</p>}
       </section>
       <details className="panel watch-panel watch-resolved" open={searching && matches.resolved.length > 0}>
-        <summary className="watch-archive-heading"><CircleCheck size={18} aria-hidden="true" /> Failles réglées <span className="count-pill">{matches.resolved.length}</span><ChevronDown size={16} aria-hidden="true" /></summary>
+        <summary className="watch-archive-heading"><CircleCheck size={18} aria-hidden="true" /> Failles réglées ces {resolvedWatchDays} derniers jours <span className="count-pill">{matches.resolved.length}</span><ChevronDown size={16} aria-hidden="true" /></summary>
         {matches.resolved.length ? <>
           <AdvisoryList items={showAllResolved ? matches.resolved : matches.resolved.slice(0, visibleFindings)} resolved onProject={onProject} />
           {matches.resolved.length > visibleFindings && <div className="watch-list-footer">
@@ -239,7 +236,7 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
               {showAllResolved ? "Réduire la liste" : `Afficher les ${matches.resolved.length} failles réglées`}
             </button>
           </div>}
-        </> : <p className="watch-empty">{searching ? "Aucune faille réglée ne correspond à cette recherche." : "Aucune correction confirmée dans l’historique suivi."}</p>}
+        </> : <p className="watch-empty">{searching ? "Aucune faille réglée ne correspond à cette recherche." : "Aucune faille entièrement réglée sur cette période."}</p>}
       </details>
       <section className="panel watch-panel" aria-labelledby="watch-recent">
         <header>
