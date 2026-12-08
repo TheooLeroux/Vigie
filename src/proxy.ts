@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
 import { trustedRequestOrigin } from "./lib/request-origin";
 export function proxy(request: NextRequest) {
+  if (process.env.VERCEL_ENV === "preview" && request.method === "GET" &&
+    request.nextUrl.pathname === "/api/pilote-disponibilite" && request.headers.get("host") === process.env.VERCEL_URL) {
+    return NextResponse.next();
+  }
   if (!trustedRequestOrigin(request))
     return new NextResponse(
       "Vigie : hôte non autorisé.",
