@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { publicAdvisoriesForDashboard } from "./public-advisory-store";
 import { automaticControlFresh, controlInterval, controlMatches } from "./automatic-control-state";
 import { reconcileWatchFindings, type WatchScan } from "./security-watch-history";
 import { activeRailpackImageReport } from "./updates/railpack-image-report";
@@ -6,54 +6,9 @@ import { list } from "./db";
 import { fillMissingAdvisoryTitles } from "./security-watch-titles";
 import { readProjectObservationBatch } from "./project-observation-batch";
 import { lastRecordedSecurity, projectSecurity } from "./project-security";
-import { rankSecurityWatch, type ProjectFinding, type PublicAdvisory, type SecurityWatch } from "./security-watch";
+import { rankSecurityWatch, type ProjectFinding, type SecurityWatch } from "./security-watch";
 import { railwayRuntimeDeployments } from "./railway-status";
 import type { Project, Service, Workspace } from "./types";
-
-const ghsa = /^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/i;
-const advisorySchema = z.array(z.object({
-  ghsa_id: z.string().regex(ghsa),
-  cve_id: z.string().regex(/^CVE-\d{4}-\d{4,}$/i).nullable(),
-  summary: z.string().min(1),
-  severity: z.enum(["critical", "high", "medium", "low", "unknown"]),
-  published_at: z.iso.datetime({ offset: true }),
-  withdrawn_at: z.string().nullable(),
-  vulnerabilities: z.array(z.object({ package: z.object({ ecosystem: z.string(), name: z.string() }) })),
-})).max(30);
-
-const feedUrl = "https://api.github.com/advisories?type=reviewed&sort=published&direction=desc&per_page=30";
-const feedInterval = 15 * 60_000;
-type Feed = { items: PublicAdvisory[]; checkedAt: string };
-let cachedFeed: Feed | undefined;
-let pendingFeed: Promise<Feed> | undefined;
-
-async function readPublicFeed(): Promise<Feed> {
-  const response = await fetch(feedUrl, {
-    headers: { Accept: "application/vnd.github+json" },
-    redirect: "error",
-    signal: AbortSignal.timeout(8_000),
-  });
-  if (!response.ok) throw new Error("Le flux GitHub Advisory Database est indisponible.");
-  const advisories = advisorySchema.parse(await response.json());
-  return {
-    checkedAt: new Date().toISOString(),
-    items: advisories.filter(item => !item.withdrawn_at).map(item => ({
-      id: item.ghsa_id,
-      aliases: item.cve_id ? [item.cve_id] : [],
-      title: item.summary,
-      severity: item.severity === "medium" ? "moderate" : item.severity,
-      url: `https://github.com/advisories/${item.ghsa_id}`,
-      publishedAt: new Date(item.published_at).toISOString(),
-      packages: item.vulnerabilities.map(({ package: pkg }) => `${pkg.name} (${pkg.ecosystem})`),
-    })),
-  };
-}
-
-function publicFeed() {
-  if (cachedFeed && Date.now() - Date.parse(cachedFeed.checkedAt) < feedInterval) return Promise.resolve(cachedFeed);
-  pendingFeed ??= readPublicFeed().then(feed => cachedFeed = feed).finally(() => { pendingFeed = undefined; });
-  return pendingFeed;
-}
 
 async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
   const workspaceProjects = await list<Project>("projects", workspace);
@@ -144,7 +99,7 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
 }
 
 export async function securityWatch(workspace: Workspace, signal: AbortSignal, previous: ProjectFinding[] = []): Promise<SecurityWatch & { tracking: ProjectFinding[] }> {
-  const [feed, inventory] = await Promise.allSettled([publicFeed(), readProjectFindings(workspace, signal)]);
+  const [feed, inventory] = await Promise.allSettled([publicAdvisoriesForDashboard(), readProjectFindings(workspace, signal)]);
   const recent = feed.status === "fulfilled" ? feed.value : null;
   const park = inventory.status === "fulfilled" ? inventory.value : null;
   const findings = park ? reconcileWatchFindings(previous, park.findings, park.scans, park.activeProjects, Date.now()) : [];

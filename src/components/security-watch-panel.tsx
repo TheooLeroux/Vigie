@@ -215,6 +215,8 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
         <header>
           <h2 id="watch-recent">Derniers avis publics</h2>
           <p>Les avis récents de <OutLink href="https://github.com/advisories">GitHub Advisory Database</OutLink> sans correspondance dans les relevés affichés ci-dessus.</p>
+          {watch.feedCheckedAt && <p className="watch-meta">Dernière collecte réussie le <time dateTime={watch.feedCheckedAt}>{formatDate(watch.feedCheckedAt)}</time>.
+            {Date.now() - Date.parse(watch.feedCheckedAt) >= 30 * 60_000 && " Le renouvellement est en retard."}</p>}
         </header>
         {matches.recent.length > 0
           ? <AdvisoryList items={matches.recent} onProject={onProject} />

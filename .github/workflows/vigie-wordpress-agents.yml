@@ -136,7 +136,15 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+        id: dependencies
+      - name: Actualiser les avis publics pour le dashboard
+        if: inputs.project_id == ''
+        run: node --import tsx scripts/public-advisories-worker.ts
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
       - name: Renouveler les inventaires WordPress en lecture seule
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: node --import tsx scripts/hosting-control-worker.ts --wordpress-observations
         env:
           DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
