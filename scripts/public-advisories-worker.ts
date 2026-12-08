@@ -1,4 +1,4 @@
-import { refreshPublicAdvisories } from "../src/lib/public-advisory-store";
+import { refreshPublicAdvisories } from "../src/lib/public-advisory-feed";
 import { postgresPool } from "../src/lib/storage";
 
 async function main() {
@@ -9,8 +9,7 @@ async function main() {
       console.log("Collecte des avis déjà réservée ou récente.");
       return;
     }
-    const latest = feed.items[0];
-    console.log(`${feed.items.length} avis publics enregistrés à ${feed.checkedAt}. Plus récent · ${latest.id} · ${latest.publishedAt}.`);
+    console.log(`Avis publics vérifiés jusqu’au ${feed.through}. ${feed.items.length} avis disponibles pour le dashboard.`);
   } finally {
     await postgresPool().end();
   }
