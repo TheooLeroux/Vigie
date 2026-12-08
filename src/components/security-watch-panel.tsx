@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, CircleCheck, Folder, RefreshCw, ScanLine, Search, X } from "lucide-react";
+import { ChevronDown, CircleCheck, Folder, RefreshCw, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { displayAdvisoryTitle } from "@/lib/advisory-title";
 import { createRefreshQueue } from "@/lib/project-realtime";
@@ -175,25 +175,20 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
   }, [request, sessionId, subscribe]);
 
   return <div className="security-watch">
-    <header className="watch-toolbar">
-      <h1>Sécurité du parc</h1>
-      <div className="watch-sync">
-      <p aria-live="polite">{snapshot ? <>Relevé du <time dateTime={snapshot.savedAt}>{formatDate(snapshot.savedAt)}</time></> : busy ? "Chargement de la veille…" : "Veille des vulnérabilités"}</p>
-      <button type="button" className="button secondary" disabled={busy} onClick={() => refresh.current()}>
-        <RefreshCw size={15} className={busy ? "spin" : undefined} aria-hidden="true" /> Actualiser
-      </button>
+    <header className="watch-header">
+      <div className="watch-toolbar">
+        <h1>Sécurité du parc</h1>
+        <div className="watch-sync">
+          <p aria-live="polite">{snapshot ? <>Relevé du <time dateTime={snapshot.savedAt}>{formatDate(snapshot.savedAt)}</time></> : busy ? "Chargement de la veille…" : "Veille des vulnérabilités"}</p>
+          <button type="button" className="button secondary" disabled={busy} onClick={() => refresh.current()}>
+            <RefreshCw size={15} className={busy ? "spin" : undefined} aria-hidden="true" /> Actualiser
+          </button>
+        </div>
       </div>
+      {watch && <FleetObservations coverage={watch.coverage} health={watch.fleetAvailability} versions={watch.fleetVersions} />}
     </header>
     {error && <p className="error-banner" role="alert">{watch ? "Actualisation indisponible. Le dernier relevé reste affiché." : "La veille est indisponible. Utilisez « Actualiser » pour réessayer."}</p>}
     {watch && matches && <>
-      <FleetObservations health={watch.fleetAvailability} versions={watch.fleetVersions} />
-      <div className="watch-coverage">
-        <ScanLine size={16} aria-hidden="true" />
-        {watch.coverage && watch.coverage.projects > 0 ? <>
-          <span><strong>{watch.coverage.fullyCovered} sur {watch.coverage.projects}</strong> projets entièrement contrôlés au dernier relevé</span>
-          <meter min={0} max={watch.coverage.projects} value={watch.coverage.fullyCovered} aria-label="Projets entièrement contrôlés" />
-        </> : <span>{watch.coverage ? "Aucun projet actif au dernier relevé." : "Les contrôles du parc sont indisponibles."}</span>}
-      </div>
       <div className="search-input watch-search" role="search">
         <Search size={17} aria-hidden="true" />
         <input
