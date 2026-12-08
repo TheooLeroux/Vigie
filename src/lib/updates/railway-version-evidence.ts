@@ -1,10 +1,12 @@
-import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { ApiError } from "../http";
 import { deployedImageReference } from "../image-reference";
-import { readRailwayProbe } from "./docker-node";
+import { readRailwayProbe, readRailwayStaticImage } from "./docker-node";
+import { assertMinimalListing } from "./minimal-static";
 import { runCommand } from "./process";
 
 type VersionTarget = { provider: "railway"; connectionId: string; remoteId: string; environmentId: string; root: string | null };
@@ -142,28 +144,56 @@ export function readRailwayContainerVersions(target: VersionTarget, deploymentId
   });
 }
 
+async function readImageInventory(folder: string, options: string[], input: string, execute: typeof runCommand) {
+  const path = join(folder, "sbom.json");
+  await execute("trivy", [...options, "--format", "cyclonedx", "--output", path, "--quiet", "--cache-dir", folder, "--timeout=80s", input], {
+    cwd: folder, env: { NODE_ENV: "production", PATH: process.env.PATH, HOME: folder, TMPDIR: folder, DOCKER_CONFIG: folder }, timeout: 90_000,
+  });
+  const info = await lstat(path);
+  if (!info.isFile() || info.size > 24 * 1024 * 1024) throw new ApiError("Inventaire d’image Railway trop volumineux.");
+  const sbom = z.object({
+    bomFormat: z.literal("CycloneDX"),
+    components: z.array(z.object({ name: z.string(), version: z.string().optional(), purl: z.string().optional() })).max(30000).optional(),
+  }).parse(JSON.parse(await readFile(path, "utf8")));
+  const packages = new Map<string, InstalledPackage>();
+  for (const pkg of sbom.components ?? []) {
+    const ecosystem = /^pkg:([a-z0-9+.-]+)\//.exec(pkg.purl ?? "")?.[1];
+    if (ecosystem && pkg.version && packageName.test(pkg.name) && packageVersion.test(pkg.version)) {
+      packages.set([ecosystem, pkg.name, pkg.version].join(":"), { name: pkg.name, version: pkg.version, ecosystem });
+    }
+  }
+  return { packages: [...packages.values()].slice(0, maxPackages), truncated: packages.size > maxPackages };
+}
+
 export async function readRailwayImageVersions(image: string, execute = runCommand) {
   if (deployedImageReference(image, image.split("@")[1]) !== image) throw new ApiError("Empreinte d’image Railway invalide.");
   const folder = await mkdtemp(join(tmpdir(), "vigie-railway-versions-"));
   try {
-    const path = join(folder, "sbom.json");
-    await execute("trivy", ["image", "--image-src", "remote", "--format", "cyclonedx", "--output", path, "--quiet", "--cache-dir", folder, "--timeout=80s", "--max-image-size=2GB", image], {
-      cwd: folder, env: { NODE_ENV: "production", PATH: process.env.PATH, HOME: folder, TMPDIR: folder, DOCKER_CONFIG: folder }, timeout: 90_000,
+    return await readImageInventory(folder, ["image", "--image-src", "remote", "--max-image-size=2GB"], image, execute);
+  } finally {
+    await rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}
+
+export async function readRailwayStaticVersions(target: VersionTarget, deploymentId: string, read = readRailwayStaticImage, execute = runCommand) {
+  const folder = await mkdtemp(join(tmpdir(), "vigie-railway-static-versions-"));
+  try {
+    const root = join(folder, "binary");
+    await mkdir(root);
+    let hash: string | undefined;
+    await read(target, deploymentId, async (binary, listing) => {
+      assertMinimalListing(listing);
+      const info = await lstat(binary);
+      if (!info.isFile() || !info.size || info.size > 80_000_000) throw new ApiError("Binaire Caddy statique invalide.");
+      const current = createHash("sha256").update(await readFile(binary)).digest("hex");
+      if (hash && current !== hash) throw new ApiError("Le binaire Caddy diffère entre les instances Railway.");
+      if (!hash) await copyFile(binary, join(root, "caddy"));
+      hash = current;
     });
-    const info = await lstat(path);
-    if (!info.isFile() || info.size > 24 * 1024 * 1024) throw new ApiError("Inventaire d’image Railway trop volumineux.");
-    const sbom = z.object({
-      bomFormat: z.literal("CycloneDX"),
-      components: z.array(z.object({ name: z.string(), version: z.string().optional(), purl: z.string().optional() })).max(30000).optional(),
-    }).parse(JSON.parse(await readFile(path, "utf8")));
-    const packages = new Map<string, InstalledPackage>();
-    for (const pkg of sbom.components ?? []) {
-      const ecosystem = /^pkg:([a-z0-9+.-]+)\//.exec(pkg.purl ?? "")?.[1];
-      if (ecosystem && pkg.version && packageName.test(pkg.name) && packageVersion.test(pkg.version)) {
-        packages.set([ecosystem, pkg.name, pkg.version].join(":"), { name: pkg.name, version: pkg.version, ecosystem });
-      }
-    }
-    return { packages: [...packages.values()].slice(0, maxPackages), truncated: packages.size > maxPackages };
+    if (!hash) throw new ApiError("Binaire Caddy actif non confirmé.");
+    const inventory = await readImageInventory(folder, ["rootfs"], root, execute);
+    if (!inventory.packages.length) throw new ApiError("Aucun module Go identifiable dans le binaire Caddy.");
+    return { ...inventory, binaryHash: hash };
   } finally {
     await rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }

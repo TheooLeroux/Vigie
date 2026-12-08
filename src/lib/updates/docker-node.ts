@@ -76,7 +76,7 @@ export async function readRailwayProbe<T extends object, Target extends Pick<Upd
   }, dependencies);
 }
 
-export async function readRailwayStaticImage(target: UpdateTarget, deploymentId: string, inspect: (binary: string, listing: string) => Promise<void>) {
+export async function readRailwayStaticImage(target: Pick<UpdateTarget, "provider" | "connectionId">, deploymentId: string, inspect: (binary: string, listing: string) => Promise<void>) {
   return withRailwayInstances(target, deploymentId, 8, async (id, args, options) => {
     const binary = join(options.cwd, id + "-caddy");
     const unavailable = "Connexion SFTP Railway indisponible.";

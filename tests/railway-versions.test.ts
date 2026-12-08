@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { createProject } from "../src/lib/db";
-import { readCatalogReports } from "../src/lib/hosting-storage";
+import { hostingStorage, readCatalogReports } from "../src/lib/hosting-storage";
 import { applyRailwaySnapshot, linkRailwayProject, saveRailwayConnection } from "../src/lib/railway";
 import type { RailwayProject, RailwayService } from "../src/lib/railway-types";
 import { collectRailwayProductionVersions, planRailwayVersions } from "../src/lib/railway-version-observations";
-import { parseRailwayVersions, readRailwayImageVersions } from "../src/lib/updates/railway-version-evidence";
+import { parseRailwayVersions, readRailwayImageVersions, readRailwayStaticVersions } from "../src/lib/updates/railway-version-evidence";
 import { createProjectSchema } from "../src/lib/validation";
 import "./auth-fixture";
 
@@ -52,6 +54,33 @@ test("Railway : inventorier une image publique immuable sans démarrer de conten
   });
   assert.deepEqual(result, { packages: [{ name: "postgresql-17", version: "17.11-1.pgdg13+2", ecosystem: "deb" }], truncated: false });
   await assert.rejects(readRailwayImageVersions("docker.io/library/postgres:17", async () => assert.fail()), /empreinte/i);
+});
+
+test("Railway : lire le binaire du frontend statique par SFTP sans shell", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "vigie-caddy-test-"));
+  try {
+    const binary = join(directory, "fixture");
+    await writeFile(binary, "binaire de test");
+    const deploymentId = randomUUID();
+    const target = { provider: "railway" as const, connectionId: randomUUID(), remoteId: randomUUID(), environmentId: randomUUID(), root: null };
+    const report = await readRailwayStaticVersions(target, deploymentId, async (service, id, inspect) => {
+      assert.equal(service.connectionId, target.connectionId);
+      assert.equal(id, deploymentId);
+      await inspect(binary, "caddy\nCaddyfile\ndist\netc\n");
+      return [{ id: "instance" }];
+    }, async (command, args) => {
+      assert.equal(command, "trivy");
+      assert.equal(args[0], "rootfs");
+      await writeFile(args[args.indexOf("--output") + 1], JSON.stringify({ bomFormat: "CycloneDX", components: [
+        { name: "github.com/caddyserver/caddy/v2", version: "2.11.9", purl: "pkg:golang/github.com/caddyserver/caddy/v2@2.11.9" },
+      ] }));
+      return "";
+    });
+    assert.match(report.binaryHash, /^[a-f0-9]{64}$/);
+    assert.deepEqual(report.packages, [{ ecosystem: "golang", name: "github.com/caddyserver/caddy/v2", version: "2.11.9" }]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("Railway : enregistrer les versions par déploiement de production et écarter un déploiement remplacé", async t => {
@@ -134,9 +163,30 @@ test("Railway : enregistrer les versions par déploiement de production et écar
   assert.equal(reports.has(key(changing)), false);
   assert.equal(reports.has(key(preview)), false);
 
+  const webId = `railway:${connection.id}:${web.id}:${web.environmentId}`;
+  const webDeployment = web.activeDeployments[0];
+  await (await hostingStorage()).prepare("INSERT INTO wordpress_catalog VALUES(?,?,?)").run(
+    `railpack:scan:1:${webId}`, JSON.stringify({
+      projectId: project.id, caddy: "minimal-static", deploymentId: webDeployment.id,
+      imageDigest: webDeployment.evidence!.imageDigest, report: {},
+    }), "9999-12-31T00:00:00.000Z",
+  );
+  assert.deepEqual(await planRailwayVersions(project.id), { needed: true, images: true });
+  const augmentedReaders = {
+    ...readers,
+    async staticVersions(target: { remoteId: string }, deploymentId: string) {
+      assert.equal(target.remoteId, web.id);
+      assert.equal(deploymentId, webDeployment.id);
+      return { packages: [{ name: "github.com/caddyserver/caddy/v2", version: "2.11.9", ecosystem: "golang" }], binaryHash: "a".repeat(64), truncated: false };
+    },
+  };
+  const repaired = await collectRailwayProductionVersions(project.id, augmentedReaders);
+  assert.equal(repaired.checked, 1);
+  assert.equal(repaired.failed, 0);
+
   t.mock.timers.tick(61 * 60_000);
   await applyRailwaySnapshot(connection.id, [remote]);
-  assert.deepEqual(await planRailwayVersions(project.id), { needed: true, images: false });
-  await collectRailwayProductionVersions(project.id, readers);
+  assert.deepEqual(await planRailwayVersions(project.id), { needed: true, images: true });
+  await collectRailwayProductionVersions(project.id, augmentedReaders);
   assert.equal(images, 1);
 });
