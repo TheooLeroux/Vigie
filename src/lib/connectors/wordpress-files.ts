@@ -4,12 +4,12 @@ import type { cpanelReadClient } from "./cpanel-read";
 import { catalogUpdate, unknownUpdate } from "./wordpress-catalog";
 import { wordPressUpdateOrigin } from "../wordpress-component-policy";
 export function readHeader(source: string, label: string): string | null {
+  const field = label.replace(/[.*+?^\$\{\}()|[\]\\]/g, "\\$&");
   return (
     source
       .slice(0, 8192)
-      .replace(/\r/g, "\n")
-      .match(new RegExp("^[\\s/*#@]*" + label + ":\\s*(.+)$", "im"))?.[1]
-      ?.replace(/\s*\*\/.*$/, "")
+      .match(new RegExp("^(?:[ \\t]*<\\?(?:php)?)?[ \\t/*#@]*" + field + ":[ \\t]*([^\\r\\n]*)", "im"))?.[1]
+      ?.replace(/[ \t]*(?:\*\/|\?>).*$/, "")
       .replace(/<[^>]*>/g, "")
       .trim()
       .slice(0, 500) || null
@@ -21,10 +21,7 @@ export function componentFromHeader(
   kind: "plugin" | "theme",
   mustUse = false,
 ): WordPressComponent | null {
-  const name = readHeader(
-    source,
-    kind === "plugin" ? "Plugin Name" : "Theme Name",
-  );
+  const name = readHeader(source, kind === "plugin" ? "Plugin Name" : "Theme Name") ?? (mustUse ? file : null);
   if (!name) return null;
   return {
     file,
@@ -44,7 +41,7 @@ export function componentFromHeader(
 export async function collectWordPressFiles(
   client: ReturnType<typeof cpanelReadClient>,
   root: string,
-  catalogTransport: typeof fetch = fetch,
+  catalogTransport: typeof fetch | null = fetch,
 ): Promise<SiteInventory> {
   const now = new Date().toISOString();
   const result: SiteInventory = {
@@ -59,9 +56,9 @@ export async function collectWordPressFiles(
     database: null,
     plugins: [],
     themes: [],
-    warnings: [
+    warnings: catalogTransport ? [
       "L’activité des extensions et thèmes ainsi que le PHP web nécessitent le connecteur WordPress.",
-    ],
+    ] : [],
   };
   const source = await client.read(
     posix.join(root, "wp-includes"),
@@ -73,7 +70,7 @@ export async function collectWordPressFiles(
   if (version)
     result.wordpress = {
       version,
-      ...(await catalogUpdate("core", version, version, catalogTransport)),
+      ...(catalogTransport ? await catalogUpdate("core", version, version, catalogTransport) : unknownUpdate()),
     };
   else
     result.warnings.push("La version WordPress n’a pas pu être interprétée.");
@@ -90,7 +87,8 @@ export async function collectWordPressFiles(
       return;
     }
     for (const entry of entries.slice(0, 200)) {
-      if (entry.file.startsWith(".") || entry.file === "index.php") continue;
+      if (entry.file.startsWith(".") || entry.file === "index.php" && (folder === "plugins" || entry.size <= 30) ||
+        (!catalogTransport && folder === "mu-plugins" && entry.file === "vigie-observer.php")) continue;
       try {
         const files =
           entry.type === "dir" && folder === "plugins"
@@ -128,7 +126,7 @@ export async function collectWordPressFiles(
           if (!component) continue;
           found = true;
           if (
-            !component.mustUse &&
+            catalogTransport && !component.mustUse &&
             component.updateOrigin !== "external"
           )
             Object.assign(
@@ -161,10 +159,9 @@ export async function collectWordPressFiles(
   await plugins("mu-plugins");
   const dir = posix.join(root, "wp-content/themes");
   try {
-    const entries = await client.list(dir);
-    for (const entry of entries
-      .filter((f) => f.type === "dir" && !f.file.startsWith("."))
-      .slice(0, 100)) {
+    const entries = (await client.list(dir)).filter(f => f.type === "dir" && !f.file.startsWith("."));
+    if (entries.length > 100) result.warnings.push("Inventaire des thèmes partiel : plus de 100 entrées.");
+    for (const entry of entries.slice(0, 100)) {
       try {
         const text = await client.read(
             posix.join(dir, entry.file),
@@ -172,7 +169,7 @@ export async function collectWordPressFiles(
           ),
           theme = componentFromHeader(text, entry.file + "/style.css", "theme");
         if (theme) {
-          if (!theme.template && theme.updateOrigin !== "external")
+          if (catalogTransport && !theme.template && theme.updateOrigin !== "external")
             Object.assign(
               theme,
               await catalogUpdate(
@@ -183,6 +180,8 @@ export async function collectWordPressFiles(
               ),
             );
           result.themes.push(theme);
+        } else {
+          result.warnings.push("En-tête du thème non identifié : " + entry.file + ".");
         }
       } catch {
         result.warnings.push(`Thème non lisible : ${entry.file}.`);
