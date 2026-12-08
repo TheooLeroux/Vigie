@@ -175,13 +175,17 @@ test("Versions o2switch : WordPress est inventorié depuis cPanel même sans son
   const folders = new Map([
     [`${root}/wp-content/plugins`, [file("catalogue.php")]],
     [`${root}/wp-content/mu-plugins`, [file("custom.php"), file("vigie-observer.php")]],
-    [`${root}/wp-content/themes`, [{ file: "exemple", type: "dir", size: 0 }]],
+    [`${root}/wp-content/themes`, [
+      { file: "exemple", type: "dir", size: 0 },
+      { file: "theme-local", type: "dir", size: 0 },
+    ]],
   ]);
   const contents = new Map([
     [`${root}/wp-includes/version.php`, "<?php\n$wp_version = '6.9.4';"],
     [`${root}/wp-content/plugins/catalogue.php`, "<?php /* Plugin Name: Catalogue\n * Version: 2.3.4 */"],
     [`${root}/wp-content/mu-plugins/custom.php`, "<?php\n// Script local sans en-tête."],
     [`${root}/wp-content/themes/exemple/style.css`, "/* Theme Name: Exemple\n * Version: 1.2.3 */"],
+    [`${root}/wp-content/themes/theme-local/style.css`, "/* Thème local sans en-tête WordPress. */"],
   ]);
   const calls = t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
     const url = new URL(input);
@@ -200,14 +204,19 @@ test("Versions o2switch : WordPress est inventorié depuis cPanel même sans son
   const key = `production:versions:o2switch:1:${site.id}`;
   const report = (await readCatalogReports<Record<string, any>>([key])).get(key);
   assert.equal(report?.application.version, "6.9.4");
+  assert.equal(report?.version, 2);
   assert.equal(report?.wordpress.source, "cpanel-files");
   assert.deepEqual(report?.wordpress.plugins, [
     { file: "catalogue.php", name: "Catalogue", version: "2.3.4" },
     { file: "custom.php", name: "custom.php", version: null },
   ]);
-  assert.deepEqual(report?.wordpress.themes, [{ file: "exemple/style.css", name: "Exemple", version: "1.2.3" }]);
+  assert.deepEqual(report?.wordpress.themes, [
+    { file: "exemple/style.css", name: "Exemple", version: "1.2.3" },
+    { file: "theme-local/style.css", name: "theme-local", version: null },
+  ]);
   assert.equal(report?.wordpress.runtime, null);
   assert.ok(report?.issues.includes("custom.php : version non déclarée."));
+  assert.ok(report?.issues.includes("theme-local/style.css : version non déclarée."));
   assert.equal(readHeader("/* Plugin Name: Exemple\r\n * Version: \r\n * Requires PHP: 8.2 */", "Version"), null);
 
   const secondRun = await collectO2switchProductionVersions();

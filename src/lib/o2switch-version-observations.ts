@@ -14,6 +14,7 @@ import { mapConcurrent } from "./updates/planning";
 
 const keyPrefix = "production:versions:o2switch:1:";
 const lifetime = 60 * 60_000;
+const reportVersion = 2;
 
 function isProductionApplication(site: HostingInstallationView): site is HostingInstallationView & { project: NonNullable<HostingInstallationView["project"]> } {
   return site.project?.lifecycle === "active" && isAddableInstallation(site.kind) &&
@@ -37,9 +38,9 @@ export async function collectO2switchProductionVersions(projectId?: string) {
       const release = await claimHostingObservation(key);
       if (!release) return "deferred";
       try {
-        const fresh = await readCatalogReports<{ projectId: string; documentRoot: string; application: { version: string } | null }>([key], new Date().toISOString());
+        const fresh = await readCatalogReports<{ version: number; projectId: string; documentRoot: string; application: { version: string } | null }>([key], new Date().toISOString());
         const previous = fresh.get(key);
-        if (previous?.projectId === site.project.id && previous.documentRoot === site.documentRoot &&
+        if (previous?.version === reportVersion && previous.projectId === site.project.id && previous.documentRoot === site.documentRoot &&
           (previous.application?.version ?? null) === site.version) return "deferred";
         const checkedAt = new Date().toISOString();
         const collection = await withHostingCredentials(site.connectionId, async credentials => {
@@ -65,7 +66,7 @@ export async function collectO2switchProductionVersions(projectId?: string) {
           ? wordpressVersions(collection.wordpress, current)
           : { application, ...collection };
         const report = {
-          installationId: site.id, projectId: project.id, documentRoot: site.documentRoot,
+          version: reportVersion, installationId: site.id, projectId: project.id, documentRoot: site.documentRoot,
           checkedAt, ...versions,
         };
         await (await hostingStorage()).prepare(`INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?)

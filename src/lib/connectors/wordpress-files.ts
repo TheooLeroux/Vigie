@@ -20,8 +20,9 @@ export function componentFromHeader(
   file: string,
   kind: "plugin" | "theme",
   mustUse = false,
+  fallbackName = mustUse ? file : null,
 ): WordPressComponent | null {
-  const name = readHeader(source, kind === "plugin" ? "Plugin Name" : "Theme Name") ?? (mustUse ? file : null);
+  const name = readHeader(source, kind === "plugin" ? "Plugin Name" : "Theme Name") ?? fallbackName;
   if (!name) return null;
   return {
     file,
@@ -167,7 +168,7 @@ export async function collectWordPressFiles(
             posix.join(dir, entry.file),
             "style.css",
           ),
-          theme = componentFromHeader(text, entry.file + "/style.css", "theme");
+          theme = componentFromHeader(text, entry.file + "/style.css", "theme", false, catalogTransport ? null : entry.file);
         if (theme) {
           if (catalogTransport && !theme.template && theme.updateOrigin !== "external")
             Object.assign(
