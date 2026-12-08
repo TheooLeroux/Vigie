@@ -7,6 +7,8 @@ import { currentWatch, filterSecurityWatch, severityLabels, type SecurityWatch, 
 import { useProjectRealtime } from "./project-realtime";
 import { formatDate, OutLink } from "./ui";
 import "./security-watch.css";
+import { ActionsAvailability } from "./actions-availability";
+import { WordPressWatchSummary } from "./wordpress-watch-summary";
 
 const visibleFindings = 10;
 const visibleServices = 3;
@@ -211,6 +213,17 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
           </div>}
         </> : <p className="watch-empty">{searching ? "Aucune faille réglée ne correspond à cette recherche." : "Aucune correction confirmée dans l’historique suivi."}</p>}
       </section>
+      {watch.actionsAvailability && <section className="panel watch-panel"><header>
+        <h2>Disponibilité de Vigie</h2>
+        <ActionsAvailability report={watch.actionsAvailability} />
+      </header></section>}
+      {!!watch.wordpressProjects?.length && <details className="panel watch-panel watch-wordpress">
+        <summary>Surveillance WordPress · {watch.wordpressProjects.length} projet(s)</summary>
+        {watch.wordpressProjects.map(report => <section key={report.project.id}>
+          <h3><a href={`/?project=${encodeURIComponent(report.project.id)}`}>{report.project.name}</a></h3>
+          <WordPressWatchSummary report={report} />
+        </section>)}
+      </details>}
       <section className="panel watch-panel" aria-labelledby="watch-recent">
         <header>
           <h2 id="watch-recent">Derniers avis publics</h2>

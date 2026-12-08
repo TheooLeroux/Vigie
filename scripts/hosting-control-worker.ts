@@ -11,12 +11,17 @@ import { readWorkerMaintenancePlan, refreshWorkerMaintenanceCache } from "./main
 
 async function refreshWordPressObservations(installationIds?: readonly string[]) {
   const projectId = process.env.VIGIE_CONTROL_PROJECT_ID;
+  const directSites = new Set((process.env.VIGIE_WORDPRESS_DIRECT_INSTALLATIONS ?? "").split(",").map(id => id.trim()));
   const connections = (await hostingConnections()).filter(connection => connection.configured);
   const sites = (await Promise.all(connections.map(async connection => (await hostingDiscovery(connection.id)).installations)))
     .flat().filter(site => site.project?.lifecycle === "active" && (!projectId || site.project.id === projectId) &&
       (installationIds ? installationIds.includes(site.id) && wordpressInventoryRetryAt(site.inventory) <= Date.now() && !site.ignored && !site.missingSince && site.observerConfigured && site.kind === "wordpress" : wordpressObservationNeedsRefresh(site)));
   const results = await mapConcurrent(sites, 3, async site => {
-    try { return await refreshWordPressWeb({ remoteId: site.id }); }
+    try {
+      return await refreshWordPressWeb({
+        remoteId: site.id, projectId: site.project!.id, connectionId: site.connectionId, root: site.documentRoot,
+      }, { directFirst: directSites.has(site.id) });
+    }
     catch { return "failed" as const; }
   });
   return { checked: results.filter(r => r === "checked").length, failed: results.filter(r => r === "failed" || r === "opened").length,

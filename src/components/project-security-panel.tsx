@@ -5,6 +5,8 @@ import { coverageLabels, projectSecurity, type ProjectVulnerability } from "@/li
 import type { ProjectHealth } from "@/lib/project-health";
 import type { ProjectDetail } from "@/lib/types";
 import type { UpdateState } from "@/lib/updates/types";
+import { wordpressWatchProject } from "@/lib/wordpress-watch";
+import { WordPressWatchSummary } from "./wordpress-watch-summary";
 
 const severityLabels = { critical: "Critique", high: "Élevée", moderate: "Modérée", low: "Faible", unknown: "Non classée" };
 const usageLabels = { runtime: "Dépendance de production", build: "Développement / construction", unknown: "Usage à qualifier" };
@@ -87,6 +89,7 @@ function Findings({ items, explain }: { items: ProjectVulnerability[]; explain?:
 
 export function ProjectSecurityPanel({ detail, updates, health, unavailable = false, updateActionRef }: { detail: ProjectDetail; updates?: UpdateState | null; health: ProjectHealth; unavailable?: boolean; updateActionRef?: Ref<HTMLDivElement> }) {
   const security = projectSecurity(detail, updates, health);
+  const wordpress = wordpressWatchProject(detail, security.services);
   const explain = projectRemediation(detail, updates);
   const historical = security.lastKnown;
   const hasAlerts = security.count > 0 || security.signals.length > 0 || security.alerts.length > 0 || security.buildAudits.some(({ audit }) => audit.counts.total);
@@ -108,6 +111,7 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
     </p>)}
     {!!detail.unavailableProviders?.length && <p className="security-coverage-note">Relevés indisponibles pour {detail.unavailableProviders.map(provider => ({ vercel: "Vercel", railway: "Railway", o2switch: "o2switch" }[provider])).join(", ")}.</p>}
     {!security.known && <p className="security-coverage-note">Couverture partielle ou indisponible : les composants non analysés restent à vérifier.</p>}
+    {wordpress && <details className="health-details"><summary>Surveillance WordPress</summary><WordPressWatchSummary report={wordpress} /></details>}
     {security.count > 0 && <Findings items={security.vulnerabilities} explain={explain} />}
     {historical && <div className="security-history"><p><strong>{historical.count} vulnérabilité(s)</strong> relevée(s) lors des derniers contrôles enregistrés.</p><small>Contrôles du {date(historical.checkedAt)}{historical.latestCheckedAt !== historical.checkedAt ? ` au ${date(historical.latestCheckedAt)}` : ""} · {historical.analyzedServices}/{historical.totalServices} service(s) analysé(s){historical.partial ? " · périmètre partiel" : ""}.</small><p>Ces résultats restent consultables, mais ne confirment pas l’état actuel.</p><details className="health-details"><summary>Voir le dernier rapport enregistré</summary>{historical.vulnerabilities.length > 0 ? <Findings items={historical.vulnerabilities} /> : <p>Aucune vulnérabilité n’avait été signalée dans le périmètre de ces contrôles.</p>}{historical.signals.length > 0 && <><h3>Signalements à confirmer dans ce rapport</h3><Findings items={historical.signals} /></>}</details></div>}
     {(security.signals.length > 0 || security.alerts.length > 0) && <details className="health-details security-secondary">

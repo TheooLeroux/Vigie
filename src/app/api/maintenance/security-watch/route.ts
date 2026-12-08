@@ -4,7 +4,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { ApiError, assertLocal, errorResponse } from "@/lib/http";
 import { claimScheduledMaintenance } from "@/lib/scheduled-maintenance";
 import { productionMaintenanceCache } from "@/lib/scheduled-maintenance-cache";
-import { refreshSecurityWatchSnapshot } from "@/lib/security-watch-cache";
+import { maintainSecurityWatchFallback } from "@/lib/security-watch-cache";
 import { githubRequest, updateRunner } from "@/lib/updates/github";
 import { maintenanceHasWork } from "@/lib/maintenance-plan";
 import { auditProductionRouting } from "@/lib/production-routing";
@@ -72,7 +72,7 @@ export async function GET(request: Request) {
     }
     const [dispatch, cache, builds, routing] = await Promise.allSettled([
       dispatchSecurityControls(),
-      refreshSecurityWatchSnapshot(AbortSignal.timeout(85_000)),
+      maintainSecurityWatchFallback(AbortSignal.timeout(85_000)),
       reconcileDependencyBuilds(),
       refreshProductionRouting(),
     ]);

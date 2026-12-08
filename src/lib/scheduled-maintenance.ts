@@ -61,8 +61,11 @@ export async function successfulPrimaryCycle(
     const age = Date.now() - startedAt;
     // A project-scoped or installation-scoped dispatch can share the title.
     // Only a run that actually covered the fleet is sufficient evidence.
-    return age >= 0 && age < windowMs && Array.isArray(jobs) &&
-      cycleJobs.every(name => jobs.some(job => job?.name === name && job.conclusion === "success"))
+    if (!Array.isArray(jobs)) return null;
+    const succeeded = (name: string) => jobs.some(job => job?.name === name && job.conclusion === "success");
+    const selectedCycle = succeeded("plan-controls") && succeeded("publish") &&
+      jobs.every(job => job?.conclusion === "success" || job?.conclusion === "skipped");
+    return age >= 0 && age < windowMs && (selectedCycle || cycleJobs.every(succeeded))
       ? { id: latest.id, attempt: latest.run_attempt, startedAt } : null;
   } catch {
     return null;

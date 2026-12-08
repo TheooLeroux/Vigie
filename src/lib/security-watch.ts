@@ -143,6 +143,8 @@ export function rankSecurityWatch(advisories: PublicAdvisory[], findings: Projec
 }
 
 export type SecurityWatch = Omit<ReturnType<typeof rankSecurityWatch>, "resolved"> & {
+  wordpressProjects?: import("./wordpress-watch").WordPressWatchProject[];
+  actionsAvailability?: import("./availability-pilot").PilotAvailability;
   resolved?: WatchItem[];
   expiredDetections?: boolean;
   feedCheckedAt: string | null;

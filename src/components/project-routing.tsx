@@ -3,6 +3,7 @@ import { formatDate } from "./ui";
 import type { ProjectRoutingReport } from "@/lib/production-routing";
 
 import { productionProviderLabels } from "@/lib/production-observation";
+import { ActionsAvailability } from "./actions-availability";
 
 export function ProjectRouting({ report }: { report?: ProjectRoutingReport | null }) {
   if (!report) return null;
@@ -18,5 +19,6 @@ export function ProjectRouting({ report }: { report?: ProjectRoutingReport | nul
     {!!report.held?.length && <p>{report.held.length} ancien(s) rattachement(s) écarté(s) du suivi de production.</p>}
     {report.provider === "shopify" && <p>Couverture de sécurité Shopify indisponible.</p>}
     <small>Relevé du {formatDate(report.checkedAt)}</small>
+    {report.actionsAvailability && <ActionsAvailability report={report.actionsAvailability} />}
   </section>;
 }

@@ -46,6 +46,17 @@
 .watch-panel {
   overflow-wrap: anywhere;
 }
+.watch-wordpress {
+  padding: 14px clamp(14px, 3vw, 24px);
+}
+.watch-wordpress > section, .wp-watch-summary > div {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding-top: 8px;
+}
+.wp-watch-summary p {
+  margin-block: 4px;
+}
 .watch-panel > header, .watch-advisory, .watch-empty, .watch-list-footer {
   padding: 13px clamp(14px, 2.4vw, 23px);
 }
