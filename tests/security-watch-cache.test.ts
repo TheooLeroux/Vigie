@@ -147,6 +147,14 @@ test("Le secours GitHub passe son tour uniquement si le dernier cycle récent a 
     });
   assert.equal(await check([completed]), true);
   assert.equal(await check([completed], fleet.slice(1)), false);
+  const selected = [
+    { name: "plan-controls", conclusion: "success" },
+    { name: "observations", conclusion: "skipped" },
+    { name: "publish", conclusion: "success" },
+  ];
+  assert.equal(await check([completed], selected), true);
+  assert.equal(await check([completed], selected.slice(0, -1)), false);
+  assert.equal(await check([completed], [...selected, { name: "wordpress-observations", conclusion: "failure" }]), false);
   assert.equal(await check([completed], [...fleet.slice(1), { ...fleet[0], conclusion: "skipped" }]), false);
   assert.equal(await check([{ ...completed, created_at: new Date(Date.now() - 600_000).toISOString() }]), false);
   assert.equal(await check([completed, {

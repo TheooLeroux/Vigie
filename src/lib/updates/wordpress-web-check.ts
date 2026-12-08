@@ -33,14 +33,14 @@ async function requireWebCheckSite(installationId: string, expected?: WebCheckTa
   return { ...site, project: site.project };
 }
 
-export async function runWordPressWebCheck(input: WebCheck, expected?: WebCheckTarget) {
+export async function runWordPressWebCheck(input: WebCheck, expected?: WebCheckTarget, directWorker = false) {
   const site = await requireWebCheckSite(input.installationId, expected);
   const project = await requireProject(site.project.id, "live");
   const routing = await readProjectRouting(project.id, project.url);
   if (routing?.held?.includes(`o2switch:${site.id}`))
     return { ok: false as const, installationId: site.id, outcome: "deferred" as const };
   const binding = { remoteId: site.id, projectId: site.project.id, connectionId: site.connectionId, root: site.documentRoot };
-  const collected = await collectHostingInventories(site.connectionId, fetch, fetch, site.id, undefined, { readOnlyProjectId: site.project.id, origin: "workflow" });
+  const collected = await collectHostingInventories(site.connectionId, fetch, fetch, site.id, undefined, { readOnlyProjectId: site.project.id, origin: "workflow", directWorker });
   const fresh = (await requireWebCheckSite(site.id, binding)).inventory;
   if (collected.deferred || collected.failed) {
     return { ok: false as const, installationId: site.id, outcome: collected.deferred ? "deferred" as const : collected.opened ? "opened" as const : "known" as const };
@@ -50,16 +50,28 @@ export async function runWordPressWebCheck(input: WebCheck, expected?: WebCheckT
 }
 
 /** WordPress observations go through Vigie when runner IPs are filtered. */
-export async function refreshWordPressWeb(target: WebCheckTarget) {
+export async function refreshWordPressWeb(target: WebCheckTarget, options: { directFirst?: boolean } = {}) {
   const origin = process.env.VIGIE_WORDPRESS_CONTROL_URL;
+  const input = wordpressWebCheckBody.parse({ installationId: target.remoteId, action: "observe" });
+  if (origin && options.directFirst) {
+    try {
+      const result = await runWordPressWebCheck(input, target, true);
+      if (result.ok) console.log("Inventaire WordPress collecté directement par le runner.");
+      return result.outcome ?? "checked";
+    } catch (error) {
+      // Stale authorization or changed linkage must not be retried through the relay.
+      if (error instanceof ApiError && error.status === 409) throw error;
+      console.warn("Inventaire direct indisponible. Reprise via le relais Vigie.");
+    }
+  }
   if (!origin) {
-    const result = await runWordPressWebCheck({ installationId: target.remoteId, action: "observe" }, target);
+    const result = await runWordPressWebCheck(input, target);
     return result.outcome ?? "checked";
   }
   const base = new URL(origin);
   if (base.protocol !== "https:" || base.username || base.password || (base.port && base.port !== "443")) throw new ApiError("Adresse du contrôle web Vigie invalide.");
   if ("projectId" in target) await requireWebCheckSite(target.remoteId, target);
-  const body = JSON.stringify(wordpressWebCheckBody.parse({ installationId: target.remoteId, action: "observe" })), timestamp = String(Math.floor(Date.now() / 1000));
+  const body = JSON.stringify(input), timestamp = String(Math.floor(Date.now() / 1000));
   const response = await fetch(new URL("/api/maintenance/wordpress", base), { method: "POST", headers: { "Content-Type": "application/json", "X-Vigie-Time": timestamp, "X-Vigie-Signature": wordpressWebSignature(body, timestamp) }, body, redirect: "error", signal: AbortSignal.timeout(180_000) });
   if (!response.ok) throw new ApiError("Le contrôle web depuis Vigie n’a pas pu être confirmé. Aucune nouvelle modification autorisée.", 502);
   const bodyResult = await response.json();

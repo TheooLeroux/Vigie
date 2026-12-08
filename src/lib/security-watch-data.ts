@@ -9,12 +9,13 @@ import { lastRecordedSecurity, projectSecurity } from "./project-security";
 import { rankSecurityWatch, type ProjectFinding, type SecurityWatch } from "./security-watch";
 import { railwayRuntimeDeployments } from "./railway-status";
 import type { Project, Service, Workspace } from "./types";
+import { wordpressWatchProject } from "./wordpress-watch";
 
 async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
   const workspaceProjects = await list<Project>("projects", workspace);
   const projects = workspaceProjects.filter(project => project.lifecycle === "active");
   const activeProjects = new Set(projects.map(project => project.id));
-  if (!projects.length) return { projects: 0, fullyCovered: 0, findings: [], scans: [], activeProjects };
+  if (!projects.length) return { projects: 0, fullyCovered: 0, findings: [], scans: [], activeProjects, wordpressProjects: [], actionsAvailability: undefined };
   const [batch, services] = await Promise.all([
     readProjectObservationBatch(projects, workspaceProjects, signal),
     list<Service>("services", workspace),
@@ -82,7 +83,7 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
         if (image && !image.error && monitored.has(target.id)) scans.push({ projectId: project.id, targetId: target.id,
           key: JSON.stringify([...scope, "railpack-image", image.check.tool]), check: image.check, complete: true });
       }
-      return { known: security.known, scans, findings: [
+      return { known: security.known, scans, wordpress: wordpressWatchProject(detail, security.services), findings: [
         ...current.map(finding => searchable(finding)),
         ...historical.map(finding => searchable(finding, true)),
       ] };
@@ -95,7 +96,16 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
     throw new Error("Les relevés de sécurité du parc sont indisponibles.");
   }
   return { projects: projects.length, fullyCovered: results.filter(result => result?.known).length, findings: results.flatMap(result => result?.findings ?? []),
-    scans: results.flatMap(result => result?.scans ?? []), activeProjects };
+    scans: results.flatMap(result => result?.scans ?? []), activeProjects,
+    wordpressProjects: projects.flatMap((project, index) => {
+      const report = results[index]?.wordpress;
+      if (report) return [report];
+      const detail = batch.get(project.id)?.detail;
+      const partial = detail && wordpressWatchProject(detail, []);
+      return partial ? [partial] : [];
+    }),
+    actionsAvailability: [...batch.values()].map(item => item.detail.routing?.actionsAvailability).find(Boolean),
+  };
 }
 
 export async function securityWatch(workspace: Workspace, signal: AbortSignal, previous: ProjectFinding[] = []): Promise<SecurityWatch & { tracking: ProjectFinding[] }> {
@@ -109,6 +119,8 @@ export async function securityWatch(workspace: Workspace, signal: AbortSignal, p
   });
   return {
     ...watch,
+    ...(park?.wordpressProjects.length && { wordpressProjects: park.wordpressProjects }),
+    ...(park?.actionsAvailability && { actionsAvailability: park.actionsAvailability }),
     tracking: findings,
     feedCheckedAt: recent?.checkedAt ?? null,
     coverage: park && { projects: park.projects, fullyCovered: park.fullyCovered },

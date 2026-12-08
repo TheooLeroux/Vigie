@@ -1,4 +1,5 @@
 import { list, log, transaction } from "./db";
+import { pilotAvailabilityKey, pilotOrigin, type PilotAvailability } from "./availability-pilot";
 import { projectHostingInstallationsByProject } from "./hosting-discovery";
 import { claimHostingObservation, hostingStorage, readCatalogReports } from "./hosting-storage";
 import { observationIsFresh, wordpressObservationLifetime } from "./observation-freshness";
@@ -23,6 +24,7 @@ type Assignment = {
 };
 
 export type ProjectRoutingReport = {
+  actionsAvailability?: PilotAvailability;
   host: string;
   checkedAt: string;
   availability: "available" | "protected" | "unavailable" | "unknown";
@@ -88,11 +90,17 @@ export function productionRouting(project: Pick<Project, "id" | "url">, publicSi
 }
 
 export async function readProjectRoutings(projects: Pick<Project, "id" | "url">[]) {
-  const records = await readCatalogReports<ProjectRoutingReport>(projects.map(project => reportKey(project.id)));
+  const keys = projects.map(project => reportKey(project.id));
+  const pilot = projects.find(project => URL.parse(project.url)?.href === pilotOrigin + "/");
+  if (pilot) keys.push(pilotAvailabilityKey);
+  const records = await readCatalogReports<ProjectRoutingReport | PilotAvailability>(keys);
   const reports = new Map<string, ProjectRoutingReport>();
   for (const project of projects) {
     const report = records.get(reportKey(project.id));
-    if (report && report.host === URL.parse(project.url)?.hostname) reports.set(project.id, report);
+    if (report && "host" in report && report.host === URL.parse(project.url)?.hostname) {
+      const sample = project.id === pilot?.id ? records.get(pilotAvailabilityKey) : undefined;
+      reports.set(project.id, sample && "titleMatches" in sample ? { ...report, actionsAvailability: sample } : report);
+    }
   }
   return reports;
 }

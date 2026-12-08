@@ -48,12 +48,38 @@ jobs:
         run: node --import tsx scripts/scheduled-maintenance-gate.ts
         env:
           DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+  plan-controls:
+    needs: scheduled-gate
+    if: ${{ !cancelled() && needs.scheduled-gate.result != 'failure' && needs.scheduled-gate.outputs.run != 'false' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name != 'deployment_status' || (github.event.deployment_status.state == 'success' && github.event.deployment.environment != 'vigie-maintenance')) }}
+    environment: vigie-maintenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      observations: ${{ steps.select.outputs.observations }}
+      providers: ${{ steps.select.outputs.providers }}
+      wordpress: ${{ steps.select.outputs.wordpress }}
+      hosting_security: ${{ steps.select.outputs.hosting_security }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Sélectionner les branches de travail du cycle
+        id: select
+        run: node --import tsx scripts/select-maintenance-jobs.ts
+        env:
+          VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
+          VIGIE_CONTROL_PROJECT_ID: ${{ inputs.project_id }}
   wordpress-security:
-    needs: [scheduled-gate, wordpress-observations]
+    needs: [plan-controls, wordpress-observations]
     concurrency:
       group: wordpress-security-scan
       cancel-in-progress: false
-    if: ${{ !cancelled() && needs.scheduled-gate.result != 'failure' && needs.scheduled-gate.outputs.run != 'false' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name != 'deployment_status' || (github.event.deployment_status.state == 'success' && github.event.deployment.environment != 'vigie-maintenance')) }}
+    if: ${{ !cancelled() && needs.plan-controls.result == 'success' && needs.plan-controls.outputs.hosting_security == 'true' }}
     environment: vigie-maintenance
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -91,18 +117,18 @@ jobs:
           VIGIE_CONTROL_PROJECT_ID: ${{ inputs.project_id }}
           VIGIE_CONTROL_FORCE: ${{ github.event_name == 'push' || github.event_name == 'deployment_status' || inputs.project_id != '' }}
   observations:
-    needs: scheduled-gate
+    needs: plan-controls
     concurrency:
       group: ${{ matrix.provider == 'o2switch' && 'hosting-discovery-o2switch' || format('hosting-observation-{0}', matrix.provider) }}
       cancel-in-progress: false
-    if: ${{ inputs.project_id == '' && !cancelled() && needs.scheduled-gate.result != 'failure' && needs.scheduled-gate.outputs.run != 'false' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name != 'deployment_status' || (github.event.deployment_status.state == 'success' && github.event.deployment.environment != 'vigie-maintenance')) }}
+    if: ${{ needs.plan-controls.outputs.observations != '' && needs.plan-controls.outputs.observations != '[]' }}
     environment: vigie-maintenance
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        provider: [vercel, railway, o2switch]
+        provider: ${{ fromJSON(needs.plan-controls.outputs.observations || '[]') }}
     env:
       DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
       VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
@@ -119,11 +145,11 @@ jobs:
       - name: Relever les projets et installations
         run: node --import tsx scripts/hosting-control-worker.ts
   wordpress-observations:
-    needs: scheduled-gate
+    needs: plan-controls
     concurrency:
       group: hosting-observation-o2switch
       cancel-in-progress: false
-    if: ${{ !cancelled() && needs.scheduled-gate.result != 'failure' && needs.scheduled-gate.outputs.run != 'false' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name != 'deployment_status' || (github.event.deployment_status.state == 'success' && github.event.deployment.environment != 'vigie-maintenance')) }}
+    if: ${{ needs.plan-controls.outputs.wordpress == 'true' }}
     environment: vigie-maintenance
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -137,12 +163,6 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
         id: dependencies
-      - name: Actualiser les avis publics pour le dashboard
-        if: inputs.project_id == ''
-        run: node --import tsx scripts/public-advisories-worker.ts
-        env:
-          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
-          GITHUB_TOKEN: ${{ github.token }}
       - name: Renouveler les inventaires WordPress en lecture seule
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: node --import tsx scripts/hosting-control-worker.ts --wordpress-observations
@@ -152,12 +172,13 @@ jobs:
           VIGIE_CONTROL_PROVIDER: o2switch
           VIGIE_CONTROL_PROJECT_ID: ${{ inputs.project_id }}
           VIGIE_WORDPRESS_CONTROL_URL: https://vigie-azure.vercel.app
+          VIGIE_WORDPRESS_DIRECT_INSTALLATIONS: ${{ vars.VIGIE_WORDPRESS_DIRECT_INSTALLATIONS }}
   providers:
-    needs: [observations, scheduled-gate]
+    needs: [observations, plan-controls]
     concurrency:
       group: hosting-control-${{ matrix.provider }}-${{ inputs.project_id || 'fleet' }}
       cancel-in-progress: false
-    if: ${{ !cancelled() && (needs.observations.result != 'skipped' || (github.event_name == 'workflow_dispatch' && inputs.project_id != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.scheduled-gate.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.plan-controls.result == 'success' && needs.plan-controls.outputs.providers != '' && needs.plan-controls.outputs.providers != '[]' }}
     environment: vigie-maintenance
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -174,7 +195,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [vercel, railway]
+        provider: ${{ fromJSON(needs.plan-controls.outputs.providers || '[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -196,3 +217,50 @@ jobs:
       - name: Analyser les failles et vérifier les mises à jour du parc
         if: ${{ !cancelled() && steps.scanners.outcome == 'success' }}
         run: node --import tsx scripts/automatic-control-worker.ts
+
+  public-availability:
+    needs: plan-controls
+    if: needs.plan-controls.result == 'success' && inputs.project_id == '' && vars.VIGIE_AVAILABILITY_ACTIONS == 'vigie'
+    environment: vigie-maintenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Vérifier la disponibilité publique du site témoin
+        run: node --import tsx scripts/public-availability-worker.ts
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+  publish:
+    needs: [plan-controls, wordpress-security, wordpress-observations, observations, providers, public-availability]
+    if: ${{ !cancelled() && needs.plan-controls.result == 'success' && inputs.project_id == '' }}
+    environment: vigie-maintenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        id: dependencies
+      - name: Actualiser les avis publics
+        run: node --import tsx scripts/public-advisories-worker.ts
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Publier le bilan du parc dans Vigie
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: node --import tsx scripts/publish-security-watch.ts
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+          VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}

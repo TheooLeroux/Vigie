@@ -81,7 +81,7 @@ export async function collectHostingInventories(
   catalogTransport: typeof fetch = fetch,
   installationId?: string,
   resolveDns = lookup,
-  options: { readOnlyProjectId?: string; origin?: "workflow" | "background" } = {},
+  options: { readOnlyProjectId?: string; origin?: "workflow" | "background"; directWorker?: boolean } = {},
 ) {
   const scope = options.readOnlyProjectId && installationId ? installationId : connectionId;
   const discovery = await hostingDiscovery(connectionId);
@@ -147,7 +147,11 @@ export async function collectHostingInventories(
             try {
               if (observer) {
                 try {
-                  snapshot = await collectObserver(url!, item.documentRoot, secret!, transport, resolveDns);
+                  snapshot = await collectObserver(url!, item.documentRoot, secret!, transport, resolveDns, false,
+                    options.directWorker ? { refresh: false, signal: AbortSignal.timeout(45_000) } : undefined);
+                  if (options.directWorker && snapshot.collectionMode === "early") {
+                    throw new ApiError("Inventaire direct incomplet.");
+                  }
                 } catch (error) {
                   // A database registration does not prove that a restored site still has our file.
                   // Repair only linked active sites; ownership/hash checks still apply before writing.
@@ -168,6 +172,8 @@ export async function collectHostingInventories(
               if (snapshot.source === "wordpress-observer") snapshot = await refreshExpiredWordPressCatalogs(snapshot, catalogTransport);
               snapshot = await enrichPhpRelease(snapshot, catalogTransport);
             } catch (e) {
+              // The relay owns the failure record when a direct attempt can still be recovered.
+              if (options.directWorker) throw e;
               const message = e instanceof ApiError ? e.message : "La collecte a échoué. Le dernier inventaire est conservé.";
               await transaction(async () => {
                 const current = await assertCurrent(item);
