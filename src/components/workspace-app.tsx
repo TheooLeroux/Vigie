@@ -1084,7 +1084,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
           </div>
         </header>
         <main className="main-content">
-          {(view === "sites" || view === "clients") && <ProjectRealtimeStatus />}
+          {(view === "sites" || view === "clients" || view === "security") && <ProjectRealtimeStatus />}
           {error && !selected && (
             <div className="error-banner" role="alert">
               {error}

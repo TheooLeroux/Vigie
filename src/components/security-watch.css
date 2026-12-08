@@ -4,13 +4,11 @@
   min-width: 0;
 }
 .watch-header { display: grid; gap: 14px; min-width: 0; }
-.watch-toolbar, .watch-sync {
+.watch-toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-.watch-toolbar {
   justify-content: space-between;
 }
 .watch-toolbar h1 {
@@ -19,7 +17,6 @@
   letter-spacing: -.04em;
   line-height: 1.15;
 }
-.watch-sync { gap: 12px; }
 .fleet-bar {
   display: flex;
   align-items: center;
@@ -144,9 +141,6 @@
 @container (max-width: 480px) {
   .watch-list { grid-template-columns: minmax(0,1fr); }
   .watch-summary { min-height: 0; }
-}
-@media (max-width: 650px) {
-  .watch-sync { width: 100%; justify-content: space-between; }
 }
 @media (pointer: coarse) {
   .watch-affected li a { display: inline-flex; align-items: center; min-height: 44px; }

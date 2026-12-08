@@ -5,6 +5,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { projectRealtimeSql } from "../src/lib/project-realtime-query";
 import { changedProjects, hasProjectChanges } from "../src/lib/project-realtime";
+import { fleetAvailabilityKey } from "../src/lib/fleet-availability";
 import { securityWatchSnapshotKey } from "../src/lib/security-watch";
 
 test("PostgreSQL : événements de workers, rapports Railway sans sources, suppression et révocation", { skip: !process.env.VIGIE_UPDATES_TEST_DATABASE_URL }, async () => {
@@ -39,6 +40,12 @@ test("PostgreSQL : événements de workers, rapports Railway sans sources, suppr
     const beforeDelete = await read();
     await db.query("DELETE FROM wordpress_catalog WHERE cache_key LIKE 'control:report:%'");
     assert.deepEqual(changedProjects(beforeDelete, await read()).projects, ["second"]);
+    const availability = (second: string) => JSON.stringify({ projects: [{ id: "first", state: "ok" }, { id: "second", state: second }] });
+    await db.query("INSERT INTO wordpress_catalog VALUES ($1,$2,'2099-01-01')", [fleetAvailabilityKey, availability("ok")]);
+    const available = await read();
+    assert.deepEqual(available.filter(row => row.key.startsWith("availability:")).map(row => row.project_id).sort(), ["first", "second"]);
+    await db.query("UPDATE wordpress_catalog SET data=$2 WHERE cache_key=$1", [fleetAvailabilityKey, availability("error")]);
+    assert.deepEqual(changedProjects(available, await read()).projects, ["second"]);
     const beforeWatch = await read();
     const revision = "2099-01-01T00:00:00.000Z";
     await db.query("INSERT INTO wordpress_catalog VALUES ($1,'{ \"detected\": [] }',$2)", [securityWatchSnapshotKey, revision]);

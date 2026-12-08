@@ -10,7 +10,13 @@ export const useProjectRealtime = () => useContext(Context);
 
 export function ProjectRealtime({ children }: { children: React.ReactNode }) {
   const listeners = useRef(new Set<Listener>());
-  const subscribe = useCallback((listener: Listener) => { listeners.current.add(listener); return () => { listeners.current.delete(listener); }; }, []);
+  const lastWatchRevision = useRef<string | null | undefined>(undefined);
+  const subscribe = useCallback((listener: Listener) => {
+    listeners.current.add(listener);
+    // A view can mount after the initial live snapshot was delivered.
+    if (lastWatchRevision.current !== undefined) listener({ ...emptyProjectChange(), watch: true, watchRevision: lastWatchRevision.current });
+    return () => { listeners.current.delete(listener); };
+  }, []);
   const [status, setStatus] = useState<Status>("connecting"), [attempt, setAttempt] = useState(0);
   const reconnect = useCallback(() => setAttempt(value => value + 1), []);
   useEffect(() => {
@@ -26,6 +32,7 @@ export function ProjectRealtime({ children }: { children: React.ReactNode }) {
       clearTimeout(flushTimer); flushTimer = undefined;
       if (!active() || !navigator.onLine || document.visibilityState !== "visible" || !hasProjectChanges(pending)) return;
       const change = pending; pending = emptyProjectChange();
+      if (change.watch) lastWatchRevision.current = change.watchRevision;
       for (const listener of listeners.current) listener(change);
     }
     async function authorization() {

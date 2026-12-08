@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, CircleCheck, Folder, RefreshCw, Search, X } from "lucide-react";
+import { ChevronDown, CircleCheck, Folder, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { displayAdvisoryTitle } from "@/lib/advisory-title";
 import { createRefreshQueue } from "@/lib/project-realtime";
@@ -126,7 +126,6 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
     resolved: filterSecurityWatch(watch.resolved ?? [], query),
     recent: filterSecurityWatch(watch.recent, query),
   }, [watch, query]);
-  const refresh = useRef<() => void>(() => {});
 
   useEffect(() => {
     const controller = new AbortController();
@@ -157,20 +156,20 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
         if (!controller.signal.aborted) setBusy(false);
       }
     });
-    refresh.current = () => queue.invalidate(["watch"]);
-    refresh.current();
+    const refresh = () => queue.invalidate(["watch"]);
+    refresh();
     const unsubscribe = subscribe(change => {
       if (change.watch) {
         watchRevision = change.watchRevision;
-        refresh.current();
+        refresh();
       }
     });
-    window.addEventListener("online", refresh.current);
+    window.addEventListener("online", refresh);
     return () => {
       controller.abort();
       queue.dispose();
       unsubscribe();
-      window.removeEventListener("online", refresh.current);
+      window.removeEventListener("online", refresh);
     };
   }, [request, sessionId, subscribe]);
 
@@ -178,16 +177,11 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
     <header className="watch-header">
       <div className="watch-toolbar">
         <h1>Sécurité du parc</h1>
-        <div className="watch-sync">
-          <p aria-live="polite">{snapshot ? <>Relevé du <time dateTime={snapshot.savedAt}>{formatDate(snapshot.savedAt)}</time></> : busy ? "Chargement de la veille…" : "Veille des vulnérabilités"}</p>
-          <button type="button" className="button secondary" disabled={busy} onClick={() => refresh.current()}>
-            <RefreshCw size={15} className={busy ? "spin" : undefined} aria-hidden="true" /> Actualiser
-          </button>
-        </div>
+        <p aria-live="polite">{snapshot ? <>Relevé du <time dateTime={snapshot.savedAt}>{formatDate(snapshot.savedAt)}</time></> : busy ? "Chargement de la veille…" : "Veille des vulnérabilités"}</p>
       </div>
       {watch && <FleetObservations watch={watch} now={now} />}
     </header>
-    {error && <p className="error-banner" role="alert">{watch ? "Actualisation indisponible. Le dernier relevé reste affiché." : "La veille est indisponible. Utilisez « Actualiser » pour réessayer."}</p>}
+    {error && <p className="error-banner" role="alert">{watch ? "Actualisation indisponible. Le dernier relevé reste affiché." : "Le relevé de sécurité est indisponible."}</p>}
     {watch && matches && <>
       <div className="search-input watch-search" role="search">
         <Search size={17} aria-hidden="true" />

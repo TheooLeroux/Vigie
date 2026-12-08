@@ -15,13 +15,22 @@ WITH targets AS (
     FROM railway_service_moves WHERE next_service_id IS NOT NULL
   UNION ALL SELECT 'wordpress:' || id, project_id FROM hosting_installations
   UNION ALL SELECT 'hosting:' || id, project_id FROM hosting_installations
+),
+-- The live query service accepts scalar JSON lookups but rejects a lateral
+-- jsonb_array_elements scan. Keep a distinct revision per project.
+availability AS (
+  SELECT p.id, c.expires_at, jsonb_path_query_first(
+    CASE WHEN c.cache_key = '${fleetAvailabilityKey}' THEN c.data::jsonb END,
+    '$.projects[*] ? (@.id == $id)', jsonb_build_object('id', p.id)
+  ) AS item
+  FROM projects p JOIN wordpress_catalog c ON c.cache_key = '${fleetAvailabilityKey}'
+  WHERE p.workspace = 'live'
 ), revisions AS (
   SELECT 'authorized' AS key, NULL::text AS project_id, 'auth' AS kind, '1' AS revision
   UNION ALL SELECT cache_key, NULL, 'watch', expires_at
     FROM wordpress_catalog WHERE cache_key = '${securityWatchSnapshotKey}'
-  UNION ALL SELECT 'availability:' || (item->>'id'), item->>'id', 'detail', md5(item::text || expires_at)
-    FROM wordpress_catalog CROSS JOIN LATERAL jsonb_array_elements(data::jsonb->'projects') AS item
-    WHERE cache_key = '${fleetAvailabilityKey}'
+  UNION ALL SELECT 'availability:' || id, id, 'detail', md5(item::text || expires_at)
+    FROM availability WHERE item IS NOT NULL
   UNION ALL SELECT 'project:' || id, id, 'project', md5(data || COALESCE(client_id, '')) FROM projects WHERE workspace = 'live'
   UNION ALL SELECT 'client:' || id, NULL, 'workspace', md5(data) FROM clients WHERE workspace = 'live'
   UNION ALL SELECT c.cache_key, p.id, 'project', md5((c.data::jsonb - 'checkedAt' #- '{lastPublicProvider,checkedAt}')::text)
