@@ -60,7 +60,7 @@ export function filterSecurityWatch(items: WatchItem[], query: string) {
   const words = searchText([query]).split(" ").filter(Boolean);
   if (!words.length) return items;
   return items.flatMap(item => {
-    const advisory = searchText([item.id, ...item.aliases, item.title, ...(!item.affected.length ? item.packages : []), severityLabels[item.severity]]);
+    const advisory = searchText([item.id, ...item.aliases, item.title, displayAdvisoryTitle(item.title), ...(!item.affected.length ? item.packages : []), severityLabels[item.severity]]);
     const matches = (text: string) => words.every(word => advisory.includes(word) || text.includes(word));
     if (!item.affected.length && !item.fixedOn?.length) return matches("") ? [item] : [];
     const filterLocations = (locations: WatchLocation[]) => locations.flatMap(entry => {

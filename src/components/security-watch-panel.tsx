@@ -1,15 +1,16 @@
 "use client";
 
-import { ArrowDownWideNarrow, CircleCheck, CircleAlert, RefreshCw, ScanLine, Search, X } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { ArrowDownWideNarrow, ChevronDown, CircleCheck, RefreshCw, ScanLine, Search, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { displayAdvisoryTitle } from "@/lib/advisory-title";
+import { severityOrder } from "@/lib/vulnerability-references";
 import { createRefreshQueue } from "@/lib/project-realtime";
 import { currentWatch, filterSecurityWatch, severityLabels, type SecurityWatch, type SecurityWatchSnapshot, type WatchItem } from "@/lib/security-watch";
 import { useProjectRealtime } from "./project-realtime";
 import { formatDate, OutLink } from "./ui";
 import "./security-watch.css";
 
-const visibleFindings = 10;
-const visibleServices = 3;
+const visibleFindings = 6;
 export const securityWatchCacheKey = "vigie.security-watch.v1";
 type WatchSnapshot = SecurityWatchSnapshot & { sessionId: string; version: 2 };
 
@@ -24,50 +25,56 @@ function readWatchSnapshot(sessionId: string): WatchSnapshot | null {
 }
 
 function AffectedProjects({ locations, fixed = false, onProject }: { locations: WatchItem["affected"]; fixed?: boolean; onProject: (id: string) => void }) {
-  const [expanded, setExpanded] = useState(false);
-  const listId = useId();
-  const remaining = locations.length - visibleServices;
-  const Icon = fixed ? CircleCheck : CircleAlert;
   return <div className={`watch-affected ${fixed ? "watch-fixed" : "watch-active"}`}>
-        <strong><Icon size={14} aria-hidden="true" />{fixed ? "Réglée sur" : "Active sur"} · {locations.length}</strong>
-        <ul id={listId}>{(expanded ? locations : locations.slice(0, visibleServices)).map(({ project, targetId, service, resolvedAt }) => <li key={JSON.stringify([project.id, targetId])}>
-          <a href={`/?project=${encodeURIComponent(project.id)}`} onClick={event => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            onProject(project.id);
-          }}>{project.name}{service && service !== project.name ? ` · ${service}` : ""}</a>
-          {resolvedAt && <time dateTime={resolvedAt}> · {formatDate(resolvedAt, true)}</time>}
-        </li>)}</ul>
-        {remaining > 0 && <button type="button" className="watch-more" aria-controls={listId} aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}>{expanded ? "Réduire" : remaining === 1 ? "Voir le dernier" : `Voir les ${remaining} autres`}</button>}
+    <strong>{fixed ? "Réglée sur" : "Active sur"} · {locations.length}</strong>
+    <ul>{locations.map(({ project, targetId, service, resolvedAt }) => <li key={JSON.stringify([project.id, targetId])}>
+      <a href={`/?project=${encodeURIComponent(project.id)}`} onClick={event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        onProject(project.id);
+      }}>{project.name}{service && service !== project.name ? ` · ${service}` : ""}</a>
+      {resolvedAt && <time dateTime={resolvedAt}> · {formatDate(resolvedAt, true)}</time>}
+    </li>)}</ul>
   </div>;
 }
 
-function AdvisoryHeading({ item, resolved }: { item: WatchItem; resolved: boolean }) {
-  const { title } = item;
-  const parts = title.match(/^(.+?) — (.+)$/u) ?? title.match(/^((?:@[\w.-]+\/)?[\w.-]+):\s+(.+)$/u);
-  return <>
-    <div className="watch-row">
-      <h3>{parts?.[1] ?? title}</h3>
-      {resolved ? <span className="watch-fixed-badge"><CircleCheck size={14} aria-hidden="true" /> Réglée</span>
-        : <span className={`security-severity ${item.severity}`}>{severityLabels[item.severity]}</span>}
-      <span className="watch-meta">{[item.id, ...item.aliases].join(" · ")}</span>
-    </div>
-    {parts && <p className="watch-subtitle">{parts[2]}</p>}
-  </>;
-}
-
-function AdvisoryList({ items, resolved = false, onProject }: { items: WatchItem[]; resolved?: boolean; onProject: (id: string) => void }) {
-  return <ul className="watch-list">
-    {items.map(item => <li className="watch-advisory" key={item.id}>
-      <AdvisoryHeading item={item} resolved={resolved} />
-      {item.packages.length > 0 && <p>{item.packages.join(" · ")}</p>}
-      {item.publishedAt && <p className="watch-meta">Publié le <time dateTime={item.publishedAt}>{formatDate(item.publishedAt)}</time></p>}
-      {item.affected.length > 0 && <AffectedProjects locations={item.affected} onProject={onProject} />}
-      {!!item.fixedOn?.length && <AffectedProjects locations={item.fixedOn} fixed onProject={onProject} />}
-      {item.url && <OutLink href={item.url} className="watch-link">Consulter l’avis<span className="sr-only"> {item.id}</span></OutLink>}
-    </li>)}
-  </ul>;
+function AdvisoryList({ items, resolved = false, publicFeed = false, onProject }: {
+  items: WatchItem[]; resolved?: boolean; publicFeed?: boolean; onProject: (id: string) => void;
+}) {
+  return <ul className="watch-list">{items.map(item => {
+      const title = displayAdvisoryTitle(item.title);
+      const parts = title.match(/^(.+?) — (.+)$/u) ?? title.match(/^((?:@[\w.-]+\/)?[\w.-]+):\s+(.+)$/u);
+      const locations = resolved ? item.fixedOn ?? [] : item.affected;
+      return <li className="watch-advisory" key={item.id}>
+        <details>
+          <summary className="watch-summary">
+            <span className="watch-copy">
+              <strong>{parts?.[1] ?? title}</strong>
+              {parts && <span className="watch-subtitle">{parts[2]}</span>}
+            </span>
+            <span className="watch-impact">
+              {publicFeed ? <>
+                <span className={`security-severity ${item.severity}`}>{severityLabels[item.severity]}</span>
+                {item.publishedAt && <time dateTime={item.publishedAt}>{formatDate(item.publishedAt, true)}</time>}
+              </> : <>
+                <span>{locations.length} service{locations.length > 1 ? "s" : ""}</span>
+                {resolved ? <span className="watch-cleared">✓ Réglée</span>
+                  : !!item.fixedOn?.length && <span className="watch-cleared">✓ Réglée sur {item.fixedOn.length}</span>}
+              </>}
+              <ChevronDown className="watch-chevron" size={15} aria-hidden="true" />
+            </span>
+          </summary>
+          <div className="watch-details">
+            {item.affected.length > 0 && <AffectedProjects locations={item.affected} onProject={onProject} />}
+            {!!item.fixedOn?.length && <AffectedProjects locations={item.fixedOn} fixed onProject={onProject} />}
+            <p className="watch-meta">{[item.id, ...item.aliases].join(" · ")}</p>
+            {item.packages.length > 0 && <p>{item.packages.join(" · ")}</p>}
+            {item.publishedAt && <p>Publié le <time dateTime={item.publishedAt}>{formatDate(item.publishedAt)}</time></p>}
+            {item.url && <OutLink href={item.url} className="watch-link">Consulter l’avis<span className="sr-only"> {item.id}</span></OutLink>}
+          </div>
+        </details>
+      </li>;
+    })}</ul>;
 }
 
 export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject }: {
@@ -186,10 +193,17 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
         </header>
         {matches.detected.length > 0
           ? <>
-            <AdvisoryList items={showAllFindings ? matches.detected : matches.detected.slice(0, visibleFindings)} onProject={onProject} />
+            {severityOrder.map(severity => {
+              const visible = showAllFindings ? matches.detected : matches.detected.slice(0, visibleFindings);
+              const items = visible.filter(item => item.severity === severity);
+              return items.length > 0 && <div className="watch-group" key={severity}>
+                <h3 className="watch-level">Gravité {severityLabels[severity].toLocaleLowerCase("fr")}</h3>
+                <AdvisoryList items={items} onProject={onProject} />
+              </div>;
+            })}
             {matches.detected.length > visibleFindings && <div className="watch-list-footer">
               <button type="button" className="button secondary" aria-expanded={showAllFindings} onClick={() => setShowAllFindings(!showAllFindings)}>
-                {showAllFindings ? "Afficher les dix premières failles" : `Afficher toutes les failles (${matches.detected.length})`}
+                {showAllFindings ? "Afficher les six premières failles" : `Afficher toutes les failles (${matches.detected.length})`}
               </button>
             </div>}
           </>
@@ -200,8 +214,8 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
             ? "Aucune faille dans les contrôles pris en compte lors du relevé."
             : "Les relevés disponibles ne permettent pas d’établir le nombre de failles sur tout le parc."}</p>}
       </section>
-      <section className="panel watch-panel watch-resolved" aria-labelledby="watch-resolved">
-        <header><h2 id="watch-resolved"><CircleCheck size={19} aria-hidden="true" /> Failles réglées <span className="count-pill">{matches.resolved.length}</span></h2></header>
+      <details className="panel watch-panel watch-resolved" open={searching && matches.resolved.length > 0}>
+        <summary className="watch-archive-heading"><CircleCheck size={18} aria-hidden="true" /> Failles réglées <span className="count-pill">{matches.resolved.length}</span><ChevronDown size={16} aria-hidden="true" /></summary>
         {matches.resolved.length ? <>
           <AdvisoryList items={showAllResolved ? matches.resolved : matches.resolved.slice(0, visibleFindings)} resolved onProject={onProject} />
           {matches.resolved.length > visibleFindings && <div className="watch-list-footer">
@@ -210,7 +224,7 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
             </button>
           </div>}
         </> : <p className="watch-empty">{searching ? "Aucune faille réglée ne correspond à cette recherche." : "Aucune correction confirmée dans l’historique suivi."}</p>}
-      </section>
+      </details>
       <section className="panel watch-panel" aria-labelledby="watch-recent">
         <header>
           <h2 id="watch-recent">Derniers avis publics</h2>
@@ -219,7 +233,7 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
             {Date.now() - Date.parse(watch.feedCheckedAt) >= 30 * 60_000 && " Le renouvellement est en retard."}</p>}
         </header>
         {matches.recent.length > 0
-          ? <AdvisoryList items={matches.recent} onProject={onProject} />
+          ? <AdvisoryList items={matches.recent} publicFeed onProject={onProject} />
           : <p className="watch-empty" role="status">{watch.feedCheckedAt
             ? searching ? "Aucun avis public ne correspond à cette recherche." : "Aucun autre avis dans les résultats du flux."
             : "Le flux public est indisponible pour le moment."}</p>}

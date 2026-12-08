@@ -1,6 +1,12 @@
 // Match the complete source title so that additional conditions in a revised
 // advisory are never silently dropped from its French wording.
 const frenchTitles = new Map([
+  ["plugins/wp-rocket — WP Rocket < 3.24.2 - Unauthenticated Remote Code Execution", "WP Rocket — avant la version 3.24.2, une exécution de code à distance est possible sans authentification"],
+  ["WP Rocket < 3.24.2 - Unauthenticated Remote Code Execution", "WP Rocket — avant la version 3.24.2, une exécution de code à distance est possible sans authentification"],
+  ["jsonpath has Arbitrary Code Injection via Unsafe Evaluation of JSON Path Expressions", "jsonpath — l’évaluation d’une expression JSONPath peut permettre l’injection de code"],
+  ["proxy-addr vulnerable to IP spoofing via IPv4-mapped IPv6 trust subnet", "proxy-addr — un sous-réseau de confiance IPv6 avec adresses IPv4 mappées peut permettre l’usurpation d’une adresse IP"],
+  ["websocket-driver — Message corruption and denial of service triggered by crafted client message", "websocket-driver — un message client malformé peut corrompre les échanges ou interrompre le service"],
+  ["websocket-driver — Message corruption via abuse of protocol length headers", "websocket-driver — des en-têtes de longueur manipulés peuvent corrompre les messages"],
   ["form-data uses unsafe random function in form-data for choosing boundary", "form-data — la frontière entre les champs d’un formulaire peut être prédite"],
   ["websocket-driver: Message corruption and denial of service triggered by crafted client message", "websocket-driver — un message client malformé peut corrompre les échanges ou interrompre le service"],
   ["cross-spawn: Command injection on Windows when spawning batch files", "cross-spawn sous Windows — le lancement d’un fichier batch peut exécuter des commandes imprévues"],
