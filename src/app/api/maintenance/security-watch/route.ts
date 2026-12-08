@@ -5,7 +5,7 @@ import { ApiError, assertLocal, errorResponse } from "@/lib/http";
 import { claimScheduledMaintenance } from "@/lib/scheduled-maintenance";
 import { productionMaintenanceCache } from "@/lib/scheduled-maintenance-cache";
 import { maintainSecurityWatchFallback } from "@/lib/security-watch-cache";
-import { githubScheduledChecksAreRecent } from "@/lib/fleet-availability";
+import { fleetDispatchState } from "@/lib/fleet-availability";
 import { githubRequest, updateRunner } from "@/lib/updates/github";
 import { maintenanceHasWork } from "@/lib/maintenance-plan";
 import { auditProductionRouting } from "@/lib/production-routing";
@@ -13,12 +13,12 @@ import { auditProductionRouting } from "@/lib/production-routing";
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
-async function dispatchSecurityControls() {
+async function dispatchSecurityControls(healthDue = false) {
   const runner = updateRunner();
   if (!runner) throw new ApiError("Le contrôle automatique n’est pas configuré.", 503);
   const cache = productionMaintenanceCache(runner);
   const decision = await cache?.plan();
-  if (cache && decision && !maintenanceHasWork(decision.plan)) {
+  if (!healthDue && cache && decision && !maintenanceHasWork(decision.plan)) {
     try {
       await cache.recordIdle(decision);
       return;
@@ -71,9 +71,9 @@ export async function GET(request: Request) {
     if (!secret || authorization.length !== expected.length || !timingSafeEqual(authorization, expected)) {
       throw new ApiError("Contrôle automatique non autorisé.", 401);
     }
-    const githubPrimary = await githubScheduledChecksAreRecent().catch(() => false);
+    const { githubPrimary, healthDue } = await fleetDispatchState().catch(() => ({ githubPrimary: false, healthDue: false }));
     const [dispatch, cache, builds, routing] = await Promise.allSettled([
-      githubPrimary ? undefined : dispatchSecurityControls(),
+      githubPrimary ? undefined : dispatchSecurityControls(healthDue),
       maintainSecurityWatchFallback(AbortSignal.timeout(85_000)),
       githubPrimary ? undefined : reconcileDependencyBuilds(),
       githubPrimary ? undefined : refreshProductionRouting(),

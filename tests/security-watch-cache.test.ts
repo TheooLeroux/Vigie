@@ -111,7 +111,7 @@ test("Un plan vide se termine dans Vigie et le secours reprend après expiration
   // avoid reserving work or rebuilding the fleet from provider records.
   const idleSql = prepare.mock.calls.map(call => String(call.arguments[0]));
   const migration = "SELECT version FROM migrations WHERE version=2";
-  assert.ok(idleSql.every(sql => sql === migration || /^SELECT cache_key,data FROM wordpress_catalog WHERE cache_key IN/i.test(sql)), idleSql.join("\n"));
+  assert.ok(idleSql.every(sql => sql === migration || /^SELECT cache_key,.*FROM wordpress_catalog WHERE cache_key IN/is.test(sql)), idleSql.join("\n"));
   assert.equal(sent.length, 1);
   const id = initialId;
   assert.ok(id && maintenanceSignature(id));

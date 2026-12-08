@@ -47,9 +47,18 @@ export async function readFleetAvailability() {
   return (await readCatalogReports<FleetAvailability>([fleetAvailabilityKey])).get(fleetAvailabilityKey) ?? null;
 }
 
-export async function githubScheduledChecksAreRecent() {
-  const marker = (await readCatalogReports<{ checkedAt: string }>([schedulerKey], new Date().toISOString())).get(schedulerKey);
-  return observationIsFresh(marker?.checkedAt, 12 * 60_000);
+export async function fleetDispatchState() {
+  const db = await hostingStorage();
+  const rows = await db.prepare(`SELECT cache_key, json_extract(data,'$.checkedAt') AS checked_at
+    FROM wordpress_catalog WHERE cache_key IN (?,?) AND expires_at>?`)
+    .all(fleetAvailabilityKey, schedulerKey, new Date().toISOString()) as { cache_key: string; checked_at: string }[];
+  const dates = new Map(rows.map(row => [row.cache_key, row.checked_at]));
+  const observedAt = dates.get(fleetAvailabilityKey);
+  const healthFresh = observationIsFresh(observedAt, 4 * 60_000);
+  return {
+    githubPrimary: healthFresh && observationIsFresh(dates.get(schedulerKey), 12 * 60_000),
+    healthDue: !healthFresh && observationIsFresh(observedAt, 30 * 60_000),
+  };
 }
 
 export async function recordGithubScheduledCheck() {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { createProject } from "../src/lib/db";
-import { availabilityState, githubScheduledChecksAreRecent, observeFleetAvailability, readFleetAvailability, recordGithubScheduledCheck } from "../src/lib/fleet-availability";
+import { availabilityState, fleetDispatchState, observeFleetAvailability, readFleetAvailability, recordGithubScheduledCheck } from "../src/lib/fleet-availability";
 import { readPublicHtmlTitle } from "../src/lib/public-production";
 import { createProjectSchema } from "../src/lib/validation";
 
@@ -32,12 +32,15 @@ test("La surveillance conserve les états par URL pour tous les projets actifs",
 });
 
 test("La réservation GitHub expire pour permettre le retour au secours", async t => {
-  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-08T09:00:00Z") });
-  assert.equal(await githubScheduledChecksAreRecent(), false);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 40 * 60_000 });
+  assert.deepEqual(await fleetDispatchState(), { githubPrimary: false, healthDue: false });
+  await observeFleetAvailability("123", async () => ({ status: 200 }));
   await recordGithubScheduledCheck();
-  assert.equal(await githubScheduledChecksAreRecent(), true);
-  t.mock.timers.tick(12 * 60_000);
-  assert.equal(await githubScheduledChecksAreRecent(), false);
+  assert.deepEqual(await fleetDispatchState(), { githubPrimary: true, healthDue: false });
+  t.mock.timers.tick(5 * 60_000);
+  assert.deepEqual(await fleetDispatchState(), { githubPrimary: false, healthDue: true });
+  t.mock.timers.tick(25 * 60_000);
+  assert.deepEqual(await fleetDispatchState(), { githubPrimary: false, healthDue: false });
 });
 
 test("Le titre HTML est détecté sur plusieurs fragments avec une lecture bornée", async () => {
