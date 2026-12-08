@@ -4,14 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { ApiError } from "../http";
-import { railwayConnectionRequest, railwayUpdateRequest } from "./providers";
+import { railwayConnectionRequest, railwayDeploymentInstancesQuery, railwayUpdateRequest } from "./providers";
 import { runCommand } from "./process";
 import type { UpdateTarget } from "./types";
 
 export type DockerNodeProof = { deploymentId: string; imageDigest: string; instances: { id: string; node: string; running: string[] }[] };
 const identifier = z.string().uuid();
 const version = z.string().regex(/^\d+\.\d+\.\d+$/);
-const instancesQuery = `query NodeInstances($id:String!){deployment(id:$id){id status instances{id status}}}`;
 const createKey = `mutation NodeProbeKey($input:SshPublicKeyCreateInput!){sshPublicKeyCreate(input:$input){id publicKey}}`;
 const deleteKey = `mutation NodeProbeCleanup($id:String!){sshPublicKeyDelete(id:$id)}`;
 
@@ -76,9 +75,11 @@ export async function readRailwayProbe<T extends object, Target extends Pick<Upd
   }, dependencies);
 }
 
-export async function readRailwayStaticImage(target: Pick<UpdateTarget, "provider" | "connectionId">, deploymentId: string, inspect: (binary: string, listing: string) => Promise<void>) {
+export async function withRailwaySftp<T extends object>(
+  target: Pick<UpdateTarget, "provider" | "connectionId">, deploymentId: string,
+  inspect: (id: string, directory: string, sftp: (commands: string, operation: string) => Promise<string>) => Promise<T>,
+) {
   return withRailwayInstances(target, deploymentId, 8, async (id, args, options) => {
-    const binary = join(options.cwd, id + "-caddy");
     const unavailable = "Connexion SFTP Railway indisponible.";
     async function sftp(input: string, operation: string) {
       for (let attempt = 0; ; attempt++) {
@@ -99,6 +100,13 @@ export async function readRailwayStaticImage(target: Pick<UpdateTarget, "provide
         }
       }
     }
+    return inspect(id, options.cwd, sftp);
+  });
+}
+
+export async function readRailwayStaticImage(target: Pick<UpdateTarget, "provider" | "connectionId">, deploymentId: string, inspect: (binary: string, listing: string) => Promise<void>) {
+  return withRailwaySftp(target, deploymentId, async (id, directory, sftp) => {
+    const binary = join(directory, id + "-caddy");
     const listing = await sftp("@ls -1a /\n", "inventaire");
     await sftp(`@get /caddy ${id}-caddy\n`, "lecture du binaire");
     await inspect(binary, listing);
@@ -118,7 +126,7 @@ export async function withRailwayInstances<T extends object, Target extends Pick
   if (target.provider !== "railway") throw new ApiError("Sonde réservée aux conteneurs Railway.", 422);
   const maxInstances = z.number().int().min(1).max(32).parse(limit);
   async function instances() {
-    const raw = await dependencies.request(target, instancesQuery, { id: deploymentId });
+    const raw = await dependencies.request(target, railwayDeploymentInstancesQuery, { id: deploymentId });
     const data = z.object({ deployment: z.object({ id: z.literal(deploymentId), status: z.literal("SUCCESS"), instances: z.array(z.object({ id: identifier, status: z.literal("RUNNING") })).min(1).max(maxInstances) }) }).safeParse(raw);
     if (!data.success) throw new ApiError("Les instances du déploiement ne sont pas toutes actives. Attestation du conteneur non confirmée.", 422);
     const ids = data.data.deployment.instances.map(instance => instance.id).sort();

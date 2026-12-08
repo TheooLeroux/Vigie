@@ -33,9 +33,13 @@ export async function railwayConnectionRequest(connectionId: string, query: stri
     return data.data;
   });
 }
-const railwayInstanceQuery = `query UpdateInstance($serviceId:String!,$environmentId:String!){service(id:$serviceId){projectId} serviceInstance(serviceId:$serviceId,environmentId:$environmentId){rootDirectory builder source{repo image} latestDeployment{id status meta} activeDeployments{id status meta}}}`;
+const railwayInstanceQuery = `query UpdateInstance($serviceId:String!,$environmentId:String!){service(id:$serviceId){projectId} serviceInstance(serviceId:$serviceId,environmentId:$environmentId){rootDirectory builder cronSchedule nextCronRunAt source{repo image} latestDeployment{id status meta} activeDeployments{id status meta instances{id status}}}}`;
 export async function readRailwayInstance(target: Pick<UpdateTarget, "connectionId" | "remoteId" | "environmentId">) {
   return railwayConnectionRequest(target.connectionId, railwayInstanceQuery, { serviceId: target.remoteId, environmentId: target.environmentId });
+}
+export const railwayDeploymentInstancesQuery = `query NodeInstances($id:String!){deployment(id:$id){id status instances{id status}}}`;
+export function readRailwayDeploymentInstances(target: Pick<UpdateTarget, "connectionId">, id: string) {
+  return railwayConnectionRequest(target.connectionId, railwayDeploymentInstancesQuery, { id });
 }
 export async function currentSourceDeployment(target: UpdateTarget): Promise<string | null> {
   if (target.provider === "vercel") {

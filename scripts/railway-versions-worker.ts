@@ -11,6 +11,12 @@ async function main() {
       if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `needed=${plan.needed}\nimages=${plan.images}\n`);
       return;
     }
+    if (process.argv.includes("--dry-run")) {
+      const report = await collectRailwayProductionVersions(undefined, undefined, observation => console.log(JSON.stringify(observation)));
+      console.log(JSON.stringify({ summary: report }));
+      process.exitCode = report.failed ? 1 : 0;
+      return;
+    }
     const report = await collectRailwayProductionVersions();
     process.exitCode = await reportWatchResult("Versions des services Railway déployés", report);
   } finally { await postgresPool().end(); }
