@@ -206,7 +206,7 @@ test("Surveillance planifiée : authentification, déclenchement automatique et 
   assert.equal(dashboard.status, 200);
   assert.equal(dashboard.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(await dashboard.json(), { ...snapshot.watch, savedAt: snapshot.savedAt });
-  assert.equal(advisoryReads, 1);
+  assert.equal(advisoryReads, 0);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   assert.equal((await GET(request(`Bearer ${secret}`))).status, 204);
   assert.equal(dispatches.length, 1);
@@ -242,7 +242,7 @@ test("Surveillance planifiée : authentification, déclenchement automatique et 
   assert.deepEqual(await loadSecurityWatchSnapshot(null, cache), { snapshot: updated, source: "neon" });
   assert.deepEqual(await loadSecurityWatchSnapshot(undefined, unavailableCache), { snapshot: updated, source: "neon" });
   prepare.mock.restore();
-  assert.equal(advisoryReads, 2);
+  assert.equal(advisoryReads, 0);
   const fallback = await claimScheduledMaintenance("fallback");
   assert.ok(fallback);
   assert.equal((await GET(request(`Bearer ${secret}`))).status, 204);

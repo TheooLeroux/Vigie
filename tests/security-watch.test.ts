@@ -8,6 +8,7 @@ import { sqliteDatabase } from "../src/lib/db-sqlite";
 import { observedProjectDetail } from "../src/lib/project-observations";
 import { currentWatch, filterSecurityWatch, rankSecurityWatch, type ProjectFinding, type PublicAdvisory } from "../src/lib/security-watch";
 import { securityWatch } from "../src/lib/security-watch-data";
+import { refreshPublicAdvisories } from "../src/lib/public-advisory-feed";
 import { updateTargets } from "../src/lib/updates/targets";
 import { createProjectSchema } from "../src/lib/validation";
 import { applyVercelSnapshot, linkVercelProject, saveVercelConnection } from "../src/lib/vercel";
@@ -50,19 +51,14 @@ test("Veille : regroupe les alias entre projets et sépare les avis publics des 
   assert.equal(filterSecurityWatch(recent, "railway").length, 0);
 });
 
-test("Veille : flux indisponible puis rétabli et couverture calculée à partir des relevés", async t => {
+test("Veille : avis publiés par le worker et couverture calculée à partir des relevés", async t => {
   const current = {
     ghsa_id: "GHSA-aaaa-bbbb-cccc", cve_id: null, summary: "Avis en cours", severity: "medium",
-    published_at: "2026-11-04T00:00:00Z", withdrawn_at: null, vulnerabilities: [],
+    published_at: "2026-11-04T00:00:00Z", updated_at: "2026-11-04T00:00:00Z", withdrawn_at: null, vulnerabilities: [],
   };
-  const withdrawn = { ...current, ghsa_id: "GHSA-dddd-eeee-ffff", withdrawn_at: "2026-11-05T00:00:00Z" };
-  let firstRequest = true;
+  const withdrawn = { ...current, ghsa_id: "GHSA-dddd-eeee-ffff", updated_at: "2026-11-05T00:00:00Z", withdrawn_at: "2026-11-05T00:00:00Z" };
   const transport = t.mock.method(globalThis, "fetch", async (input: string) => {
     assert.equal(new URL(input).hostname, "api.github.com");
-    if (firstRequest) {
-      firstRequest = false;
-      return new Response(null, { status: 503 });
-    }
     return Response.json([current, withdrawn]);
   });
   let tracking: ProjectFinding[] = [];
@@ -74,7 +70,9 @@ test("Veille : flux indisponible puis rétabli et couverture calculée à partir
   const partial = await read();
   assert.equal(partial.feedCheckedAt, null);
   assert.deepEqual(partial.coverage, { projects: 0, fullyCovered: 0 });
+  assert.equal(transport.mock.callCount(), 0);
 
+  await refreshPublicAdvisories();
   const result = await read();
   assert.ok(result.feedCheckedAt);
   assert.deepEqual(result.recent.map(item => [item.id, item.severity]), [["GHSA-AAAA-BBBB-CCCC", "moderate"]]);
@@ -155,7 +153,7 @@ test("Veille : flux indisponible puis rétabli et couverture calculée à partir
   assert.equal(queries.filter(sql => /SELECT \* FROM vercel_projects ORDER BY/.test(sql)).length, 1);
   assert.equal(queries.filter(sql => /SELECT \* FROM railway_projects ORDER BY/.test(sql)).length, 1);
   assert.equal(queries.filter(sql => /FROM update_runs WHERE project_id IN/.test(sql)).length, 1);
-  assert.equal(transport.mock.callCount(), 2);
+  assert.equal(transport.mock.callCount(), 1);
 
   const controlFor = async (service: typeof target, positive: boolean, at: string) => {
     await writeAutomaticControl({
