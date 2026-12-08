@@ -2,6 +2,7 @@ import type { ProjectVulnerability } from "./project-security";
 import { descriptiveTitle, displayAdvisoryTitle } from "./advisory-title";
 import type { Project } from "./types";
 import { groupVulnerabilityReferences, severityOrder } from "./vulnerability-references";
+import { controlInterval } from "./observation-freshness";
 
 export const securityWatchSnapshotKey = "security-watch:snapshot:1:live";
 
@@ -29,10 +30,13 @@ export type ProjectFinding = {
   project: Pick<Project, "id" | "name">;
   finding: ProjectVulnerability;
   historical?: boolean;
+  scanKeys?: string[];
+  resolvedAt?: string;
   searchLabels?: string[];
 };
 
 type SearchOccurrence = { text: string; historical: boolean };
+type WatchLocation = { project: ProjectFinding["project"]; targetId?: string; service?: string; historical: boolean; search?: SearchOccurrence[]; resolvedAt?: string; checkedAt?: string };
 
 export type WatchItem = {
   id: string;
@@ -44,7 +48,8 @@ export type WatchItem = {
   publishedAt?: string;
   latestCheckedAt?: string;
   packages: string[];
-  affected: { project: ProjectFinding["project"]; historical: boolean; search?: SearchOccurrence[] }[];
+  affected: WatchLocation[];
+  fixedOn?: WatchLocation[];
 };
 
 function searchText(parts: readonly string[]) {
@@ -57,13 +62,16 @@ export function filterSecurityWatch(items: WatchItem[], query: string) {
   return items.flatMap(item => {
     const advisory = searchText([item.id, ...item.aliases, item.title, ...(!item.affected.length ? item.packages : []), severityLabels[item.severity]]);
     const matches = (text: string) => words.every(word => advisory.includes(word) || text.includes(word));
-    if (!item.affected.length) return matches("") ? [item] : [];
-    const affected = item.affected.flatMap(entry => {
+    if (!item.affected.length && !item.fixedOn?.length) return matches("") ? [item] : [];
+    const filterLocations = (locations: WatchLocation[]) => locations.flatMap(entry => {
       if (!entry.search) return matches(searchText([entry.project.name])) ? [entry] : [];
       const matching = entry.search.filter(occurrence => matches(occurrence.text));
       return matching.length ? [{ ...entry, historical: matching.every(occurrence => occurrence.historical) }] : [];
     });
-    return affected.length ? [{ ...item, affected }] : [];
+    const affected = filterLocations(item.affected);
+    const fixedOn = filterLocations(item.fixedOn ?? []);
+    return affected.length || fixedOn.length ? [{ ...item, affected: affected.length ? affected : item.affected,
+      fixedOn: fixedOn.length ? fixedOn : item.fixedOn }] : [];
   });
 }
 
@@ -77,24 +85,35 @@ function publicLink(value?: string) {
 
 export function rankSecurityWatch(advisories: PublicAdvisory[], findings: ProjectFinding[]) {
   const groups = groupVulnerabilityReferences([...advisories, ...findings], item => "finding" in item ? item.finding : item);
-  const detected: WatchItem[] = [], recent: WatchItem[] = [];
+  const detected: WatchItem[] = [], resolved: WatchItem[] = [], recent: WatchItem[] = [];
   for (const group of groups) {
     const ids = [...group.ids].sort();
     const id = ids.find(value => value.startsWith("CVE-")) ?? ids[0];
     const publicItems = group.items.filter(item => "publishedAt" in item);
-    const projectFindings = group.items.filter(item => "finding" in item);
+    const allFindings = group.items.filter(item => "finding" in item);
+    const active = allFindings.filter(item => !item.historical && !item.resolvedAt);
+    const unknown = allFindings.filter(item => item.historical && !item.resolvedAt);
+    const locationKey = (entry: ProjectFinding) => JSON.stringify([entry.project.id, entry.finding.targetId]);
+    const open = new Set([...active, ...unknown].map(locationKey));
+    const fixed = allFindings.filter(item => item.resolvedAt && !open.has(locationKey(item)));
+    if (!active.length && unknown.length) continue;
+    const projectFindings = active.length ? active : fixed;
     const advisory = publicItems.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))[0];
     const severities = [...publicItems.map(item => item.severity), ...projectFindings.map(item => item.finding.severity)];
-    const projects = new Map<string, WatchItem["affected"][number] & { search: SearchOccurrence[] }>();
-    for (const { project, historical, finding, searchLabels } of projectFindings) {
-      const entry = projects.get(project.id) ?? { project, historical: true, search: [] };
-      entry.historical &&= !!historical;
-      const text = searchText([project.name, finding.service, finding.package, finding.version, finding.title || "", ...(searchLabels ?? [])]);
-      if (!entry.search.some(occurrence => occurrence.text === text && occurrence.historical === !!historical)) {
-        entry.search.push({ text, historical: !!historical });
+    const locations = (records: ProjectFinding[]): WatchLocation[] => {
+      const byTarget = new Map<string, WatchLocation & { search: SearchOccurrence[] }>();
+      for (const record of records) {
+        const { project, finding, searchLabels, resolvedAt } = record;
+        const key = locationKey(record);
+        const entry = byTarget.get(key) ?? { project, targetId: finding.targetId, service: finding.service, historical: false, search: [] };
+        if (resolvedAt && resolvedAt > (entry.resolvedAt ?? "")) entry.resolvedAt = resolvedAt;
+        if (!resolvedAt && finding.checkedAt > (entry.checkedAt ?? "")) entry.checkedAt = finding.checkedAt;
+        const text = searchText([project.name, finding.service, finding.package, finding.version, finding.title || "", ...(searchLabels ?? [])]);
+        if (!entry.search.some(o => o.text === text)) entry.search.push({ text, historical: false });
+        byTarget.set(key, entry);
       }
-      projects.set(project.id, entry);
-    }
+      return [...byTarget.values()].sort((a,b) => a.project.name.localeCompare(b.project.name, "fr") || (a.service ?? "").localeCompare(b.service ?? "", "fr"));
+    };
     const title = [...publicItems.map(item => item.title), ...projectFindings.map(item => item.finding.title)]
       .map(value => descriptiveTitle(value, ids)).find(Boolean);
     const components = [...new Set(projectFindings.map(item => item.finding.package).filter(Boolean))].sort();
@@ -109,19 +128,40 @@ export function rankSecurityWatch(advisories: PublicAdvisory[], findings: Projec
       publishedAt: advisory?.publishedAt,
       latestCheckedAt: projectFindings.map(item => item.finding.checkedAt).sort().at(-1),
       packages: [...new Set(publicItems.flatMap(item => item.packages))].sort(),
-      affected: [...projects.values()].sort((a, b) => a.project.name.localeCompare(b.project.name, "fr") || a.project.id.localeCompare(b.project.id)),
+      affected: locations(active),
+      ...(fixed.length ? { fixedOn: locations(fixed) } : {}),
     };
-    (item.affected.length ? detected : recent).push(item);
+    (active.length ? detected : fixed.length ? resolved : recent).push(item);
   }
   const date = (item: WatchItem) => Date.parse(item.publishedAt || item.latestCheckedAt || "") || 0;
   const byDate = (a: WatchItem, b: WatchItem) => date(b) - date(a) || a.id.localeCompare(b.id);
   detected.sort((a, b) => severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity) || byDate(a, b));
   recent.sort(byDate);
-  return { detected, recent };
+  const lastFix = (item: WatchItem) => Math.max(...(item.fixedOn ?? []).map(location => Date.parse(location.resolvedAt!)));
+  resolved.sort((a,b) => lastFix(b) - lastFix(a) || a.id.localeCompare(b.id));
+  return { detected, resolved, recent };
 }
 
-export type SecurityWatch = ReturnType<typeof rankSecurityWatch> & {
+export type SecurityWatch = Omit<ReturnType<typeof rankSecurityWatch>, "resolved"> & {
+  resolved?: WatchItem[];
+  expiredDetections?: boolean;
   feedCheckedAt: string | null;
   coverage: { projects: number; fullyCovered: number } | null;
 };
 export type SecurityWatchSnapshot = { savedAt: string; watch: SecurityWatch };
+
+// Snapshots published before per-service tracking included historical projects
+// in the primary list. Only keep their explicitly current observations.
+export function currentWatch(watch: SecurityWatch, now = Date.now()): SecurityWatch {
+  let expired = !!watch.expiredDetections;
+  const detected = watch.detected.flatMap(item => {
+    const affected = item.affected.flatMap(location => {
+      if (location.historical) return [];
+      const age = now - Date.parse(location.checkedAt ?? item.latestCheckedAt ?? "");
+      if (!(age >= 0 && age < controlInterval)) { expired = true; return []; }
+      return [watch.resolved ? location : { ...location, search: location.search?.filter(o => !o.historical) }];
+    });
+    return affected.length ? [{ ...item, affected }] : [];
+  });
+  return { ...watch, detected, resolved: watch.resolved ?? [], ...(expired && { expiredDetections: true }) };
+}

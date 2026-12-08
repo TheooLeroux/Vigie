@@ -1,9 +1,11 @@
 import { getCache } from "@vercel/functions";
 import { claimHostingObservation, hostingStorage } from "./hosting-storage";
-import { securityWatchSnapshotKey, type SecurityWatchSnapshot } from "./security-watch";
+import { currentWatch, securityWatchSnapshotKey, type ProjectFinding, type SecurityWatchSnapshot } from "./security-watch";
+import { transaction } from "./storage";
 import { securityWatch } from "./security-watch-data";
 
 const runtimeKey = "vigie:security-watch:1:live";
+const trackingKey = "security-watch:history:1:live";
 const refreshIntervalMs = 14 * 60_000;
 type WatchEntry = { snapshot: SecurityWatchSnapshot; expiresAt: string };
 type WatchCache = Pick<ReturnType<typeof getCache>, "get" | "set">;
@@ -21,14 +23,15 @@ export async function loadSecurityWatchSnapshot(minimumRevision?: string | null,
     const expires = Date.parse(entry?.expiresAt ?? "");
     if (entry?.snapshot?.watch && expires > Date.now() &&
       (!minimumRevision || expires >= Date.parse(minimumRevision))) {
-      return { snapshot: entry.snapshot, source: "cache" };
+      return { snapshot: { ...entry.snapshot, watch: currentWatch(entry.snapshot.watch) }, source: "cache" };
     }
   }
   try {
     const db = await hostingStorage();
     const row = await db.prepare("SELECT data FROM wordpress_catalog WHERE cache_key=? AND expires_at>?")
       .get(securityWatchSnapshotKey, new Date().toISOString()) as { data: string } | undefined;
-    return { snapshot: row ? JSON.parse(row.data) : null, source: "neon" };
+    const snapshot: SecurityWatchSnapshot | null = row ? JSON.parse(row.data) : null;
+    return { snapshot: snapshot && { ...snapshot, watch: currentWatch(snapshot.watch) }, source: "neon" };
   } catch {
     return { snapshot: null, source: "neon" };
   }
@@ -53,14 +56,21 @@ export async function refreshSecurityWatchSnapshot(signal: AbortSignal, cache = 
   let published = false;
   try {
     const started = Date.now();
-    const watch = await securityWatch("live", signal);
+    const db = await hostingStorage();
+    const row = await db.prepare("SELECT data FROM wordpress_catalog WHERE cache_key=?").get(trackingKey) as { data: string } | undefined;
+    const previous: ProjectFinding[] = row ? JSON.parse(row.data) : [];
+    const { tracking, ...watch } = await securityWatch("live", signal, previous);
     if (signal.aborted || !watch.coverage) return;
     const snapshot: SecurityWatchSnapshot = { savedAt: new Date(started).toISOString(), watch };
-    const db = await hostingStorage();
     const expiresAt = new Date(started + 24 * 60 * 60_000).toISOString();
     const data = JSON.stringify(snapshot);
-    const result = await db.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET data=excluded.data,expires_at=excluded.expires_at WHERE wordpress_catalog.expires_at<excluded.expires_at")
-      .run(securityWatchSnapshotKey, data, expiresAt);
+    const result = await transaction(async () => {
+      const saved = await db.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET data=excluded.data,expires_at=excluded.expires_at WHERE wordpress_catalog.expires_at<excluded.expires_at")
+        .run(securityWatchSnapshotKey, data, expiresAt);
+      if (saved.changes) await db.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET data=excluded.data")
+        .run(trackingKey, JSON.stringify(tracking), "9999-12-31T00:00:00.000Z");
+      return saved;
+    });
     published = true;
     // Only the publisher fills the cache. A reader that missed during publication
     // cannot overwrite the newer version with a snapshot it read earlier.

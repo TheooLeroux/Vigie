@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { controlInterval } from "./automatic-control-state";
+import { automaticControlFresh, controlInterval, controlMatches } from "./automatic-control-state";
+import { reconcileWatchFindings, type WatchScan } from "./security-watch-history";
+import { activeRailpackImageReport } from "./updates/railpack-image-report";
 import { list } from "./db";
 import { fillMissingAdvisoryTitles } from "./security-watch-titles";
 import { readProjectObservationBatch } from "./project-observation-batch";
@@ -56,7 +58,8 @@ function publicFeed() {
 async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
   const workspaceProjects = await list<Project>("projects", workspace);
   const projects = workspaceProjects.filter(project => project.lifecycle === "active");
-  if (!projects.length) return { projects: 0, fullyCovered: 0, findings: [] };
+  const activeProjects = new Set(projects.map(project => project.id));
+  if (!projects.length) return { projects: 0, fullyCovered: 0, findings: [], scans: [], activeProjects };
   const [batch, services] = await Promise.all([
     readProjectObservationBatch(projects, workspaceProjects, signal),
     list<Service>("services", workspace),
@@ -76,7 +79,7 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
     const { detail, updates } = observation;
     try {
       const security = projectSecurity(detail, updates);
-      const monitored = new Set(security.services.map(service => service.id));
+      const monitored = new Set(security.services.filter(service => service.status === "covered" || service.status === "partial").map(service => service.id));
       const unverifiedServices = security.services.filter(service => service.status !== "covered" && service.status !== "partial");
       const lastKnown = security.lastKnown ?? lastRecordedSecurity(detail.project.id, unverifiedServices, updates);
       const historical = lastKnown?.vulnerabilities ?? [];
@@ -103,7 +106,28 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
         project: projectRef, finding, historical,
         searchLabels: [...projectLabels, providers.get(finding.targetId) || "", ...(targetLabels.get(finding.targetId) ?? [])],
       });
-      return { known: security.known, findings: [
+      const scans: WatchScan[] = [];
+      for (const target of updates.targets) {
+        const service = security.services.find(s => s.id === target.id);
+        if (!service) continue;
+        const control = updates.automaticControls?.find(c => c.targetId === target.id);
+        const scope = [target.id, project.id, target.connectionId, target.repository, target.root];
+        const currentControl = control && monitored.has(target.id) && automaticControlFresh(control) && controlMatches(control, target, detail);
+        // A past deployment of the same target can establish where a finding was seen.
+        // Only a current deployment can establish that it has been cleared.
+        if (control && (currentControl || control.identity.startsWith(JSON.stringify(scope).slice(0, -1) + ","))) {
+          for (const check of control.checks) {
+            const imageScan = control.securityCoverage?.scope === "image" && check.tool === "Trivy";
+            const key = JSON.stringify([...scope, control.securityCoverage?.scope, check.tool, imageScan ? "image" : check.scope]);
+            scans.push({ projectId: project.id, targetId: target.id, key, check, recordedOnly: !currentControl,
+              complete: service.status === "covered" && control.coverage !== "partial" && !control.securityCoverage?.limitations.length });
+          }
+        }
+        const image = activeRailpackImageReport(target, detail, updates);
+        if (image && !image.error && monitored.has(target.id)) scans.push({ projectId: project.id, targetId: target.id,
+          key: JSON.stringify([...scope, "railpack-image", image.check.tool]), check: image.check, complete: true });
+      }
+      return { known: security.known, scans, findings: [
         ...current.map(finding => searchable(finding)),
         ...historical.map(finding => searchable(finding, true)),
       ] };
@@ -115,19 +139,22 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
   if (!results.some(result => result !== null)) {
     throw new Error("Les relevés de sécurité du parc sont indisponibles.");
   }
-  return { projects: projects.length, fullyCovered: results.filter(result => result?.known).length, findings: results.flatMap(result => result?.findings ?? []) };
+  return { projects: projects.length, fullyCovered: results.filter(result => result?.known).length, findings: results.flatMap(result => result?.findings ?? []),
+    scans: results.flatMap(result => result?.scans ?? []), activeProjects };
 }
 
-export async function securityWatch(workspace: Workspace, signal: AbortSignal): Promise<SecurityWatch> {
+export async function securityWatch(workspace: Workspace, signal: AbortSignal, previous: ProjectFinding[] = []): Promise<SecurityWatch & { tracking: ProjectFinding[] }> {
   const [feed, inventory] = await Promise.allSettled([publicFeed(), readProjectFindings(workspace, signal)]);
   const recent = feed.status === "fulfilled" ? feed.value : null;
   const park = inventory.status === "fulfilled" ? inventory.value : null;
-  const watch = rankSecurityWatch(recent?.items ?? [], park?.findings ?? []);
-  await fillMissingAdvisoryTitles(watch.detected, signal).catch(() => {
+  const findings = park ? reconcileWatchFindings(previous, park.findings, park.scans, park.activeProjects, Date.now()) : [];
+  const watch = rankSecurityWatch(recent?.items ?? [], findings);
+  await fillMissingAdvisoryTitles([...watch.detected, ...watch.resolved], signal).catch(() => {
     // A catalogue or cache outage must not hide findings from the scan.
   });
   return {
     ...watch,
+    tracking: findings,
     feedCheckedAt: recent?.checkedAt ?? null,
     coverage: park && { projects: park.projects, fullyCovered: park.fullyCovered },
   };

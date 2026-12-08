@@ -1,6 +1,8 @@
 // Match the complete source title so that additional conditions in a revised
 // advisory are never silently dropped from its French wording.
 const frenchTitles = new Map([
+  ["form-data uses unsafe random function in form-data for choosing boundary", "form-data — la frontière entre les champs d’un formulaire peut être prédite"],
+  ["websocket-driver: Message corruption and denial of service triggered by crafted client message", "websocket-driver — un message client malformé peut corrompre les échanges ou interrompre le service"],
   ["cross-spawn: Command injection on Windows when spawning batch files", "cross-spawn sous Windows — le lancement d’un fichier batch peut exécuter des commandes imprévues"],
   ["node-tar: Decompression/parse DoS via unlimited input", "tar — une archive peut épuiser les ressources du serveur lors de sa lecture ou de sa décompression"],
   ["Next.js: Unauthenticated Remote Code Execution on windows-hosted servers", "Next.js sous Windows sans Cache Components — exécution de code à distance possible sans authentification"],
@@ -28,6 +30,9 @@ export function descriptiveTitle(value: unknown, ids: readonly string[]): string
 }
 
 export function displayAdvisoryTitle(title: string, component?: string) {
+  if (component === "websocket-driver" && title === "Message corruption and denial of service triggered by crafted client message") {
+    title = `websocket-driver: ${title}`;
+  }
   const reviewed = frenchTitles.get(title);
   if (reviewed) return reviewed;
   const risk = riskNames.get(title.toLowerCase());

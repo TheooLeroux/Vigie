@@ -1,6 +1,7 @@
 import type { HostingInstallationView, ProjectObservationDetail, UpdateInfo } from "./types";
 
 export const deploymentObservationLifetime = 15 * 60_000;
+export const controlInterval = 60 * 60_000;
 export const wordpressObservationLifetime = 60 * 60_000;
 export const wordpressCatalogLifetime = 24 * 60 * 60_000;
 export const expiredWordPressCatalogWarning = "Certaines vérifications de mises à jour ont plus de 24 heures.";

@@ -5,9 +5,9 @@ import { wordpressSecurityVersions } from "./updates/wordpress-security-key";
 import { deployedImageReference } from "./image-reference";
 import type { VercelDeployment } from "./vercel-types";
 import { deploymentObservationIsUsable, vercelProductionPending, vercelProductionPublished } from "./production-observation";
-import { observationIsFresh, wordpressObservationLifetime } from "./observation-freshness";
+import { controlInterval, observationIsFresh, wordpressObservationLifetime } from "./observation-freshness";
 
-export const controlInterval = 60 * 60_000;
+export { controlInterval };
 export const controlRenewalInterval = controlInterval - 10 * 60_000;
 export type SecurityCoverageDetails = {
   scope: "dependencies" | "wordpress" | "image" | "sources";

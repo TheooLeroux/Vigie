@@ -1095,16 +1095,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
             </div>
           )}
           {ready && view === "security" && !selected ? (
-            <>
-              <div className="page-heading">
-                <div>
-                  <div className="eyebrow">{titles.security.kicker}</div>
-                  <h1>{titles.security.title}</h1>
-                  <p>{titles.security.description}</p>
-                </div>
-              </div>
-              <SecurityWatchPanel key={sessionId} sessionId={sessionId} initialWatch={initialWatch} request={api} onProject={openProject} />
-            </>
+            <SecurityWatchPanel key={sessionId} sessionId={sessionId} initialWatch={initialWatch} request={api} onProject={openProject} />
           ) : !data && !error ? (
             <div className="loading">
               <Loader2 size={23} className="spin" />
