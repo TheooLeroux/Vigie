@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownWideNarrow, ChevronDown, CircleCheck, RefreshCw, ScanLine, Search, X } from "lucide-react";
+import { ChevronDown, CircleCheck, Folder, RefreshCw, ScanLine, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { displayAdvisoryTitle } from "@/lib/advisory-title";
 import { severityOrder } from "@/lib/vulnerability-references";
@@ -38,13 +38,25 @@ function AffectedProjects({ locations, fixed = false, onProject }: { locations: 
   </div>;
 }
 
+function ProjectPreview({ locations, fixed = false }: { locations: WatchItem["affected"]; fixed?: boolean }) {
+  if (!locations.length) return null;
+  const first = locations[0].project.name;
+  const remaining = new Set(locations.map(location => location.project.id)).size - 1;
+  const Icon = fixed ? CircleCheck : Folder;
+  return <span className={`watch-project-preview${fixed ? " watch-cleared" : ""}`}>
+    <Icon size={15} aria-hidden="true" />
+    <span className="sr-only">{fixed ? "Réglée sur" : "Active sur"} </span>
+    <span className="watch-project-name">{first}</span>
+    {remaining > 0 && <span className="watch-project-extra">+{remaining}<span className="sr-only"> autre{remaining > 1 ? "s" : ""} projet{remaining > 1 ? "s" : ""}</span></span>}
+  </span>;
+}
+
 function AdvisoryList({ items, resolved = false, publicFeed = false, onProject }: {
   items: WatchItem[]; resolved?: boolean; publicFeed?: boolean; onProject: (id: string) => void;
 }) {
   return <ul className="watch-list">{items.map(item => {
       const title = displayAdvisoryTitle(item.title);
       const parts = title.match(/^(.+?) — (.+)$/u) ?? title.match(/^((?:@[\w.-]+\/)?[\w.-]+):\s+(.+)$/u);
-      const locations = resolved ? item.fixedOn ?? [] : item.affected;
       return <li className="watch-advisory" key={item.id}>
         <details>
           <summary className="watch-summary">
@@ -57,9 +69,12 @@ function AdvisoryList({ items, resolved = false, publicFeed = false, onProject }
                 <span className={`security-severity ${item.severity}`}>{severityLabels[item.severity]}</span>
                 {item.publishedAt && <time dateTime={item.publishedAt}>{formatDate(item.publishedAt, true)}</time>}
               </> : <>
-                <span>{locations.length} service{locations.length > 1 ? "s" : ""}</span>
-                {resolved ? <span className="watch-cleared">✓ Réglée</span>
-                  : !!item.fixedOn?.length && <span className="watch-cleared">✓ Réglée sur {item.fixedOn.length}</span>}
+                <ProjectPreview locations={resolved ? item.fixedOn ?? [] : item.affected} fixed={resolved} />
+                {!resolved && !!item.fixedOn?.length && <span className="watch-fix-count watch-cleared"
+                  title={`Réglée sur ${item.fixedOn.length} service${item.fixedOn.length > 1 ? "s" : ""}`}>
+                  <CircleCheck size={14} aria-hidden="true" /><span className="sr-only">Réglée sur </span>
+                  {item.fixedOn.length}<span className="sr-only"> service{item.fixedOn.length > 1 ? "s" : ""}</span>
+                </span>}
               </>}
               <ChevronDown className="watch-chevron" size={15} aria-hidden="true" />
             </span>
@@ -187,9 +202,8 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
         </button>}
       </div>
       <section className="panel watch-panel" aria-labelledby="watch-detected">
-        <header className="watch-list-heading">
+        <header>
           <h2 id="watch-detected">Failles actives {(searching || watch.detected.length > 0 || !!watch.coverage) && <span className="count-pill" aria-live="polite">{matches.detected.length}</span>}</h2>
-          <span className="watch-order"><ArrowDownWideNarrow size={15} aria-hidden="true" /> Gravité puis date</span>
         </header>
         {matches.detected.length > 0
           ? <>

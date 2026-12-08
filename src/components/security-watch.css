@@ -3,13 +3,13 @@
   gap: 16px;
   min-width: 0;
 }
-.watch-toolbar, .watch-sync, .watch-list-heading, .watch-order, .watch-coverage {
+.watch-toolbar, .watch-sync, .watch-coverage {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
-.watch-toolbar, .watch-list-heading {
+.watch-toolbar {
   justify-content: space-between;
 }
 .watch-toolbar h1 {
@@ -19,11 +19,10 @@
   line-height: 1.15;
 }
 .watch-sync { gap: 12px; }
-.watch-order, .watch-coverage {
+.watch-coverage {
   color: var(--text);
-  font-size: 12px;
+  font-size: 13px;
 }
-.watch-coverage { font-size: 13px; }
 .watch-coverage strong { color: var(--ink); }
 .watch-coverage meter {
   appearance: none;
@@ -73,7 +72,7 @@
   display: grid;
   grid-template-columns: repeat(3,minmax(0,1fr));
   align-items: start;
-  gap: 10px;
+  gap: 12px;
 }
 .watch-advisory {
   min-width: 0;
@@ -100,6 +99,12 @@
 .watch-copy { display: grid; gap: 4px; min-width: 0; }
 .watch-copy strong { font-size: 16px; color: var(--ink); line-height: 1.35; }
 .watch-subtitle { color: var(--text); font-size: 13px; line-height: 1.45; }
+.watch-advisory details:not([open]) .watch-subtitle {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 .watch-impact {
   margin-top: auto;
   display: flex;
@@ -110,6 +115,13 @@
   font-size: 12px;
 }
 .watch-chevron, .watch-archive-heading > svg:last-child { margin-left: auto; color: var(--muted); }
+.watch-project-preview, .watch-fix-count { display: inline-flex; align-items: center; gap: 6px; }
+.watch-project-preview { flex: 0 1 auto; min-width: 0; }
+.watch-project-preview svg, .watch-project-extra, .watch-chevron { flex-shrink: 0; }
+.watch-project-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.watch-project-extra { background: var(--soft); border-radius: 5px; padding: 1px 5px; }
+.watch-fix-count { font-variant-numeric: tabular-nums; }
+.watch-impact:has(.watch-project-preview) { flex-wrap: nowrap; }
 .watch-advisory details[open] .watch-chevron, .watch-resolved[open] > summary > svg:last-child { transform: rotate(180deg); }
 .watch-details { display: grid; gap: 9px; padding: 12px 14px; }
 .watch-affected { display: grid; gap: 4px; font-size: 13px; }
