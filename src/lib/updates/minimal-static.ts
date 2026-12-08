@@ -87,7 +87,7 @@ const uuid = z.string().uuid();
 // Railway mounts runtime directories even when the uploaded image has no base layer.
 const available = new Set(["caddy", "Caddyfile", "dist", "dev", "etc", "proc", "run", "sys", "tmp", ".dockerenv", ".railway"]);
 
-function assertMinimalListing(listing: string) {
+export function assertMinimalListing(listing: string) {
   const entries = listing.split(/\r?\n/).map(line => line.trim()).filter(line => line && !/^(?:sftp>|Connected to )/.test(line)).map(line => line.replace(/^\/+|\/+$/g, ""));
   if (!["caddy", "Caddyfile", "dist"].every(name => entries.includes(name)) || entries.some(name => !available.has(name) && name !== "." && name !== "..")) {
     const names = entries.slice(0, 30).map(entry => /^[a-zA-Z0-9_.-]{1,64}$/.test(entry) ? entry : "[entrée non reconnue]");
