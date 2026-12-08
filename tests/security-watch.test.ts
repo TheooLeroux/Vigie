@@ -8,12 +8,46 @@ import { sqliteDatabase } from "../src/lib/db-sqlite";
 import { observedProjectDetail } from "../src/lib/project-observations";
 import { currentWatch, filterSecurityWatch, rankSecurityWatch, type ProjectFinding, type PublicAdvisory } from "../src/lib/security-watch";
 import { securityWatch } from "../src/lib/security-watch-data";
+import { reconcileWatchFindings } from "../src/lib/security-watch-history";
+import { refreshSecurityWatchSnapshot } from "../src/lib/security-watch-cache";
 import { updateTargets } from "../src/lib/updates/targets";
 import { createProjectSchema } from "../src/lib/validation";
 import { applyVercelSnapshot, linkVercelProject, saveVercelConnection } from "../src/lib/vercel";
 import type { VercelProject } from "../src/lib/vercel-types";
 import "./auth-fixture";
 import { healthCheck } from "./project-health-fixture";
+
+test("Conservation : trente jours depuis la dernière correction, par faille et tous services confondus", () => {
+  const day = 86_400_000;
+  const now = Date.parse("2026-12-08T12:00:00Z");
+  const iso = (time: number) => new Date(time).toISOString();
+  const old: ProjectFinding = {
+    project: { id: "p", name: "Site" }, historical: true, resolvedAt: iso(now - 45 * day),
+    finding: { id: "CVE-2026-1234", aliases: [], key: "web", service: "Web", targetId: "web",
+      package: "lib", version: "1", usage: "runtime", kind: "vulnerability", severity: "high", checkedAt: iso(now - 60 * day) },
+  };
+  const last = { ...old, resolvedAt: iso(now - 30 * day),
+    finding: { ...old.finding, id: "GHSA-AAAA-BBBB-CCCC", key: "api", service: "API", targetId: "api" } };
+  const advisory: PublicAdvisory = { id: old.finding.id, aliases: [last.finding.id], packages: [], severity: "high",
+    publishedAt: old.finding.checkedAt, url: "", title: "Test" };
+  const reconcile = (history: ProjectFinding[], at: number, observed: ProjectFinding[] = []) =>
+    reconcileWatchFindings(history, observed, [], new Set(["p"]), at, [advisory]);
+  const before = reconcile([old, last], now - 1);
+  assert.equal(before.length, 2);
+  const snapshot = { ...rankSecurityWatch([advisory], before), coverage: null, feedCheckedAt: null };
+  assert.equal(currentWatch(snapshot, now - 1).resolved?.[0].fixedOn?.length, 2);
+  assert.deepEqual(currentWatch(snapshot, now).resolved, []);
+  assert.deepEqual(reconcile(before, now), []);
+
+  const unresolved = { ...last, resolvedAt: undefined };
+  assert.equal(reconcile([old, unresolved], now).length, 2);
+  const positive = { ...unresolved, historical: false, finding: { ...last.finding, checkedAt: iso(now) } };
+  const mixed = rankSecurityWatch([advisory], reconcile([old, unresolved], now, [positive]));
+  assert.equal(mixed.detected[0].fixedOn?.[0].targetId, "web");
+  const reopened = rankSecurityWatch([advisory], reconcile(before, now, [positive]));
+  assert.equal(reopened.detected[0].affected[0].targetId, "api");
+  assert.equal(reopened.detected[0].fixedOn, undefined);
+});
 
 test("Veille : regroupe les alias entre projets et sépare les avis publics des failles détectées", () => {
   const publicItem: PublicAdvisory = {
@@ -187,4 +221,15 @@ test("Veille : flux indisponible puis rétabli et couverture calculée à partir
   assert.deepEqual(reopened.resolved, []);
   assert.deepEqual(reopened.detected[0].affected.map(entry => entry.targetId), [target.id]);
   assert.deepEqual(reopened.detected[0].fixedOn?.map(entry => entry.targetId), [otherTarget.id]);
+
+  // An existing installation can have old fixes in its durable tracking record.
+  const historyKey = "security-watch:history:1:live";
+  const oldFix = new Date(Date.now() - 31 * 86_400_000).toISOString();
+  db.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?)").run(
+    historyKey, JSON.stringify(fullyFixed.tracking.map(entry => ({ ...entry, resolvedAt: oldFix }))), "9999-12-31T00:00:00.000Z");
+  await refreshSecurityWatchSnapshot(new AbortController().signal);
+  const persisted = db.prepare("SELECT data FROM wordpress_catalog WHERE cache_key=?").get(historyKey) as { data: string };
+  const entries: ProjectFinding[] = JSON.parse(persisted.data);
+  assert.deepEqual(entries.map(entry => entry.finding.targetId), [target.id]);
+  assert.equal(entries[0].resolvedAt, undefined);
 });
