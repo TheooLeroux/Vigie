@@ -147,7 +147,14 @@ export function rankSecurityWatch(advisories: PublicAdvisory[], findings: Projec
   return { detected, resolved, recent };
 }
 
+export type WatchProject = ProjectFinding["project"] & {
+  clearUntil?: number;
+  upToDateUntil?: number;
+  maintenance?: "running" | "pending";
+};
+
 export type SecurityWatch = Omit<ReturnType<typeof rankSecurityWatch>, "resolved"> & {
+  projects?: WatchProject[];
   fleetAvailability?: import("./fleet-availability").FleetAvailability;
   fleetVersions?: import("./fleet-versions").FleetProjectVersions[];
   resolved?: WatchItem[];
@@ -174,4 +181,28 @@ export function currentWatch(watch: SecurityWatch, now = Date.now()): SecurityWa
   const resolved = (watch.resolved ?? []).filter(item =>
     item.fixedOn?.some(location => Date.parse(location.resolvedAt ?? "") > cutoff));
   return { ...watch, detected, resolved, ...(expired && { expiredDetections: true }) };
+}
+
+// Use the same current detections as the advisory cards. One advisory can
+// affect multiple services in the same project.
+export function groupWatchProjects(watch: SecurityWatch, now: number) {
+  if (!watch.projects) return null;
+  const counts = new Map<string, number>();
+  for (const item of watch.detected) {
+    for (const id of new Set(item.affected.map(location => location.project.id))) {
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+  }
+  type Row = WatchProject & { count: number };
+  const groups: Record<"clear" | "current" | "exposed" | "unknown", Row[]> = {
+    clear: [], current: [], exposed: [], unknown: [],
+  };
+  for (const project of [...watch.projects].sort((a, b) => a.name.localeCompare(b.name, "fr"))) {
+    const count = counts.get(project.id) ?? 0;
+    const group = count
+      ? (project.upToDateUntil ?? 0) > now ? "current" : "exposed"
+      : (project.clearUntil ?? 0) > now ? "clear" : "unknown";
+    groups[group].push({ ...project, count });
+  }
+  return groups;
 }

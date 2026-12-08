@@ -7,8 +7,11 @@ import { fillMissingAdvisoryTitles } from "./security-watch-titles";
 import { readProjectObservationBatch } from "./project-observation-batch";
 import { readFleetAvailability } from "./fleet-availability";
 import { fleetProjectVersions } from "./fleet-versions";
+import { projectHealth } from "./project-health";
+import { projectObservations } from "./observation-freshness";
+import { assessmentInterval, currentAssessmentResults } from "./updates/assessment";
 import { lastRecordedSecurity, projectSecurity } from "./project-security";
-import { rankSecurityWatch, type ProjectFinding, type SecurityWatch } from "./security-watch";
+import { rankSecurityWatch, type ProjectFinding, type SecurityWatch, type WatchProject } from "./security-watch";
 import { railwayRuntimeDeployments } from "./railway-status";
 import type { Project, Service, Workspace } from "./types";
 
@@ -16,7 +19,7 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
   const workspaceProjects = await list<Project>("projects", workspace);
   const projects = workspaceProjects.filter(project => project.lifecycle === "active");
   const activeProjects = new Set(projects.map(project => project.id));
-  if (!projects.length) return { projects: 0, fullyCovered: 0, findings: [], scans: [], activeProjects, versions: [] };
+  if (!projects.length) return { projects: 0, projectStates: [], fullyCovered: 0, findings: [], scans: [], activeProjects, versions: [] };
   const [batch, services] = await Promise.all([
     readProjectObservationBatch(projects, workspaceProjects, signal),
     list<Service>("services", workspace),
@@ -35,7 +38,8 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
     if (!observation?.updates) return null;
     const { detail, updates } = observation;
     try {
-      const security = projectSecurity(detail, updates);
+      const health = projectHealth(detail, updates);
+      const security = projectSecurity(detail, updates, health);
       const monitored = new Set(security.services.filter(service => service.status === "covered" || service.status === "partial").map(service => service.id));
       const unverifiedServices = security.services.filter(service => service.status !== "covered" && service.status !== "partial");
       const lastKnown = security.lastKnown ?? lastRecordedSecurity(detail.project.id, unverifiedServices, updates);
@@ -47,6 +51,20 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
         return age >= 0 && age < controlInterval && monitored.has(finding.targetId) && !historicalKeys.has(finding.key);
       });
       const projectRef = { id: detail.project.id, name: detail.project.name };
+      const projectState: WatchProject = { ...projectRef };
+      const observations = projectObservations(detail, now);
+      const securityUntil = Math.min(Date.parse(security.checkedAt ?? "") + controlInterval,
+        ...observations.filter(item => item.at).map(item => Date.parse(item.at!) + item.lifetime));
+      if (security.known && !security.vulnerabilities.length && securityUntil > now) projectState.clearUntil = securityUntil;
+      if (health.running) projectState.maintenance = "running";
+      else if (health.updates.length || health.manualUpdates.length || health.securityFixes.length) projectState.maintenance = "pending";
+      else if (security.known && securityUntil > now && !health.attention && updates.assessment &&
+        observations.every(item => item.status === "fresh" && !item.expiredCatalogs)) {
+        const assessed = new Set(currentAssessmentResults(detail, updates, now).map(result => result.targetId));
+        if (security.services.every(service => assessed.has(service.id))) {
+          projectState.upToDateUntil = Math.min(securityUntil, Date.parse(updates.assessment.updatedAt) + assessmentInterval);
+        }
+      }
       const projectLabels = [project.client, ...project.tags, ...(serviceLabels.get(project.id) ?? [])];
       const targetLabels = new Map(updates.targets.map(target => {
         const vercel = detail.vercel?.find(item => target.provider === "vercel" && item.id === target.remoteId && item.connectionId === target.connectionId);
@@ -84,7 +102,7 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
         if (image && !image.error && monitored.has(target.id)) scans.push({ projectId: project.id, targetId: target.id,
           key: JSON.stringify([...scope, "railpack-image", image.check.tool]), check: image.check, complete: true });
       }
-      return { known: security.known, scans, findings: [
+      return { projectState, known: security.known, scans, findings: [
         ...current.map(finding => searchable(finding)),
         ...historical.map(finding => searchable(finding, true)),
       ] };
@@ -96,7 +114,8 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
   if (!results.some(result => result !== null)) {
     throw new Error("Les relevés de sécurité du parc sont indisponibles.");
   }
-  return { projects: projects.length, fullyCovered: results.filter(result => result?.known).length, findings: results.flatMap(result => result?.findings ?? []),
+  return { projects: projects.length, projectStates: projects.map(({ id, name }, index) => results[index]?.projectState ?? { id, name }),
+    fullyCovered: results.filter(result => result?.known).length, findings: results.flatMap(result => result?.findings ?? []),
     scans: results.flatMap(result => result?.scans ?? []), activeProjects,
     versions: projects.flatMap(project => {
       const observation = batch.get(project.id);
@@ -120,6 +139,7 @@ export async function securityWatch(workspace: Workspace, signal: AbortSignal, p
     ...watch,
     ...(availability.status === "fulfilled" && availability.value && { fleetAvailability: availability.value }),
     ...(park?.versions.length && { fleetVersions: park.versions }),
+    ...(park && { projects: park.projectStates }),
     tracking: findings,
     feedCheckedAt: recent?.checkedAt ?? null,
     coverage: park && { projects: park.projects, fullyCovered: park.fullyCovered },

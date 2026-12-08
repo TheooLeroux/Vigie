@@ -185,7 +185,7 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
           </button>
         </div>
       </div>
-      {watch && <FleetObservations coverage={watch.coverage} health={watch.fleetAvailability} versions={watch.fleetVersions} />}
+      {watch && <FleetObservations watch={watch} now={now} />}
     </header>
     {error && <p className="error-banner" role="alert">{watch ? "Actualisation indisponible. Le dernier relevé reste affiché." : "La veille est indisponible. Utilisez « Actualiser » pour réessayer."}</p>}
     {watch && matches && <>

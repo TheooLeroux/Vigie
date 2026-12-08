@@ -6,7 +6,7 @@ import { writeAutomaticControl } from "../src/lib/automatic-control-storage";
 import { createProject } from "../src/lib/db";
 import { sqliteDatabase } from "../src/lib/db-sqlite";
 import { observedProjectDetail } from "../src/lib/project-observations";
-import { currentWatch, filterSecurityWatch, rankSecurityWatch, type ProjectFinding, type PublicAdvisory } from "../src/lib/security-watch";
+import { currentWatch, groupWatchProjects, filterSecurityWatch, rankSecurityWatch, type ProjectFinding, type PublicAdvisory } from "../src/lib/security-watch";
 import { securityWatch } from "../src/lib/security-watch-data";
 import { refreshPublicAdvisories } from "../src/lib/public-advisory-feed";
 import { reconcileWatchFindings } from "../src/lib/security-watch-history";
@@ -17,6 +17,32 @@ import { applyVercelSnapshot, linkVercelProject, saveVercelConnection } from "..
 import type { VercelProject } from "../src/lib/vercel-types";
 import "./auth-fixture";
 import { healthCheck } from "./project-health-fixture";
+
+test("Répartition des projets : un avis par projet, contrôles et bilans en cours de validité", () => {
+  const now = Date.now(), soon = now + 1000;
+  const projects = [
+    { id: "a", name: "API", upToDateUntil: soon },
+    { id: "b", name: "Boutique", maintenance: "running" as const },
+    { id: "c", name: "Client", clearUntil: soon },
+    { id: "d", name: "Démo" },
+  ];
+  const checkedAt = new Date(now).toISOString();
+  const affected = [projects[0], projects[0], projects[1]].map((project, i) => ({ project, targetId: String(i), historical: false, checkedAt }));
+  const watch = { coverage: null, feedCheckedAt: null, projects, recent: [], resolved: [], detected: [
+    { id: "CVE-A", title: "Test", aliases: [], severity: "low" as const, packages: [], affected },
+  ] };
+  const groups = groupWatchProjects(currentWatch(watch, now), now)!;
+  assert.deepEqual(groups.current.map(p => [p.id, p.count]), [["a", 1]]);
+  assert.deepEqual(groups.exposed.map(p => p.id), ["b"]);
+  assert.deepEqual(groups.clear.map(p => p.id), ["c"]);
+  assert.deepEqual(groups.unknown.map(p => p.id), ["d"]);
+  const expired = groupWatchProjects(currentWatch(watch, soon), soon)!;
+  assert.deepEqual(expired.exposed.map(p => p.id), ["a", "b"]);
+  assert.deepEqual(expired.unknown.map(p => p.id), ["c", "d"]);
+  const staleAt = now + controlInterval;
+  assert.equal(groupWatchProjects(currentWatch(watch, staleAt), staleAt)!.unknown.length, 4);
+  assert.equal(groupWatchProjects({ ...watch, projects: undefined }, now), null);
+});
 
 test("Conservation : trente jours depuis la dernière correction, par faille et tous services confondus", () => {
   const day = 86_400_000;
@@ -158,6 +184,7 @@ test("Veille : avis publiés par le worker et couverture calculée à partir des
   const clean = await read();
   assert.deepEqual(clean.coverage, { projects: 1, fullyCovered: 1 });
   assert.deepEqual(clean.detected, []);
+  assert.deepEqual(groupWatchProjects(clean, Date.now())?.clear.map(row => row.id), [project.id]);
   assert.equal(clean.resolved?.[0].id, "GHSA-AAAA-BBBB-CCCC");
   assert.equal(clean.resolved[0].fixedOn?.[0].resolvedAt, cleanAt);
   assert.deepEqual(clean.recent, []);
@@ -184,6 +211,7 @@ test("Veille : avis publiés par le worker et couverture calculée à partir des
   const batched = await read();
   assert.deepEqual(batched.coverage, { projects: 2, fullyCovered: 0 });
   assert.deepEqual(batched.detected, mixed.detected);
+  assert.equal(groupWatchProjects(batched, Date.now())?.unknown.length, 2);
   assert.equal(queries.filter(sql => /SELECT \* FROM vercel_projects ORDER BY/.test(sql)).length, 1);
   assert.equal(queries.filter(sql => /SELECT \* FROM railway_projects ORDER BY/.test(sql)).length, 1);
   assert.equal(queries.filter(sql => /FROM update_runs WHERE project_id IN/.test(sql)).length, 1);
