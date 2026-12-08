@@ -1,0 +1,25 @@
+name: Pilote des avis publics
+on:
+  push:
+    branches: [pilote/avis-publics-actions]
+permissions:
+  contents: read
+jobs:
+  collecte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Vérifier les réponses valides, retirées et en erreur
+        run: node --import tsx --test tests/public-advisory-feed.test.ts
+      - name: Lire les avis publics et vérifier le résultat
+        run: node --import tsx scripts/pilot-public-advisories.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
