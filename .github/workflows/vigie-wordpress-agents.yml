@@ -125,11 +125,12 @@ jobs:
         id: railway-versions
         if: ${{ !cancelled() && matrix.provider == 'railway' && vars.VIGIE_SURVEILLANCE_V1 == '1' && steps.dependencies.outcome == 'success' }}
         run: node --import tsx scripts/railway-versions-worker.ts --plan
-      - name: Installer Trivy pour inventorier les images publiques Railway
+      - name: Installer Trivy pour inventorier les images et exécutables Railway
         if: ${{ !cancelled() && steps.railway-versions.outputs.images == 'true' }}
         run: node --import tsx scripts/install-update-scanners.ts --trivy-only
-      - name: Relever les versions réellement déployées sur Railway
+      - name: Relever les versions et détecter les tâches planifiées Railway
         if: ${{ !cancelled() && steps.railway-versions.outputs.needed == 'true' }}
+        timeout-minutes: 12
         run: node --import tsx scripts/railway-versions-worker.ts
   wordpress-observations:
     needs: scheduled-gate

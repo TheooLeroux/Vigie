@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createProject } from "../src/lib/db";
-import { hostingStorage, readCatalogReports } from "../src/lib/hosting-storage";
+import { readCatalogReports } from "../src/lib/hosting-storage";
 import { applyRailwaySnapshot, linkRailwayProject, saveRailwayConnection } from "../src/lib/railway";
 import type { RailwayProject, RailwayService } from "../src/lib/railway-types";
 import { collectRailwayProductionVersions, planRailwayVersions } from "../src/lib/railway-version-observations";
-import { parseRailwayVersions, readRailwayImageVersions, readRailwayStaticVersions } from "../src/lib/updates/railway-version-evidence";
+import { awaitRailwayCronInstance } from "../src/lib/updates/railway-cron-window";
+import { parseRailwayVersions, readRailwayBinaryVersions, readRailwayImageVersions } from "../src/lib/updates/railway-version-evidence";
 import { createProjectSchema } from "../src/lib/validation";
 import "./auth-fixture";
 
@@ -52,35 +53,71 @@ test("Railway : inventorier une image publique immuable sans démarrer de conten
     ] }));
     return "";
   });
-  assert.deepEqual(result, { packages: [{ name: "postgresql-17", version: "17.11-1.pgdg13+2", ecosystem: "deb" }], truncated: false });
+  assert.deepEqual(result, { packages: [{ name: "postgresql-17", version: "17.11-1.pgdg13+2", ecosystem: "deb" }], unversioned: [], truncated: false });
   await assert.rejects(readRailwayImageVersions("docker.io/library/postgres:17", async () => assert.fail()), /empreinte/i);
 });
 
-test("Railway : lire le binaire du frontend statique par SFTP sans shell", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "vigie-caddy-test-"));
+test("Railway : découvrir un exécutable sans shell et conserver les composants sans version", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "vigie-binaries-test-"));
   try {
-    const binary = join(directory, "fixture");
-    await writeFile(binary, "binaire de test");
     const deploymentId = randomUUID();
     const target = { provider: "railway" as const, connectionId: randomUUID(), remoteId: randomUUID(), environmentId: randomUUID(), root: null };
-    const report = await readRailwayStaticVersions(target, deploymentId, async (service, id, inspect) => {
+    const elf = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+    const report = await readRailwayBinaryVersions(target, deploymentId, false, async (service, id, inspect) => {
       assert.equal(service.connectionId, target.connectionId);
       assert.equal(id, deploymentId);
-      await inspect(binary, "caddy\nCaddyfile\ndist\netc\n");
-      return [{ id: "instance" }];
+      const observed = await inspect("instance", directory, async commands => {
+        if (commands === "@-ls -lan /\n") return [
+          "-rwx******    ? 0 0 4 Nov 24 16:05 /service-compiler",
+          "lrwxrwxrwx    1 0 0 4 Nov 24 16:05 /link -> /service-compiler",
+          "-rwxr-xr-x    1 0 0 4 Nov 24 16:05 /file with spaces",
+        ].join("\n");
+        if (commands.startsWith("@-ls ")) return "";
+        assert.equal(commands, "@get /service-compiler instance-1\n");
+        await writeFile(join(directory, "instance-1"), elf);
+        return "";
+      });
+      return [{ id: "instance", ...observed }];
     }, async (command, args) => {
       assert.equal(command, "trivy");
       assert.equal(args[0], "rootfs");
       await writeFile(args[args.indexOf("--output") + 1], JSON.stringify({ bomFormat: "CycloneDX", components: [
-        { name: "github.com/caddyserver/caddy/v2", version: "2.11.9", purl: "pkg:golang/github.com/caddyserver/caddy/v2@2.11.9" },
+        { name: createHash("sha256").update(elf).digest("hex"), type: "application" },
+        { name: "example.org/tool", purl: "pkg:golang/example.org/tool" },
+        { name: "example.org/library", version: "2.1.0", purl: "pkg:golang/example.org/library@2.1.0" },
       ] }));
       return "";
     });
-    assert.match(report.binaryHash, /^[a-f0-9]{64}$/);
-    assert.deepEqual(report.packages, [{ ecosystem: "golang", name: "github.com/caddyserver/caddy/v2", version: "2.11.9" }]);
+    assert.deepEqual(report, {
+      packages: [{ ecosystem: "golang", name: "example.org/library", version: "2.1.0" }],
+      executables: 1, unidentifiedExecutables: 0, truncated: false, unversioned: ["example.org/tool"],
+    });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("Railway : suivre la prochaine exécution annoncée et borner l’attente", async () => {
+  const start = Date.parse("2026-12-08T14:43:00.000Z");
+  let now = start, polls = 0;
+  const clock = { now: () => now, pause: async (duration: number) => { now += duration; } };
+  const nextRunAt = "2026-12-08T14:47:00.000Z";
+  const inputs = {
+    instances: [{ status: "EXITED" }], nextRunAt, deadline: start + 7 * 60_000,
+    read: async () => {
+      polls++;
+      return [{ status: now >= start + 5 * 60_000 ? "RUNNING" : "EXITED" }];
+    },
+  };
+  assert.equal(await awaitRailwayCronInstance(inputs, clock), "running");
+  assert.equal(now, start + 5 * 60_000);
+  assert.equal(polls, 13);
+  assert.equal(await awaitRailwayCronInstance({ ...inputs, nextRunAt: "2026-12-08T15:17:00.000Z", read: async () => assert.fail() }, clock), "outside-window");
+  assert.equal(await awaitRailwayCronInstance({
+    ...inputs, nextRunAt: "2026-12-08T15:17:00.000Z", previousRunAt: nextRunAt,
+    read: async () => [{ status: "EXITED" }],
+  }, clock), "missed");
+  assert.equal(now, inputs.deadline);
 });
 
 test("Railway : enregistrer les versions par déploiement de production et écarter un déploiement remplacé", async t => {
@@ -123,37 +160,55 @@ test("Railway : enregistrer les versions par déploiement de production et écar
   await applyRailwaySnapshot(connection.id, [remote]);
   await linkRailwayProject(connection.id, remote.id, project.id);
   const reads: string[] = [];
-  let images = 0;
+  let images = 0, cronRunning = false, cronReads = 0, binaryReads = 0, changingReads = 0;
   const readers = {
     async image(reference: string) {
       images++;
       assert.equal(reference, "docker.io/library/postgres@sha256:" + "a".repeat(64));
-      return { packages: [{ name: "postgresql-17", version: "17.11", ecosystem: "deb" }], truncated: false };
+      return { packages: [{ name: "postgresql-17", version: "17.11", ecosystem: "deb" }], truncated: false, unversioned: [] };
     },
     async container(target: { remoteId: string }, deploymentId: string) {
       reads.push(target.remoteId);
       assert.notEqual(target.remoteId, preview.id);
-      if (target.remoteId === cron.id) throw new Error("Pas d’instance en exécution");
+      if (target.remoteId === web.id) throw new Error("Pas de shell");
+      if (target.remoteId === cron.id) {
+        cronReads++;
+        if (!cronRunning) throw new Error("Pas d’instance en exécution");
+      }
       assert.equal(deploymentId, remote.services.find(service => service.id === target.remoteId)?.activeDeployments[0].id);
       return [{ id: "instance", runtimes: [{ name: target.remoteId === db.id ? "postgres" : "node", version: "22.14.0" }],
         packages: [], nodePackages: null, truncated: false }];
+    },
+    async binaries(target: { remoteId: string }, deploymentId: string, shellAvailable: boolean) {
+      assert.equal(deploymentId, remote.services.find(service => service.id === target.remoteId)?.activeDeployments[0].id);
+      if (target.remoteId === web.id) {
+        assert.equal(shellAvailable, false);
+        binaryReads++;
+        return { packages: [{ name: "example.org/app", ecosystem: "golang", version: "2.8.4" }], executables: 1, unidentifiedExecutables: 0, truncated: false, unversioned: [] };
+      }
+      assert.equal(shellAvailable, true);
+      return { packages: [], executables: 0, unidentifiedExecutables: 0, truncated: false, unversioned: [] };
     },
     async instance(target: { remoteId: string }) {
       const service = remote.services.find(item => item.id === target.remoteId)!;
       const { id, status, evidence } = service.activeDeployments[0];
       return {
         service: { projectId: railwayProjectId },
-        serviceInstance: { source: { image: service.image }, activeDeployments: [{
-          id: service === changing ? randomUUID() : id, status, meta: { imageDigest: evidence!.imageDigest },
+        serviceInstance: { source: { image: service.image }, cronSchedule: service.cronSchedule,
+          nextCronRunAt: service === cron ? new Date(Date.now() + 30 * 60_000).toISOString() : null, activeDeployments: [{
+          id: service === changing && ++changingReads % 2 === 0 ? randomUUID() : id, status, meta: { imageDigest: evidence!.imageDigest },
+          instances: [{ status: service !== cron || cronRunning ? "RUNNING" : "EXITED" }],
         }] },
       };
     },
+    cronWindow: awaitRailwayCronInstance,
+    async cronInstances() { return assert.fail("Aucune requête pendant l’attente hors fenêtre"); },
   };
   assert.deepEqual(await planRailwayVersions(project.id), { needed: true, images: true });
   const summary = await collectRailwayProductionVersions(project.id, readers);
   assert.deepEqual(summary, { checked: 3, failed: 0, known: 0, deferred: 1, limited: 1 });
   assert.equal(images, 1);
-  assert.equal(reads.length, 4);
+  assert.equal(reads.length, 3);
   const key = (service: RailwayService) => `production:versions:railway:1:${connection.id}:${service.id}:${service.environmentId}`;
   const reports = await readCatalogReports<{ deployments: { id: string; issues: string[]; imageInventory: { packages: unknown[] } | null }[] }>(remote.services.map(key));
   assert.equal(reports.size, 3);
@@ -163,30 +218,50 @@ test("Railway : enregistrer les versions par déploiement de production et écar
   assert.equal(reports.has(key(changing)), false);
   assert.equal(reports.has(key(preview)), false);
 
-  const webId = `railway:${connection.id}:${web.id}:${web.environmentId}`;
-  const webDeployment = web.activeDeployments[0];
-  await (await hostingStorage()).prepare("INSERT INTO wordpress_catalog VALUES(?,?,?)").run(
-    `railpack:scan:1:${webId}`, JSON.stringify({
-      projectId: project.id, caddy: "minimal-static", deploymentId: webDeployment.id,
-      imageDigest: webDeployment.evidence!.imageDigest, report: {},
-    }), "9999-12-31T00:00:00.000Z",
-  );
-  assert.deepEqual(await planRailwayVersions(project.id), { needed: true, images: true });
-  const augmentedReaders = {
-    ...readers,
-    async staticVersions(target: { remoteId: string }, deploymentId: string) {
-      assert.equal(target.remoteId, web.id);
-      assert.equal(deploymentId, webDeployment.id);
-      return { packages: [{ name: "github.com/caddyserver/caddy/v2", version: "2.11.9", ecosystem: "golang" }], binaryHash: "a".repeat(64), truncated: false };
-    },
-  };
-  const repaired = await collectRailwayProductionVersions(project.id, augmentedReaders);
-  assert.equal(repaired.checked, 1);
-  assert.equal(repaired.failed, 0);
-
   t.mock.timers.tick(61 * 60_000);
   await applyRailwaySnapshot(connection.id, [remote]);
   assert.deepEqual(await planRailwayVersions(project.id), { needed: true, images: true });
-  await collectRailwayProductionVersions(project.id, augmentedReaders);
+  await collectRailwayProductionVersions(project.id, readers);
   assert.equal(images, 1);
+  assert.equal(binaryReads, 1);
+
+  const cronReport = async () => {
+    const stored = await readCatalogReports<{ deployments: { containerAt?: string; issues: string[] }[] }>([key(cron)]);
+    return stored.get(key(cron))!.deployments[0];
+  };
+  t.mock.timers.tick(5 * 60_000);
+  cronRunning = true;
+  await collectRailwayProductionVersions(project.id, readers);
+  const observed = (await cronReport()).containerAt;
+  assert.ok(observed);
+
+  t.mock.timers.tick(61 * 60_000);
+  await applyRailwaySnapshot(connection.id, [remote]);
+  cronRunning = false;
+  const before = cronReads;
+  await collectRailwayProductionVersions(project.id, readers);
+  const cachedCron = await cronReport();
+  assert.equal(cachedCron.containerAt, observed);
+  assert.deepEqual(cachedCron.issues, []);
+  assert.equal(cronReads, before);
+
+  cron.activeDeployments[0].id = randomUUID();
+  cron.activeDeployments[0].evidence!.imageDigest = "sha256:" + "c".repeat(64);
+  await applyRailwaySnapshot(connection.id, [remote]);
+  t.mock.timers.tick(1000);
+  await collectRailwayProductionVersions(project.id, readers);
+  assert.equal((await cronReport()).containerAt, undefined);
+  assert.match((await cronReport()).issues[0], /tâche planifiée/);
+
+  const auditRows: string[] = [];
+  const beforeAudit = await cronReport();
+  db.cronSchedule = "0 2 * * *";
+  await applyRailwaySnapshot(connection.id, [remote]);
+  const dbReads = reads.filter(id => id === db.id).length;
+  cronRunning = true;
+  const auditSummary = await collectRailwayProductionVersions(project.id, readers, row => auditRows.push(row.service));
+  assert.equal(auditSummary.checked, 3);
+  assert.deepEqual(auditRows.sort(), [web.name, db.name, cron.name, changing.name].sort());
+  assert.equal(reads.filter(id => id === db.id).length, dbReads);
+  assert.deepEqual(await cronReport(), beforeAudit);
 });
