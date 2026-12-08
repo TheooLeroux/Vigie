@@ -8,6 +8,7 @@ import { wordpressInventoryRetryAt, wordpressObservationNeedsRefresh } from "../
 import { refreshWordPressWeb } from "../src/lib/updates/wordpress-web-check";
 import { mapConcurrent } from "../src/lib/updates/planning";
 import { readWorkerMaintenancePlan, refreshWorkerMaintenanceCache } from "./maintenance-plan";
+import { collectO2switchProductionVersions } from "../src/lib/o2switch-version-observations";
 
 async function refreshWordPressObservations(installationIds?: readonly string[]) {
   const projectId = process.env.VIGIE_CONTROL_PROJECT_ID;
@@ -50,6 +51,11 @@ async function main() {
     const result = await reconcileHostingConnections(provider, undefined, dueOnly);
     result.failed += await claimWatchAlerts(provider);
     process.exitCode = await reportWatchResult(`Relevés ${provider}`, result);
+    if (provider === "o2switch" && process.env.VIGIE_SURVEILLANCE_V1 === "1") {
+      const versions = await collectO2switchProductionVersions(process.env.VIGIE_CONTROL_PROJECT_ID);
+      const versionExit = await reportWatchResult("Versions des sites o2switch via cPanel", versions);
+      process.exitCode = Math.max(process.exitCode, versionExit);
+    }
     await refreshWorkerMaintenanceCache();
   } finally { await postgresPool().end(); }
 }

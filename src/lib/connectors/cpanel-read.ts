@@ -89,7 +89,8 @@ export function cpanelReadClient(
   return {
     async readSource(root: string, relative: string) {
       const base = safePath(root);
-      if (!relative || relative.startsWith("/") || /[\\\x00-\x1f]/.test(relative) || relative.split("/").some(part => !part || part === "." || part === "..") || !inspectableSource(relative)) throw new ApiError("Source hors du périmètre autorisé.");
+      const versionManifest = /^(?:htdocs\/)?vendor\/composer\/installed\.json$/.test(relative);
+      if (!relative || relative.startsWith("/") || /[\\\x00-\x1f]/.test(relative) || relative.split("/").some(part => !part || part === "." || part === "..") || (!versionManifest && !inspectableSource(relative))) throw new ApiError("Source hors du périmètre autorisé.");
       const path = posix.join(base, relative);
       if (!path.startsWith(base + "/")) throw new ApiError("Source hors du site.");
       const data = await api("Fileman/get_file_content", { dir: posix.dirname(path), file: posix.basename(path), charset: "utf-8" });
