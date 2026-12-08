@@ -4,7 +4,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { ApiError, assertLocal, errorResponse } from "@/lib/http";
 import { claimScheduledMaintenance } from "@/lib/scheduled-maintenance";
 import { productionMaintenanceCache } from "@/lib/scheduled-maintenance-cache";
-import { refreshSecurityWatchSnapshot } from "@/lib/security-watch-cache";
+import { maintainSecurityWatchFallback } from "@/lib/security-watch-cache";
+import { githubScheduledChecksAreRecent } from "@/lib/fleet-availability";
 import { githubRequest, updateRunner } from "@/lib/updates/github";
 import { maintenanceHasWork } from "@/lib/maintenance-plan";
 import { auditProductionRouting } from "@/lib/production-routing";
@@ -70,11 +71,12 @@ export async function GET(request: Request) {
     if (!secret || authorization.length !== expected.length || !timingSafeEqual(authorization, expected)) {
       throw new ApiError("Contrôle automatique non autorisé.", 401);
     }
+    const githubPrimary = await githubScheduledChecksAreRecent().catch(() => false);
     const [dispatch, cache, builds, routing] = await Promise.allSettled([
-      dispatchSecurityControls(),
-      refreshSecurityWatchSnapshot(AbortSignal.timeout(85_000)),
-      reconcileDependencyBuilds(),
-      refreshProductionRouting(),
+      githubPrimary ? undefined : dispatchSecurityControls(),
+      maintainSecurityWatchFallback(AbortSignal.timeout(85_000)),
+      githubPrimary ? undefined : reconcileDependencyBuilds(),
+      githubPrimary ? undefined : refreshProductionRouting(),
     ]);
     if (builds.status === "rejected") console.warn("Vigie : lecture des opérations Vercel à reprendre.");
     if (cache.status === "rejected") console.warn("Vigie : cache de surveillance non renouvelé.");

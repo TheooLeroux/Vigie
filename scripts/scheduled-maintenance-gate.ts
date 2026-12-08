@@ -6,6 +6,14 @@ async function main() {
   if (!process.env.GITHUB_OUTPUT || !isPostgres()) {
     throw new Error("La vérification du planning de secours exige PostgreSQL et GITHUB_OUTPUT.");
   }
+  if (process.env.VIGIE_GITHUB_PRIMARY === "true") {
+    try {
+      const lease = await claimScheduledMaintenance("primary");
+      await appendFile(process.env.GITHUB_OUTPUT, `run=${Boolean(lease)}\n`);
+      console.log(lease ? "Cycle GitHub réservé." : "Contrôles du parc déjà réservés.");
+    } finally { await postgresPool().end(); }
+    return;
+  }
   if (await recentSuccessfulPrimaryCycle(process.env.GITHUB_REPOSITORY || "", process.env.GITHUB_REF_NAME || "")) {
     await appendFile(process.env.GITHUB_OUTPUT, "run=false\n");
     console.log("Cycle complet récent confirmé par GitHub : secours ignoré.");

@@ -9,6 +9,7 @@ import { currentWatch, filterSecurityWatch, severityLabels, type SecurityWatch, 
 import { useProjectRealtime } from "./project-realtime";
 import { formatDate, OutLink } from "./ui";
 import "./security-watch.css";
+import { FleetObservations } from "./fleet-observations";
 
 const visibleFindings = 6;
 export const securityWatchCacheKey = "vigie.security-watch.v1";
@@ -181,6 +182,7 @@ export function SecurityWatchPanel({ sessionId, initialWatch, request, onProject
     </header>
     {error && <p className="error-banner" role="alert">{watch ? "Actualisation indisponible. Le dernier relevé reste affiché." : "La veille est indisponible. Utilisez « Actualiser » pour réessayer."}</p>}
     {watch && matches && <>
+      <FleetObservations health={watch.fleetAvailability} versions={watch.fleetVersions} />
       <div className="watch-coverage">
         <ScanLine size={16} aria-hidden="true" />
         {watch.coverage && watch.coverage.projects > 0 ? <>

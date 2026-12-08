@@ -6,7 +6,7 @@ import { railwayState, synchronizeRailway } from "./railway";
 import { deploymentObservationLifetime, observationIsFresh } from "./observation-freshness";
 
 export type ControlProvider = "o2switch" | "vercel" | "railway";
-type ControlConnection = { id: string; configured: boolean };
+type ControlConnection = { id: string; configured: boolean; lastSuccessAt?: string | null; error?: unknown };
 type Dependencies = {
   connections: () => Promise<ControlConnection[]>;
   synchronize: (id: string) => Promise<unknown>;
@@ -18,9 +18,10 @@ const providers: Record<ControlProvider, Dependencies> = {
 };
 // Refresh provider control independently of site deployments. A failed account must
 // not prevent other accounts from being checked; existing observations stay dated.
-export async function reconcileHostingConnections(provider: ControlProvider, dependencies = providers[provider]) {
+export async function reconcileHostingConnections(provider: ControlProvider, dependencies = providers[provider], dueOnly = false) {
   const result = { checked: 0, failed: 0, known: 0, deferred: 0 };
   for (const connection of (await dependencies.connections()).filter(item => item.configured)) {
+    if (dueOnly && !connection.error && observationIsFresh(connection.lastSuccessAt, deploymentObservationLifetime - 5 * 60_000)) continue;
     try { await dependencies.synchronize(connection.id); result.checked++; }
     catch (error) {
       if (error instanceof HostingObservationFailure) {

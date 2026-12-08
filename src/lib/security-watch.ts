@@ -143,6 +143,8 @@ export function rankSecurityWatch(advisories: PublicAdvisory[], findings: Projec
 }
 
 export type SecurityWatch = Omit<ReturnType<typeof rankSecurityWatch>, "resolved"> & {
+  fleetAvailability?: import("./fleet-availability").FleetAvailability;
+  fleetVersions?: import("./fleet-versions").FleetProjectVersions[];
   resolved?: WatchItem[];
   expiredDetections?: boolean;
   feedCheckedAt: string | null;

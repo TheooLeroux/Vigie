@@ -69,6 +69,7 @@ import {
 } from "./ui";
 import { ProjectVersions } from "./project-versions";
 import { ProjectRouting } from "./project-routing";
+import { ProjectAvailability } from "./fleet-observations";
 import { VercelInventoryPanel } from "./vercel-panel";
 import { WordPressInventoryPanel } from "./wordpress-inventory-panel";
 import { ProjectUpdates } from "./project-updates";
@@ -760,6 +761,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
               </div>
             )}
             <ProjectRouting report={detail.routing} />
+            {detail.publicAvailability && <ProjectAvailability {...detail.publicAvailability} />}
             <RailwayMoves key={p.id} projectId={p.id} moves={detail.railwayMoves ?? []} request={api} onRefresh={refresh} />
             <ProjectVersions detail={detail} updates={projectUpdateState?.projectId === p.id ? projectUpdateState.state : undefined} />
             {detail.vercel?.map((item) => (

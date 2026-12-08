@@ -107,15 +107,20 @@ test("Un plan vide se termine dans Vigie et le secours reprend après expiration
   const database = sqliteDatabase();
   const prepare = t.mock.method(database, "prepare");
   assert.equal((await run()).status, 204);
-  assert.equal(prepare.mock.callCount(), 0);
+  // The handoff check reads the shared marker. An idle tick must still
+  // avoid reserving work or rebuilding the fleet from provider records.
+  const idleSql = prepare.mock.calls.map(call => String(call.arguments[0]));
+  const migration = "SELECT version FROM migrations WHERE version=2";
+  assert.ok(idleSql.every(sql => sql === migration || /^SELECT cache_key,data FROM wordpress_catalog WHERE cache_key IN/i.test(sql)), idleSql.join("\n"));
   assert.equal(sent.length, 1);
   const id = initialId;
   assert.ok(id && maintenanceSignature(id));
   await writeFile(eventPath, JSON.stringify({ inputs: { security_only: true, request_id: id } }));
+  const readsAfterCron = prepare.mock.callCount();
   const transport: typeof fetch = async (input, options) => readPlan(new Request(input, options));
   const plan = await readWorkerMaintenancePlan(transport);
   assert.deepEqual(plan, fullMaintenancePlan);
-  assert.equal(prepare.mock.callCount(), 0);
+  assert.equal(prepare.mock.callCount(), readsAfterCron);
   assert.deepEqual(await (await readPlan(new Request("https://vigie-azure.vercel.app/api/maintenance/plan?fallback=1"))).json(), { recent: true });
   assert.equal((await readPlan(new Request(`https://vigie-azure.vercel.app/api/maintenance/plan?id=${id}`))).status, 401);
   assert.deepEqual(await readWorkerMaintenancePlan(async () => new Response(null, { status: 503 })), fullMaintenancePlan);

@@ -11,12 +11,17 @@ import { readWorkerMaintenancePlan, refreshWorkerMaintenanceCache } from "./main
 
 async function refreshWordPressObservations(installationIds?: readonly string[]) {
   const projectId = process.env.VIGIE_CONTROL_PROJECT_ID;
+  const directFirst = process.env.VIGIE_SURVEILLANCE_V1 === "1";
   const connections = (await hostingConnections()).filter(connection => connection.configured);
   const sites = (await Promise.all(connections.map(async connection => (await hostingDiscovery(connection.id)).installations)))
     .flat().filter(site => site.project?.lifecycle === "active" && (!projectId || site.project.id === projectId) &&
       (installationIds ? installationIds.includes(site.id) && wordpressInventoryRetryAt(site.inventory) <= Date.now() && !site.ignored && !site.missingSince && site.observerConfigured && site.kind === "wordpress" : wordpressObservationNeedsRefresh(site)));
   const results = await mapConcurrent(sites, 3, async site => {
-    try { return await refreshWordPressWeb({ remoteId: site.id }); }
+    try {
+      return await refreshWordPressWeb({
+        remoteId: site.id, projectId: site.project!.id, connectionId: site.connectionId, root: site.documentRoot,
+      }, { directFirst });
+    }
     catch { return "failed" as const; }
   });
   return { checked: results.filter(r => r === "checked").length, failed: results.filter(r => r === "failed" || r === "opened").length,
@@ -41,7 +46,8 @@ async function main() {
       await refreshWorkerMaintenanceCache();
       return;
     }
-    const result = await reconcileHostingConnections(provider);
+    const dueOnly = process.env.VIGIE_SURVEILLANCE_V1 === "1" && process.env.GITHUB_EVENT_NAME === "schedule";
+    const result = await reconcileHostingConnections(provider, undefined, dueOnly);
     result.failed += await claimWatchAlerts(provider);
     process.exitCode = await reportWatchResult(`Relevés ${provider}`, result);
     await refreshWorkerMaintenanceCache();

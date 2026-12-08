@@ -1,4 +1,5 @@
 import { securityWatchSnapshotKey } from "./security-watch";
+import { fleetAvailabilityKey } from "./fleet-availability";
 
 // Only revisions leave Neon. The live engine computes these on its
 // replica; neither project data nor connector/source credentials are streamed.
@@ -18,6 +19,9 @@ WITH targets AS (
   SELECT 'authorized' AS key, NULL::text AS project_id, 'auth' AS kind, '1' AS revision
   UNION ALL SELECT cache_key, NULL, 'watch', expires_at
     FROM wordpress_catalog WHERE cache_key = '${securityWatchSnapshotKey}'
+  UNION ALL SELECT 'availability:' || (item->>'id'), item->>'id', 'detail', md5(item::text || expires_at)
+    FROM wordpress_catalog CROSS JOIN LATERAL jsonb_array_elements(data::jsonb->'projects') AS item
+    WHERE cache_key = '${fleetAvailabilityKey}'
   UNION ALL SELECT 'project:' || id, id, 'project', md5(data || COALESCE(client_id, '')) FROM projects WHERE workspace = 'live'
   UNION ALL SELECT 'client:' || id, NULL, 'workspace', md5(data) FROM clients WHERE workspace = 'live'
   UNION ALL SELECT c.cache_key, p.id, 'project', md5((c.data::jsonb - 'checkedAt' #- '{lastPublicProvider,checkedAt}')::text)

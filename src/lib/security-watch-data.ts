@@ -5,6 +5,8 @@ import { activeRailpackImageReport } from "./updates/railpack-image-report";
 import { list } from "./db";
 import { fillMissingAdvisoryTitles } from "./security-watch-titles";
 import { readProjectObservationBatch } from "./project-observation-batch";
+import { readFleetAvailability } from "./fleet-availability";
+import { fleetProjectVersions } from "./fleet-versions";
 import { lastRecordedSecurity, projectSecurity } from "./project-security";
 import { rankSecurityWatch, type ProjectFinding, type SecurityWatch } from "./security-watch";
 import { railwayRuntimeDeployments } from "./railway-status";
@@ -14,7 +16,7 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
   const workspaceProjects = await list<Project>("projects", workspace);
   const projects = workspaceProjects.filter(project => project.lifecycle === "active");
   const activeProjects = new Set(projects.map(project => project.id));
-  if (!projects.length) return { projects: 0, fullyCovered: 0, findings: [], scans: [], activeProjects };
+  if (!projects.length) return { projects: 0, fullyCovered: 0, findings: [], scans: [], activeProjects, versions: [] };
   const [batch, services] = await Promise.all([
     readProjectObservationBatch(projects, workspaceProjects, signal),
     list<Service>("services", workspace),
@@ -95,11 +97,18 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
     throw new Error("Les relevés de sécurité du parc sont indisponibles.");
   }
   return { projects: projects.length, fullyCovered: results.filter(result => result?.known).length, findings: results.flatMap(result => result?.findings ?? []),
-    scans: results.flatMap(result => result?.scans ?? []), activeProjects };
+    scans: results.flatMap(result => result?.scans ?? []), activeProjects,
+    versions: projects.flatMap(project => {
+      const observation = batch.get(project.id);
+      return observation ? [fleetProjectVersions(observation.detail)] : [];
+    }) };
 }
 
 export async function securityWatch(workspace: Workspace, signal: AbortSignal, previous: ProjectFinding[] = []): Promise<SecurityWatch & { tracking: ProjectFinding[] }> {
-  const [feed, inventory] = await Promise.allSettled([publicAdvisoriesForDashboard(), readProjectFindings(workspace, signal)]);
+  const [feed, inventory, availability] = await Promise.allSettled([
+    publicAdvisoriesForDashboard(), readProjectFindings(workspace, signal),
+    workspace === "live" ? readFleetAvailability() : null,
+  ]);
   const recent = feed.status === "fulfilled" ? feed.value : null;
   const park = inventory.status === "fulfilled" ? inventory.value : null;
   const findings = park ? reconcileWatchFindings(previous, park.findings, park.scans, park.activeProjects, Date.now()) : [];
@@ -109,6 +118,8 @@ export async function securityWatch(workspace: Workspace, signal: AbortSignal, p
   });
   return {
     ...watch,
+    ...(availability.status === "fulfilled" && availability.value && { fleetAvailability: availability.value }),
+    ...(park?.versions.length && { fleetVersions: park.versions }),
     tracking: findings,
     feedCheckedAt: recent?.checkedAt ?? null,
     coverage: park && { projects: park.projects, fullyCovered: park.fullyCovered },
