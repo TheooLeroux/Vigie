@@ -118,8 +118,19 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+        id: dependencies
       - name: Relever les projets et installations
         run: node --import tsx scripts/hosting-control-worker.ts
+      - name: Identifier les relevés de versions Railway à renouveler
+        id: railway-versions
+        if: ${{ !cancelled() && matrix.provider == 'railway' && vars.VIGIE_SURVEILLANCE_V1 == '1' && steps.dependencies.outcome == 'success' }}
+        run: node --import tsx scripts/railway-versions-worker.ts --plan
+      - name: Installer Trivy pour inventorier les images publiques Railway
+        if: ${{ !cancelled() && steps.railway-versions.outputs.images == 'true' }}
+        run: node --import tsx scripts/install-update-scanners.ts --trivy-only
+      - name: Relever les versions réellement déployées sur Railway
+        if: ${{ !cancelled() && steps.railway-versions.outputs.needed == 'true' }}
+        run: node --import tsx scripts/railway-versions-worker.ts
   wordpress-observations:
     needs: scheduled-gate
     concurrency:
