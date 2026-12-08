@@ -34,8 +34,8 @@ export async function railwayConnectionRequest(connectionId: string, query: stri
   });
 }
 const railwayInstanceQuery = `query UpdateInstance($serviceId:String!,$environmentId:String!){service(id:$serviceId){projectId} serviceInstance(serviceId:$serviceId,environmentId:$environmentId){rootDirectory builder source{repo image} latestDeployment{id status meta} activeDeployments{id status meta}}}`;
-export async function readRailwayInstance(target: UpdateTarget) {
-  return railwayUpdateRequest(target, railwayInstanceQuery, { serviceId: target.remoteId, environmentId: target.environmentId });
+export async function readRailwayInstance(target: Pick<UpdateTarget, "connectionId" | "remoteId" | "environmentId">) {
+  return railwayConnectionRequest(target.connectionId, railwayInstanceQuery, { serviceId: target.remoteId, environmentId: target.environmentId });
 }
 export async function currentSourceDeployment(target: UpdateTarget): Promise<string | null> {
   if (target.provider === "vercel") {

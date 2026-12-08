@@ -63,7 +63,12 @@ export async function readDockerNode(target: UpdateTarget, deploymentId: string,
 }
 
 // Shared short-lived SSH lifecycle; probes provide only fixed, read-only commands.
-export async function readRailwayProbe<T extends object>(target: UpdateTarget, deploymentId: string, probe: { command: (nonce: string) => string; parse: (output: string, nonce: string) => T; maxInstances?: number }, dependencies = { request: railwayUpdateRequest, execute: runCommand }): Promise<({ id: string } & T)[]> {
+export async function readRailwayProbe<T extends object, Target extends Pick<UpdateTarget, "provider" | "connectionId">>(
+  target: Target, deploymentId: string, probe: { command: (nonce: string) => string; parse: (output: string, nonce: string) => T; maxInstances?: number },
+  dependencies: { request: (target: Target, query: string, variables: unknown) => ReturnType<typeof railwayUpdateRequest>; execute: typeof runCommand } = {
+    request: (value, query, variables) => railwayConnectionRequest(value.connectionId, query, variables), execute: runCommand,
+  },
+): Promise<({ id: string } & T)[]> {
   return withRailwayInstances(target, deploymentId, probe.maxInstances ?? 32, async (id, args, options) => {
     const nonce = randomUUID(), command = probe.command(nonce);
     const output = await dependencies.execute("ssh", ["-T", "-a", "-x", ...args, `${id}@ssh.railway.com`, command], options);

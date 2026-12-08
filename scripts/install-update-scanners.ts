@@ -11,7 +11,8 @@ async function install() {
   if (process.platform !== "linux" || process.arch !== "x64" || !process.env.RUNNER_TEMP || !process.env.GITHUB_PATH) throw Error("Installation réservée à l’exécuteur Linux x64 GitHub.");
   const directory = join(process.env.RUNNER_TEMP, "vigie-scanners");
   await mkdir(directory, { recursive: true });
-  for (const tool of tools) {
+  const requested = process.argv.includes("--trivy-only") ? tools.filter(tool => tool.name === "trivy") : tools;
+  for (const tool of requested) {
     const response = await fetch(tool.url, { signal: AbortSignal.timeout(120_000) });
     if (!response.ok || !response.body) throw Error(`Téléchargement de ${tool.name} refusé.`);
     const chunks: Uint8Array[] = [];
@@ -33,6 +34,6 @@ async function install() {
     await chmod(join(directory, tool.name), 0o755);
   }
   await appendFile(process.env.GITHUB_PATH, directory + "\n");
-  console.log("OSV-Scanner 2.7.0 et Trivy 0.76.1 installés avec empreintes vérifiées.");
+  console.log(`Outils installés avec empreintes vérifiées · ${requested.map(tool => tool.name).join(", ")}.`);
 }
 install().catch(() => { console.error("Installation des scanners interrompue. Aucune mise à jour de projet n’a démarré."); process.exitCode = 1; });
