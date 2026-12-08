@@ -1,6 +1,6 @@
 import type { AvailabilityState, FleetProjectAvailability } from "@/lib/fleet-availability";
 import { useMemo } from "react";
-import { groupWatchProjects, type SecurityWatch } from "@/lib/security-watch";
+import { summarizeWatchProjects, type SecurityWatch } from "@/lib/security-watch";
 import { deploymentObservationLifetime, observationIsFresh } from "@/lib/observation-freshness";
 import { formatDate } from "./ui";
 
@@ -24,16 +24,15 @@ export function ProjectAvailability({ checkedAt, project }: { checkedAt: string;
 }
 
 export function FleetObservations({ watch, now }: { watch: SecurityWatch; now: number }) {
-  const groups = useMemo(() => groupWatchProjects(watch, now), [watch, now]);
-  if (!groups) return <p className="fleet-note">{watch.coverage ? "Répartition des projets disponible au prochain relevé." : "État des projets indisponible."}</p>;
+  const summary = useMemo(() => summarizeWatchProjects(watch, now), [watch, now]);
+  if (!summary) return <p className="fleet-note">État des projets indisponible.</p>;
 
-  const affected = groups.exposed.length + groups.current.length;
+  const { total, affected, clear, current, unknown } = summary;
   const states = [
     { key: "affected", label: "Avec une faille active", count: affected },
-    { key: "clear", label: "Aucune faille relevée", count: groups.clear.length },
-    { key: "unknown", label: "Contrôle incomplet", count: groups.unknown.length },
+    ...(clear === null ? [] : [{ key: "clear", label: "Aucune faille relevée", count: clear }]),
+    { key: "unknown", label: clear === null ? "Statut à confirmer" : "Contrôle incomplet", count: unknown },
   ];
-  const total = affected + groups.clear.length + groups.unknown.length;
   return <section className="fleet-bar" aria-label="État des projets">
     <div className="fleet-total">
       <span><strong>{total}</strong> {total === 1 ? "projet" : "projets"}</span>
@@ -46,7 +45,7 @@ export function FleetObservations({ watch, now }: { watch: SecurityWatch; now: n
       {states.filter(state => state.key !== "unknown" || state.count > 0).map(state =>
         <li key={state.key} className={`fleet-${state.key}`}>
           <span className="fleet-label">{state.label}</span><strong>{state.count}</strong>
-          {state.key === "affected" && affected > 0 && <small>dont {groups.current.length} à jour</small>}
+          {state.key === "affected" && affected > 0 && current !== null && <small>dont {current} à jour</small>}
         </li>)}
     </ul>
   </section>;

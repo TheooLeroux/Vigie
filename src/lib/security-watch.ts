@@ -185,24 +185,28 @@ export function currentWatch(watch: SecurityWatch, now = Date.now()): SecurityWa
 
 // Use the same current detections as the advisory cards. One advisory can
 // affect multiple services in the same project.
-export function groupWatchProjects(watch: SecurityWatch, now: number) {
-  if (!watch.projects) return null;
-  const counts = new Map<string, number>();
+export function summarizeWatchProjects(watch: SecurityWatch, now: number) {
+  const affectedIds = new Set<string>();
   for (const item of watch.detected) {
-    for (const id of new Set(item.affected.map(location => location.project.id))) {
-      counts.set(id, (counts.get(id) ?? 0) + 1);
+    for (const location of item.affected) affectedIds.add(location.project.id);
+  }
+  if (!watch.projects) {
+    // Older reports have the fleet size and current findings, but no
+    // per-project evidence of a clean scan or completed version checks.
+    if (!watch.coverage) return null;
+    const total = watch.coverage.projects;
+    if (affectedIds.size > total) return null;
+    return { total, affected: affectedIds.size, clear: null, current: null, unknown: total - affectedIds.size };
+  }
+  let affected = 0, current = 0, clear = 0;
+  for (const project of watch.projects) {
+    if (affectedIds.has(project.id)) {
+      affected++;
+      if ((project.upToDateUntil ?? 0) > now) current++;
+    } else if ((project.clearUntil ?? 0) > now) {
+      clear++;
     }
   }
-  type Row = WatchProject & { count: number };
-  const groups: Record<"clear" | "current" | "exposed" | "unknown", Row[]> = {
-    clear: [], current: [], exposed: [], unknown: [],
-  };
-  for (const project of [...watch.projects].sort((a, b) => a.name.localeCompare(b.name, "fr"))) {
-    const count = counts.get(project.id) ?? 0;
-    const group = count
-      ? (project.upToDateUntil ?? 0) > now ? "current" : "exposed"
-      : (project.clearUntil ?? 0) > now ? "clear" : "unknown";
-    groups[group].push({ ...project, count });
-  }
-  return groups;
+  const total = watch.projects.length;
+  return { total, affected, clear, current, unknown: total - affected - clear };
 }
