@@ -81,10 +81,15 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
     await writeFile(join(folder, lock), lockBytes);
     let packages: { name: string; version?: string }[] = [];
     const findings = await dependencies.scan(folder, [""], ["package.json", lock], undefined, async (_names, inventory) => { packages = inventory || []; });
+    const lockVersions = target.provider === "vercel" && manifest &&
+      [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies].some(section => section?.next)
+      ? [...new Map(packages.flatMap(({ name, version }) => /^(next|react|react-dom|typescript)$/.test(name) && version && valid(version)
+        ? [[name + "@" + version, { name, version }] as const] : [])).values()]
+      : undefined;
     const warnings = ["Analyse des dépendances verrouillées du commit déployé ; l’image système, les secrets et le code applicatif ne sont pas analysés."];
     if (shared || sourceQualification.sharedLock) {
       warnings.push("Analyse du verrou partagé du dépôt, qui référence ce workspace. Les alertes couvrent aussi d’autres services ; leur applicabilité à ce service doit être confirmée. Les versions disponibles de ses dépendances ne sont pas isolées par ce contrôle.");
-      const securityCoverage: SecurityCoverageDetails = { scope: "dependencies", packages: packages.length, limitations: [warnings[1]] };
+      const securityCoverage: SecurityCoverageDetails = { scope: "dependencies", packages: packages.length, limitations: [warnings[1]], lockVersions };
       return { sourceQualification, checks: [securityCheck("OSV", "before", "Verrou partagé du dépôt · " + target.root, findings.map(finding => ({ ...finding, scope: target.root, kind: "unconfirmed" as const, explanation: "Signalement dans le verrou partagé du dépôt ; applicabilité à ce service à confirmer." })))], updates: [], warnings, securityCoverage };
     }
     const names = [...new Set(["dependencies", "devDependencies", "optionalDependencies"].flatMap(section => Object.keys(manifest[section] || {})))];
@@ -99,7 +104,7 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
         return installed.filter(version => gt(latest, version)).map(version => `${target.name} · ${name} ${version} → ${latest} : version stable disponible, compatibilité à valider.`);
       } catch { warnings.push(`${name} : catalogue des mises à jour indisponible.`); return []; }
     }));
-    const securityCoverage: SecurityCoverageDetails = { scope: "dependencies", packages: packages.length, limitations: [] };
+    const securityCoverage: SecurityCoverageDetails = { scope: "dependencies", packages: packages.length, limitations: [], lockVersions };
     const npmLock = lock === "package-lock.json" || lock === "npm-shrinkwrap.json" ? lockBytes.toString("utf8") : "";
     return { sourceQualification, checks: [securityCheck("OSV", "before", target.root || "racine", findings.map(finding => ({ ...finding, scope: target.root, usage: npmDependencyUsage(npmLock, finding.package, finding.version) })))], updates: updates.flat(), warnings, securityCoverage };
   } finally { await rm(folder, { recursive: true, force: true }); }

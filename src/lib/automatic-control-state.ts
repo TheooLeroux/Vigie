@@ -24,6 +24,13 @@ export type SecurityCoverageDetails = {
     components: { name: string; version: string; origin: string; advisories: number }[];
     resources: string[];
   };
+  nextSite?: {
+    host: string; path: string;
+    limitations: string[];
+    components: { name: string; version: string; origin: "build" | "browser"; advisories: number | null }[];
+    node: { configured?: string; build?: string; runtime?: { version: string; region: string; checkedAt: string; securityUpdate: boolean | null; latestVersion: string | null } };
+  };
+  lockVersions?: { name: string; version: string }[];
   observations?: string[];
   npmAudit?: import("./vercel-npm-audit").VercelNpmAudit;
 };
@@ -73,6 +80,7 @@ type ControlSource = {
   deploymentId?: string;
   hosting?: boolean;
   dependencyBuild?: VercelDeployment["dependencyBuild"];
+  nextHost?: string;
 };
 
 export function controlSource(target: UpdateTarget, detail: ProjectObservationDetail, now = Date.now()): ControlSource | null {
@@ -82,6 +90,7 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
   let image: string | undefined;
   let deploymentId: string | undefined;
   let dependencyBuild: VercelDeployment["dependencyBuild"];
+  let nextHost: string | undefined;
   let hosting: boolean | undefined;
   let deployments: unknown[] = [];
   if (target.mode === "wordpress") {
@@ -98,6 +107,8 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
     commit = deployment.repository ? deployment.commit : null;
     deploymentId = deployment.id;
     dependencyBuild = deployment.dependencyBuild;
+    if (deployment.framework === "nextjs")
+      nextHost = project.domains.find(domain => domain.verified && !domain.redirect && domain.environment === "production")?.name;
     deployments = [dependencyBuild
       ? [deployment.id, commit, dependencyBuild.requestId, dependencyBuild.audit?.lockDigest ?? null]
       : [deployment.id, commit]];
@@ -124,11 +135,11 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
     // Freshness and content changes are checked separately from source identity.
     hosting = true; deployments = [site.kind];
   } else return null;
-  return { commit, image, deploymentId, hosting, ...(dependencyBuild && { dependencyBuild }), identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments]) };
+  return { commit, image, deploymentId, hosting, ...(dependencyBuild && { dependencyBuild }), ...(nextHost && { nextHost }), identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments]) };
 }
 
 export function automaticControlFresh(control: AutomaticControl, now = Date.now()) {
-  const age = now - Date.parse(control.securityCoverage?.npmAudit?.checkedAt ?? control.checkedAt ?? "");
+  const age = now - Date.parse((control.securityCoverage?.nextSite ? control.checkedAt : control.securityCoverage?.npmAudit?.checkedAt ?? control.checkedAt) ?? "");
   return !control.error && Number.isFinite(age) && age >= 0 && age < controlInterval;
 }
 export function controlMatches(control: AutomaticControl, target: UpdateTarget, detail: ProjectObservationDetail) {
