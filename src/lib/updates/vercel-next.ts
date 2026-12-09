@@ -4,13 +4,12 @@ import { valid } from "semver";
 import type { AutomaticControl, SecurityCoverageDetails } from "../automatic-control-state";
 import { nodeVersionInfo } from "../connectors/software-releases";
 import { ApiError } from "../http";
-import { groupVulnerabilityReferences, severityOrder } from "../vulnerability-references";
 import { queryKnownPackages } from "./browser-dependencies";
 import { mapConcurrent } from "./planning";
 import { vercelUpdateRequest } from "./providers";
-import { securityCheck } from "./security";
+import { mergeComponentFindings, securityCheck } from "./security";
 import { boundedSourceText } from "./source-http";
-import type { SecurityFinding, UpdateTarget } from "./types";
+import type { UpdateTarget } from "./types";
 import { runtimeProofSchema, runtimeSignature, vercelRuntimePath, verifyRuntimeSignature } from "./vercel-runtime-protocol";
 import { readStaticFile } from "./vercel-static";
 
@@ -81,22 +80,6 @@ async function vigieNode(deploymentId: string, commit: string) {
 
 const readers = { api: vercelUpdateRequest, file: readStaticFile, release: reactRelease, query: queryKnownPackages, runtime: vigieNode };
 
-function mergeFindings(findings: SecurityFinding[]) {
-  const packages = new Map<string, SecurityFinding[]>();
-  for (const finding of findings) {
-    const id = JSON.stringify([finding.package, finding.version, finding.scope]);
-    const matches = packages.get(id) ?? [];
-    matches.push(finding);
-    packages.set(id, matches);
-  }
-  return [...packages.values()].flatMap(items => groupVulnerabilityReferences(items, item => item).map(({ ids, items }) => {
-    const confirmed = items.filter(item => item.kind !== "unconfirmed");
-    const first = (confirmed.length ? confirmed : items).sort((a, b) => severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity))[0];
-    return { ...first, aliases: [...ids].filter(id => id !== first.id.toUpperCase()),
-      fixedVersions: [...new Set(items.flatMap(item => item.fixedVersions ?? []))] };
-  }));
-}
-
 export async function scanVercelNext(target: UpdateTarget, deploymentId: string, commit: string, host: string, baseline: Observation, io = readers): Promise<Observation> {
   if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z0-9-]+$/i.test(host)) throw new ApiError("Domaine Next.js non qualifié.");
   const checkAlias = async () => {
@@ -144,7 +127,7 @@ export async function scanVercelNext(target: UpdateTarget, deploymentId: string,
   const lock = baseline.checks.find(check => check.tool === "OSV" && check.phase === "before");
   const production = (direct ?? []).map(finding => ({ ...finding, scope: target.root,
     usage: finding.package === "next" ? "unknown" as const : "runtime" as const }));
-  const findings = mergeFindings([...production, ...lock?.findings ?? []]);
+  const findings = mergeComponentFindings([...production, ...lock?.findings ?? []]);
   if (direct) for (const item of components) item.advisories = findings.filter(f => f.package === item.name && f.version === item.version).length;
   const checks = baseline.checks.filter(check => check !== lock);
   if (lock || direct) checks.unshift(securityCheck("OSV", "before", lock?.scope ?? "Composants Next.js observés en production", findings));

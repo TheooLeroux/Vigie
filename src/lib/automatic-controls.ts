@@ -24,6 +24,7 @@ import { readVercelSources, scanVercelSources } from "./updates/vercel-source-mo
 import { staticSiteHosts, scanPublishedStaticSite } from "./updates/vercel-published-static";
 import { astroSiteHosts, scanAstroSite } from "./updates/vercel-astro";
 import { scanVercelNext } from "./updates/vercel-next";
+import { scanVercelVite } from "./updates/vercel-vite";
 import { scanSourceSnapshot } from "./updates/source-snapshot";
 import { scanHostingSources } from "./updates/hosting-source-monitor";
 import { scanRailwaySources } from "./updates/railway-source-monitor";
@@ -166,15 +167,18 @@ type ControlObservation = Pick<AutomaticControl, "checks" | "updates" | "warning
 const sourceReaders = { dependencies: scanCurrentDependencies, railway: scanRailwaySources };
 
 export async function scanAutomaticTarget(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers = sourceReaders): Promise<ControlObservation> {
-  const { nextHost, deploymentId, commit } = source;
-  if (!nextHost || target.provider !== "vercel" || !deploymentId || !commit) return scanTargetSources(target, source, readers);
+  const { nextHost, viteHost, deploymentId, commit } = source;
+  const scan = nextHost && deploymentId && commit ? { name: "Next.js", read: (baseline: ControlObservation) => scanVercelNext(target, deploymentId, commit, nextHost, baseline) }
+    : viteHost && deploymentId ? { name: "Vite", read: (baseline: ControlObservation) => scanVercelVite(target, deploymentId, commit, viteHost, baseline) }
+    : undefined;
+  if (!scan || target.provider !== "vercel") return scanTargetSources(target, source, readers);
   const baseline = await scanTargetSources(target, source, readers).catch((): ControlObservation => ({
-    coverage: "partial", checks: [], updates: [], warnings: ["Verrou du commit déployé indisponible."],
-    securityCoverage: { scope: "dependencies", limitations: ["Verrou du commit déployé indisponible."] },
+    coverage: "partial", checks: [], updates: [], warnings: ["Verrou du déploiement indisponible."],
+    securityCoverage: { scope: "dependencies", limitations: ["Verrou du déploiement indisponible."] },
   }));
-  try { return await scanVercelNext(target, deploymentId, commit, nextHost, baseline); }
+  try { return await scan.read(baseline); }
   catch (error) {
-    const warning = "Relevé de la publication Next.js incomplet. " + (error instanceof ApiError ? error.message : "Lecture indisponible.");
+    const warning = "Relevé de la publication " + scan.name + " incomplet. " + (error instanceof ApiError ? error.message : "Lecture indisponible.");
     if (!baseline.checks.length) throw new ApiError(warning);
     return { ...baseline, coverage: "partial", warnings: [...baseline.warnings, warning],
       securityCoverage: baseline.securityCoverage && { ...baseline.securityCoverage, limitations: [...baseline.securityCoverage.limitations, warning] } };
@@ -303,10 +307,14 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
               throw new CoverageLimit(observation.warnings[0] || "Contrôle encore incomplet.");
             infrastructure = true;
             const nextSite = observation.securityCoverage?.nextSite;
-            const checkedAt = (nextSite ? undefined : observation.securityCoverage?.npmAudit?.checkedAt) ?? new Date().toISOString();
+            const viteSite = observation.securityCoverage?.viteSite;
+            const checkedAt = (nextSite || viteSite ? undefined : observation.securityCoverage?.npmAudit?.checkedAt) ?? new Date().toISOString();
             await controls.write({ targetId: target.id, identity, attemptedAt, attemptRevision, checkedAt, ...observation });
             const staticSite = observation.securityCoverage?.staticSite;
             const astroSite = observation.securityCoverage?.astroSite;
+            if (viteSite && process.env.GITHUB_ACTIONS === "true")
+              console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId, viteSite,
+                lockPackages: observation.securityCoverage?.packages, lockSource: observation.securityCoverage?.source ?? "github" }));
             if (nextSite && process.env.GITHUB_ACTIONS === "true")
               console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId, nextSite, lock: {
                 packages: observation.securityCoverage?.packages, versions: observation.securityCoverage?.lockVersions, shared: observation.sourceQualification?.sharedLock,

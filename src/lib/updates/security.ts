@@ -11,6 +11,7 @@ import type { SecurityFinding, UpdateCheck, UpdateResult } from "./types";
 import { wordpressBlockingMessage } from "./wordpress-blocking";
 import { verifiedImageResiduals } from "./image-policy";
 import { npmRiskReduction } from "./npm-risk";
+import { groupVulnerabilityReferences, severityOrder } from "../vulnerability-references";
 
 const identifier = z.string().min(1).max(200).regex(/^[a-z0-9@/_.:+~-]+$/i);
 const findingSchema = z.object({ id: identifier, title: z.string().optional(), aliases: z.array(identifier).max(100).default([]), package: identifier, version: z.string().max(200), severity: z.enum(["critical", "high", "moderate", "low", "unknown"]), scope: z.string().max(4000).optional(), fixedVersions: z.array(z.string().min(1).max(200)).max(200).optional() });
@@ -63,6 +64,22 @@ export function securityCheck(tool: UpdateCheck["tool"], phase: UpdateCheck["pha
 export function sameScopedFinding(first: SecurityFinding, second: SecurityFinding) {
   return first.scope !== undefined && first.scope === second.scope && first.package === second.package && first.version === second.version
     && first.severity === second.severity && [first.id, ...first.aliases].some(id => id === second.id || second.aliases.includes(id));
+}
+
+export function mergeComponentFindings(findings: SecurityFinding[]) {
+  const packages = new Map<string, SecurityFinding[]>();
+  for (const finding of findings) {
+    const id = JSON.stringify([finding.package, finding.version, finding.scope]);
+    const matches = packages.get(id) ?? [];
+    matches.push(finding);
+    packages.set(id, matches);
+  }
+  return [...packages.values()].flatMap(items => groupVulnerabilityReferences(items, item => item).map(({ ids, items }) => {
+    const confirmed = items.filter(item => item.kind !== "unconfirmed");
+    const first = (confirmed.length ? confirmed : items).sort((a, b) => severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity))[0];
+    return { ...first, aliases: [...ids].filter(id => id !== first.id.toUpperCase()),
+      fixedVersions: [...new Set(items.flatMap(item => item.fixedVersions ?? []))] };
+  }));
 }
 
 function sameCaddyAdvisory(previous: SecurityFinding, candidate: SecurityFinding, debianUpgrades?: UpdateCheck["debianUpgrades"]) {

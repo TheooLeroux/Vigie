@@ -81,9 +81,11 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
     await writeFile(join(folder, lock), lockBytes);
     let packages: { name: string; version?: string }[] = [];
     const findings = await dependencies.scan(folder, [""], ["package.json", lock], undefined, async (_names, inventory) => { packages = inventory || []; });
-    const lockVersions = target.provider === "vercel" && manifest &&
-      [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies].some(section => section?.next)
-      ? [...new Map(packages.flatMap(({ name, version }) => /^(next|react|react-dom|typescript)$/.test(name) && version && valid(version)
+    const sections = [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies];
+    const versioned = sections.some(section => section?.next) ? new Set(["next", "react", "react-dom", "typescript"])
+      : sections.some(section => section?.vite) ? new Set(["vite", "react", "react-dom", "typescript", ...sections.flatMap(section => Object.keys(section || {}))]) : undefined;
+    const lockVersions = target.provider === "vercel" && versioned
+      ? [...new Map(packages.flatMap(({ name, version }) => versioned.has(name) && version && valid(version)
         ? [[name + "@" + version, { name, version }] as const] : [])).values()]
       : undefined;
     const warnings = ["Analyse des dépendances verrouillées du commit déployé ; l’image système, les secrets et le code applicatif ne sont pas analysés."];
