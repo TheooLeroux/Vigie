@@ -103,14 +103,15 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
   const npmAudit = control?.securityCoverage?.npmAudit;
   const evidence = npmAudit && (!controlMatches(control, target, detail) || !automaticControlFresh(control)) ? undefined : control?.securityCoverage;
   const base = { id: target.id, name: target.name, provider: target.provider,
-    scope: evidence?.nextSite ? "Versions observées sur le déploiement Next.js et dépendances analysées" :
+    scope: evidence?.viteSite ? "Build Vite, composants des fichiers servis et dépendances analysées" :
+      evidence?.nextSite ? "Versions observées sur le déploiement Next.js et dépendances analysées" :
       evidence?.astroSite ? "Verrou du commit et générateurs identifiés dans le HTML et le CSS servis" : evidence?.npmAudit ? "Dépendances npm du déploiement publié" : scope, limitations: [] as string[],
     repository: target.repository, commit: controlSource(target, detail)?.commit, evidence,
     railpackImageCheckedAt: imageCheckedAt, minimalStaticImage: railpackReport?.caddy === "minimal-static" };
   const outcome = (status: CoverageStatus, reason: string, action: string, extra: Partial<ServiceCoverage> = {}): ServiceCoverage => ({ ...base, status, reason, action, ...extra });
   if (deploymentSecurityPending(target, detail)) return outcome("pending", "En attente de la publication.", "Le contrôle reprendra automatiquement.", { waitingForPublication: true, evidence: undefined });
   if (!state) return outcome("error", "Les rapports de sécurité sont indisponibles.", "Recharger les contrôles du projet.");
-  const lastCheckedAt = control?.securityCoverage?.nextSite ? control.checkedAt : control?.securityCoverage?.npmAudit?.checkedAt ?? control?.checkedAt;
+  const lastCheckedAt = control?.securityCoverage?.nextSite || control?.securityCoverage?.viteSite ? control.checkedAt : control?.securityCoverage?.npmAudit?.checkedAt ?? control?.checkedAt;
   const last = lastCheckedAt ? { checkedAt: lastCheckedAt } : {};
   const sourceFresh = control && controlMatches(control, target, detail) && automaticControlFresh(control) && control.checks.some(check => check.tool === "OSV" && check.status !== "blocked");
   if (railpackReport && !sourceFresh) return outcome("partial", "Le scan de l’image est lié au déploiement actif. Le contrôle des dépendances doit être actualisé.", "Actualiser le contrôle des dépendances.", { ...last, limitations: imageLimitation ? [imageLimitation] : [] });
@@ -124,7 +125,7 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
     return outcome("pending", "Aucun rapport automatique enregistré pour ce service.", "Attendre le prochain contrôle ou actualiser les relevés.");
   }
   if (!controlMatches(control, target, detail) || !automaticControlFresh(control)) return outcome("stale", "Le rapport a expiré, le déploiement a changé ou le relevé hébergeur doit être renouvelé.", "Actualiser les relevés et analyser le déploiement actuel.", last);
-  if (evidence?.npmAudit && !evidence.nextSite) return outcome("partial", "Audit npm effectué à la publication.", "", {
+  if (evidence?.npmAudit && !evidence.nextSite && !evidence.viteSite) return outcome("partial", "Audit npm effectué à la publication.", "", {
     ...last, limitations: evidence.limitations,
   });
   if (evidence?.staticSite) return outcome("partial", evidence.staticSite.packageStatus, "", { ...last, limitations: evidence.limitations, packages: evidence.packages });
@@ -192,7 +193,7 @@ export function projectSecurity(detail: ProjectObservationDetail, state?: Update
   const status: CoverageStatus = known ? "covered" : partial ? "partial" : detail.unavailableProviders?.length || services.some(item => item.status === "error") ? "error" : services.some(item => item.status === "stale") ? "stale" : services.some(item => item.status === "missing") || !services.length ? "missing" : services.some(item => item.status === "unsupported") ? "unsupported" : "pending";
   const checkedAt = known ? services.map(item => item.checkedAt!).sort()[0] : undefined;
   const buildAudits = services.flatMap(service => service.evidence?.npmAudit ? [{ name: service.name, audit: service.evidence.npmAudit }] : []);
-  const auditOnly = buildAudits.length > 0 && buildAudits.length === analyzedServices && !services.some(service => service.evidence?.nextSite);
+  const auditOnly = buildAudits.length > 0 && buildAudits.length === analyzedServices && !services.some(service => service.evidence?.nextSite || service.evidence?.viteSite);
   const lastKnown = !known && !partial ? lastRecordedSecurity(detail.project.id, targets, state) : undefined;
   const label = !services.length && publicHosting(detail.routing)?.provider === "Shopify" ? "Sécurité Shopify non couverte" : coverageLabels[status];
   return { ...vulnerabilityCounts(vulnerabilities), vulnerabilities, signals, alerts, buildAudits, auditOnly, services, known, partial, status, label, coveredServices, analyzedServices, totalServices: services.length, checkedAt, lastKnown };
