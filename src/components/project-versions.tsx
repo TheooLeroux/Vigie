@@ -5,8 +5,7 @@ import { productionVersions } from "@/lib/production-observation";
 import { formatDate } from "./ui";
 import type { SecurityCoverageDetails } from "@/lib/automatic-control-state";
 
-function ViteVersions({ coverage }: { coverage: SecurityCoverageDetails & { viteSite: NonNullable<SecurityCoverageDetails["viteSite"]> } }) {
-  const { viteSite: site } = coverage;
+function BundleVersions({ coverage, site }: { coverage: SecurityCoverageDetails; site: NonNullable<SecurityCoverageDetails["viteSite"] | SecurityCoverageDetails["craSite"]> }) {
   const observed = site.components;
   const lock = coverage.lockVersions ?? coverage.inventory?.filter(item => item.origin === "package-lock.json" || item.origin === "npm-shrinkwrap.json") ?? [];
   const key = (item: { name: string; version: string }) => item.name + "@" + item.version;
@@ -20,13 +19,15 @@ function ViteVersions({ coverage }: { coverage: SecurityCoverageDetails & { vite
   ];
   return <div>
     <p>{site.host} · {site.files.length} fichiers vérifiés</p>
+    {"unverified" in site && <p>Build de production · <code>react-scripts build</code></p>}
     {groups.filter(group => group.items.length > 0).map(group => <div key={group.title}>
       <p><strong>{group.title}</strong></p>
       <ul>{group.items.map(item => <li key={key(item)}>
         {label(item.name)} <strong>{item.version}</strong>
         {item.origin === "css" ? " · Générateur du CSS servi" : item.origin === "build" ? " · Journal du build actif" : ""}
         {item.asset && <> · <code>{item.asset}</code></>}
-        {lockedKeys.has(key(item)) && " · Version également présente dans le verrou"}
+        {"proof" in item && item.proof === "lock-and-map" ? " · Carte de sources et archive du verrou recoupées" :
+          lockedKeys.has(key(item)) && " · Version également présente dans le verrou"}
         {item.advisories === null ? " · Avis OSV indisponibles" : " · " + item.advisories + " avis OSV"}
       </li>)}</ul>
     </div>)}
@@ -34,6 +35,9 @@ function ViteVersions({ coverage }: { coverage: SecurityCoverageDetails & { vite
       <summary>Verrou du déploiement · {coverage.packages ?? lock.length} paquets analysés</summary>
       <p>{coverage.source === "vercel" ? "Verrou des sources du déploiement Vercel" : "Versions relevées dans le verrou Git au commit déployé"}</p>
       {lockOnly.length > 0 && <ul>{lockOnly.map(item => <li key={key(item)}>{label(item.name)} <strong>{item.version}</strong></li>)}</ul>}
+    </details>}
+    {"unverified" in site && site.unverified.length > 0 && <details>
+      <summary>Modules mappés de version à confirmer</summary><p>{site.unverified.join(", ")}</p>
     </details>}
     {site.limitations.map(item => <p key={item}>{item}</p>)}
   </div>;
@@ -70,7 +74,7 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
   const inventories = new Map((updates?.targets || []).flatMap(target => {
     const report = reports.get(target.id);
     const coverage = report?.securityCoverage;
-    if (!report || (!coverage?.inventory?.length && !coverage?.staticSite && !coverage?.astroSite && !coverage?.nextSite && !coverage?.viteSite) || !automaticControlFresh(report) || !controlMatches(report, target, detail)) return [];
+    if (!report || (!coverage?.inventory?.length && !coverage?.staticSite && !coverage?.astroSite && !coverage?.nextSite && !coverage?.viteSite && !coverage?.craSite) || !automaticControlFresh(report) || !controlMatches(report, target, detail)) return [];
     const id = target.provider === "o2switch" ? `o2switch:${target.remoteId}` : target.id;
     return [[id, { checkedAt: report.checkedAt, coverage, shared: report.sourceQualification?.sharedLock }] as const];
   }));
@@ -81,14 +85,15 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
       const report = inventories.get(service.id);
       const inventory = report?.coverage;
       const astro = inventory?.astroSite;
-      const output = inventory?.staticSite || astro || inventory?.nextSite || inventory?.viteSite;
+      const bundle = inventory?.viteSite ?? inventory?.craSite;
+      const output = inventory?.staticSite || astro || inventory?.nextSite || bundle;
       return <section key={service.id} className="project-hosting-item">
       <div>
         <strong>{service.name}</strong> · {service.provider}
         {service.at && <small> · Relevé du {formatDate(service.at)}</small>}
       </div>
       {inventory?.nextSite && <NextVersions site={inventory.nextSite} lock={inventory.lockVersions ?? []} packages={inventory.packages} shared={report?.shared} />}
-      {inventory?.viteSite && <ViteVersions coverage={{ ...inventory, viteSite: inventory.viteSite }} />}
+      {inventory && bundle && <BundleVersions coverage={inventory} site={bundle} />}
       {astro && <div>
         <p>{astro.host} · {astro.pages === 1 ? "1 page vérifiée" : astro.pages + " pages vérifiées"} · {astro.languages.join(", ")}</p>
         <ul>{astro.components.map(pkg => <li key={pkg.name + "@" + pkg.version}>
@@ -109,7 +114,7 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
           {component.name} <strong>{component.version ?? "Version non confirmée"}</strong> · {component.source}
         </li>)}
       </ul> : !output && <p>Aucune version d’exécution confirmée.</p>}
-      {!inventory?.viteSite && !!inventory?.inventory?.length && <details><summary>{inventory.inventory.length} dépendance(s) identifiée(s)</summary>
+      {!bundle && !!inventory?.inventory?.length && <details><summary>{inventory.inventory.length} dépendance(s) identifiée(s)</summary>
         {report?.checkedAt && <small>Analysées le {formatDate(report.checkedAt)}</small>}
         <ul>{inventory.inventory.map(component => <li key={JSON.stringify(component)}>{component.name} <strong>{component.version}</strong> · {component.origin}</li>)}</ul>
       </details>}
