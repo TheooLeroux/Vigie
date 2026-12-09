@@ -23,6 +23,7 @@ import { scanDeployedImage } from "./updates/image-monitor";
 import { readVercelSources, scanVercelSources } from "./updates/vercel-source-monitor";
 import { staticSiteHosts, scanPublishedStaticSite } from "./updates/vercel-published-static";
 import { astroSiteHosts, scanAstroSite } from "./updates/vercel-astro";
+import { scanVercelNext } from "./updates/vercel-next";
 import { scanSourceSnapshot } from "./updates/source-snapshot";
 import { scanHostingSources } from "./updates/hosting-source-monitor";
 import { scanRailwaySources } from "./updates/railway-source-monitor";
@@ -162,7 +163,25 @@ async function scanVercelBuildAudit(target: UpdateTarget, source: NonNullable<Re
 
 type ControlObservation = Pick<AutomaticControl, "checks" | "updates" | "warnings" | "sourceQualification" | "securityCoverage" | "coverage" | "sourceDigest">;
 
-export async function scanAutomaticTarget(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers = { dependencies: scanCurrentDependencies, railway: scanRailwaySources }): Promise<ControlObservation> {
+const sourceReaders = { dependencies: scanCurrentDependencies, railway: scanRailwaySources };
+
+export async function scanAutomaticTarget(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers = sourceReaders): Promise<ControlObservation> {
+  const { nextHost, deploymentId, commit } = source;
+  if (!nextHost || target.provider !== "vercel" || !deploymentId || !commit) return scanTargetSources(target, source, readers);
+  const baseline = await scanTargetSources(target, source, readers).catch((): ControlObservation => ({
+    coverage: "partial", checks: [], updates: [], warnings: ["Verrou du commit déployé indisponible."],
+    securityCoverage: { scope: "dependencies", limitations: ["Verrou du commit déployé indisponible."] },
+  }));
+  try { return await scanVercelNext(target, deploymentId, commit, nextHost, baseline); }
+  catch (error) {
+    const warning = "Relevé de la publication Next.js incomplet. " + (error instanceof ApiError ? error.message : "Lecture indisponible.");
+    if (!baseline.checks.length) throw new ApiError(warning);
+    return { ...baseline, coverage: "partial", warnings: [...baseline.warnings, warning],
+      securityCoverage: baseline.securityCoverage && { ...baseline.securityCoverage, limitations: [...baseline.securityCoverage.limitations, warning] } };
+  }
+}
+
+async function scanTargetSources(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers: typeof sourceReaders): Promise<ControlObservation> {
   if (source.image) return scanDeployedImage(source.image);
   if (source.hosting) return scanHostingSources(target);
   if (target.provider === "vercel" && source.deploymentId) {
@@ -283,10 +302,15 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
             if (previous?.error && observation.coverage === "partial" && !observation.checks.length && !sourcesRead)
               throw new CoverageLimit(observation.warnings[0] || "Contrôle encore incomplet.");
             infrastructure = true;
-            const checkedAt = observation.securityCoverage?.npmAudit?.checkedAt ?? new Date().toISOString();
+            const nextSite = observation.securityCoverage?.nextSite;
+            const checkedAt = (nextSite ? undefined : observation.securityCoverage?.npmAudit?.checkedAt) ?? new Date().toISOString();
             await controls.write({ targetId: target.id, identity, attemptedAt, attemptRevision, checkedAt, ...observation });
             const staticSite = observation.securityCoverage?.staticSite;
             const astroSite = observation.securityCoverage?.astroSite;
+            if (nextSite && process.env.GITHUB_ACTIONS === "true")
+              console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId, nextSite, lock: {
+                packages: observation.securityCoverage?.packages, versions: observation.securityCoverage?.lockVersions, shared: observation.sourceQualification?.sharedLock,
+              } }));
             if (astroSite && process.env.GITHUB_ACTIONS === "true")
               console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId, ...astroSite }));
             if (staticSite && process.env.GITHUB_ACTIONS === "true") {
