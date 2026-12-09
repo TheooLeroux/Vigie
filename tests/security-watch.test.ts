@@ -10,7 +10,7 @@ import { currentWatch, summarizeWatchProjects, filterSecurityWatch, rankSecurity
 import { securityWatch } from "../src/lib/security-watch-data";
 import { refreshPublicAdvisories } from "../src/lib/public-advisory-feed";
 import { reconcileWatchFindings } from "../src/lib/security-watch-history";
-import { refreshSecurityWatchSnapshot } from "../src/lib/security-watch-cache";
+import { publishSecurityWatchSnapshot } from "../src/lib/security-watch-publication";
 import { updateTargets } from "../src/lib/updates/targets";
 import { createProjectSchema } from "../src/lib/validation";
 import { applyVercelSnapshot, linkVercelProject, saveVercelConnection } from "../src/lib/vercel";
@@ -254,7 +254,7 @@ test("Veille : avis publiés par le worker et couverture calculée à partir des
   const oldFix = new Date(Date.now() - 31 * 86_400_000).toISOString();
   db.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?)").run(
     historyKey, JSON.stringify(fullyFixed.tracking.map(entry => ({ ...entry, resolvedAt: oldFix }))), "9999-12-31T00:00:00.000Z");
-  await refreshSecurityWatchSnapshot(new AbortController().signal);
+  await publishSecurityWatchSnapshot(new AbortController().signal);
   const persisted = db.prepare("SELECT data FROM wordpress_catalog WHERE cache_key=?").get(historyKey) as { data: string };
   const entries: ProjectFinding[] = JSON.parse(persisted.data);
   assert.deepEqual(entries.map(entry => entry.finding.targetId), [target.id]);

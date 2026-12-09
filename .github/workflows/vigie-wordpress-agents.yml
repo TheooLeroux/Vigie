@@ -1,5 +1,5 @@
 name: Vigie automatic controls
-run-name: ${{ github.event_name == 'schedule' && vars.VIGIE_SURVEILLANCE_V1 == '1' && 'security-watch-scheduled' || (github.event_name == 'schedule' || inputs.fallback_only) && 'security-watch-fallback' || inputs.project_id && format('security-watch-project-{0}', inputs.project_id) || 'security-watch' }}
+run-name: ${{ github.event_name == 'schedule' && 'security-watch-scheduled' || inputs.fallback_only && 'security-watch-fallback' || inputs.project_id && format('security-watch-project-{0}', inputs.project_id) || 'security-watch' }}
 on:
   workflow_dispatch:
     inputs:
@@ -43,12 +43,11 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Réserver le cycle de secours si nécessaire
+      - name: Réserver le cycle planifié ou de secours
         id: claim
         run: node --import tsx scripts/scheduled-maintenance-gate.ts
         env:
           DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
-          VIGIE_GITHUB_PRIMARY: ${{ github.event_name == 'schedule' && vars.VIGIE_SURVEILLANCE_V1 == '1' }}
   wordpress-security:
     needs: [scheduled-gate, wordpress-observations]
     concurrency:
@@ -108,7 +107,6 @@ jobs:
       DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
       VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
       VIGIE_CONTROL_PROVIDER: ${{ matrix.provider }}
-      VIGIE_SURVEILLANCE_V1: ${{ vars.VIGIE_SURVEILLANCE_V1 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -123,7 +121,7 @@ jobs:
         run: node --import tsx scripts/hosting-control-worker.ts
       - name: Identifier les relevés de versions Railway à renouveler
         id: railway-versions
-        if: ${{ !cancelled() && matrix.provider == 'railway' && vars.VIGIE_SURVEILLANCE_V1 == '1' && steps.dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.provider == 'railway' && steps.dependencies.outcome == 'success' }}
         run: node --import tsx scripts/railway-versions-worker.ts --plan
       - name: Installer Trivy pour inventorier les images et exécutables Railway
         if: ${{ !cancelled() && steps.railway-versions.outputs.images == 'true' }}
@@ -166,7 +164,6 @@ jobs:
           VIGIE_CONTROL_PROVIDER: o2switch
           VIGIE_CONTROL_PROJECT_ID: ${{ inputs.project_id }}
           VIGIE_WORDPRESS_CONTROL_URL: https://vigie-azure.vercel.app
-          VIGIE_SURVEILLANCE_V1: ${{ vars.VIGIE_SURVEILLANCE_V1 }}
   providers:
     needs: [observations, scheduled-gate]
     concurrency:
@@ -214,7 +211,7 @@ jobs:
 
   fleet-availability:
     needs: scheduled-gate
-    if: ${{ !cancelled() && vars.VIGIE_SURVEILLANCE_V1 == '1' && inputs.project_id == '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'schedule' || (needs.scheduled-gate.result != 'failure' && needs.scheduled-gate.outputs.run != 'false' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) }}
+    if: ${{ !cancelled() && inputs.project_id == '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'schedule' || (needs.scheduled-gate.result != 'failure' && needs.scheduled-gate.outputs.run != 'false' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) }}
     concurrency:
       group: vigie-fleet-availability
       cancel-in-progress: false
@@ -237,7 +234,7 @@ jobs:
           VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
   publish:
     needs: [fleet-availability, wordpress-observations, wordpress-security, observations, providers]
-    if: ${{ !cancelled() && vars.VIGIE_SURVEILLANCE_V1 == '1' && needs.fleet-availability.result != 'skipped' && inputs.project_id == '' }}
+    if: ${{ !cancelled() && needs.fleet-availability.result != 'skipped' && inputs.project_id == '' }}
     concurrency:
       group: vigie-publish-surveillance
       cancel-in-progress: false

@@ -4,7 +4,8 @@ import test from "node:test";
 import { authFixture } from "./auth-fixture";
 import { GET as readWatch } from "../src/app/api/[...path]/route";
 import { GET } from "../src/app/api/maintenance/security-watch/route";
-import { loadSecurityWatchSnapshot, readSecurityWatchSnapshot, refreshSecurityWatchSnapshot } from "../src/lib/security-watch-cache";
+import { loadSecurityWatchSnapshot, readSecurityWatchSnapshot } from "../src/lib/security-watch-cache";
+import { publishSecurityWatchSnapshot } from "../src/lib/security-watch-publication";
 import { sqliteDatabase } from "../src/lib/db-sqlite";
 import { claimScheduledMaintenance, recentSuccessfulPrimaryCycle } from "../src/lib/scheduled-maintenance";
 import { maintenanceCache } from "../src/lib/scheduled-maintenance-cache";
@@ -160,7 +161,7 @@ test("Le secours GitHub passe son tour uniquement si le dernier cycle récent a 
   assert.equal(await recentSuccessfulPrimaryCycle("qa/vigie", "main", async () => new Response(null, { status: 429 })), false);
 });
 
-test("Surveillance planifiée : authentification, déclenchement automatique et cache privé", async t => {
+test("Le cron déclenche GitHub et le dashboard attend sa publication", async t => {
   const secret = randomBytes(32).toString("hex");
   process.env.CRON_SECRET = secret;
   process.env.VIGIE_UPDATES_RUNNER_REPOSITORY = "qa/vigie";
@@ -199,6 +200,9 @@ test("Surveillance planifiée : authentification, déclenchement automatique et 
   assert.equal(response.status, 204);
   assert.equal(response.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(dispatches, [{ ref: "main", inputs: { security_only: true } }]);
+  assert.equal(await readSecurityWatchSnapshot(), null);
+  assert.equal((await readDashboard()).status, 503);
+  await publishSecurityWatchSnapshot(new AbortController().signal);
   const snapshot = await readSecurityWatchSnapshot();
   assert.ok(snapshot);
   assert.deepEqual(snapshot.watch.coverage, { projects: 0, fullyCovered: 0 });
@@ -215,7 +219,7 @@ test("Surveillance planifiée : authentification, déclenchement automatique et 
   assert.equal(dispatches.length, 2);
   assert.equal(await claimScheduledMaintenance("fallback"), null);
   assert.deepEqual(await readSecurityWatchSnapshot(), snapshot);
-  await refreshSecurityWatchSnapshot(AbortSignal.abort());
+  await publishSecurityWatchSnapshot(AbortSignal.abort());
   assert.deepEqual(await readSecurityWatchSnapshot(), snapshot);
   t.mock.timers.tick(10 * 60_000);
   const entries = new Map<string, unknown>();
@@ -224,23 +228,21 @@ test("Surveillance planifiée : authentification, déclenchement automatique et 
     set: async (key: string, value: unknown) => { entries.set(key, value); },
   };
   await Promise.all([
-    refreshSecurityWatchSnapshot(new AbortController().signal, cache),
-    refreshSecurityWatchSnapshot(new AbortController().signal, cache),
+    publishSecurityWatchSnapshot(new AbortController().signal),
+    publishSecurityWatchSnapshot(new AbortController().signal),
   ]);
   const updated = await readSecurityWatchSnapshot();
   assert.ok(updated && updated.savedAt > snapshot.savedAt);
+  assert.deepEqual(await loadSecurityWatchSnapshot(undefined, cache), { snapshot: updated, source: "neon" });
   const database = sqliteDatabase();
   const prepare = t.mock.method(database, "prepare");
   assert.deepEqual(await loadSecurityWatchSnapshot(undefined, cache), { snapshot: updated, source: "cache" });
   assert.equal(prepare.mock.callCount(), 0);
-  await refreshSecurityWatchSnapshot(new AbortController().signal, cache);
-  assert.equal(prepare.mock.callCount(), 0);
   const unavailableCache = { ...cache, get: async () => { throw new Error("cache unavailable"); } };
-  await refreshSecurityWatchSnapshot(new AbortController().signal, unavailableCache);
-  assert.ok(prepare.mock.callCount() > 0);
   assert.deepEqual(await loadSecurityWatchSnapshot("2099-01-01T00:00:00.000Z", cache), { snapshot: updated, source: "neon" });
   assert.deepEqual(await loadSecurityWatchSnapshot(null, cache), { snapshot: updated, source: "neon" });
   assert.deepEqual(await loadSecurityWatchSnapshot(undefined, unavailableCache), { snapshot: updated, source: "neon" });
+  assert.ok(prepare.mock.callCount() > 0);
   prepare.mock.restore();
   assert.equal(advisoryReads, 0);
   const fallback = await claimScheduledMaintenance("fallback");

@@ -12,7 +12,6 @@ import { collectO2switchProductionVersions } from "../src/lib/o2switch-version-o
 
 async function refreshWordPressObservations(installationIds?: readonly string[]) {
   const projectId = process.env.VIGIE_CONTROL_PROJECT_ID;
-  const directFirst = process.env.VIGIE_SURVEILLANCE_V1 === "1";
   const connections = (await hostingConnections()).filter(connection => connection.configured);
   const sites = (await Promise.all(connections.map(async connection => (await hostingDiscovery(connection.id)).installations)))
     .flat().filter(site => site.project?.lifecycle === "active" && (!projectId || site.project.id === projectId) &&
@@ -21,7 +20,7 @@ async function refreshWordPressObservations(installationIds?: readonly string[])
     try {
       return await refreshWordPressWeb({
         remoteId: site.id, projectId: site.project!.id, connectionId: site.connectionId, root: site.documentRoot,
-      }, { directFirst });
+      }, { directFirst: true });
     }
     catch { return "failed" as const; }
   });
@@ -47,11 +46,11 @@ async function main() {
       await refreshWorkerMaintenanceCache();
       return;
     }
-    const dueOnly = process.env.VIGIE_SURVEILLANCE_V1 === "1" && process.env.GITHUB_EVENT_NAME === "schedule";
+    const dueOnly = process.env.GITHUB_EVENT_NAME === "schedule";
     const result = await reconcileHostingConnections(provider, undefined, dueOnly);
     result.failed += await claimWatchAlerts(provider);
     process.exitCode = await reportWatchResult(`Relevés ${provider}`, result);
-    if (provider === "o2switch" && process.env.VIGIE_SURVEILLANCE_V1 === "1") {
+    if (provider === "o2switch") {
       const versions = await collectO2switchProductionVersions(process.env.VIGIE_CONTROL_PROJECT_ID);
       const versionExit = await reportWatchResult("Versions des sites o2switch via cPanel", versions);
       process.exitCode = Math.max(process.exitCode, versionExit);
