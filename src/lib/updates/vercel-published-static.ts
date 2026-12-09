@@ -116,7 +116,10 @@ export async function scanPublishedStaticSite(target: UpdateTarget, deploymentId
     }
   }
   const packages = [...inventory.values()];
-  const checks = packages.length ? [securityCheck("OSV", "before", "Versions servies au navigateur", await io.query(packages))] : [];
+  const findings = packages.length ? await io.query(packages) : [];
+  // The dashboard matches finding scopes to the target root. The file of origin stays in the inventory.
+  const checks = packages.length ? [securityCheck("OSV", "before", "Versions servies au navigateur",
+    findings.map(finding => ({ ...finding, scope: target.root })))] : [];
   await checkAlias();
   const count = checks[0]?.findings.length ?? 0;
   const packageStatus = !packages.length ? "Aucune bibliothèque tierce versionnée confirmée dans les fichiers contrôlés." :
