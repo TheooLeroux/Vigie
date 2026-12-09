@@ -39,3 +39,13 @@ jobs:
           SBOM_PREVIEW_DATABASE_URL: ${{ secrets.SBOM_PREVIEW_DATABASE_URL }}
           SBOM_PREVIEW_EXPECTATION: ${{ secrets.SBOM_PREVIEW_EXPECTATION }}
           SBOM_PREVIEW_FUNCTION_INPUT_SHA256: ${{ secrets.SBOM_PREVIEW_FUNCTION_INPUT_SHA256 }}
+      - name: Record the fleet trial in Neon
+        run: node scripts/sbom-preview/fleet.mjs collect
+        env:
+          SBOM_PREVIEW_DATABASE_URL: ${{ secrets.SBOM_PREVIEW_FUNCTION_DATABASE_URL }}
+          SBOM_PREVIEW_FLEET_SHA256: ${{ secrets.SBOM_PREVIEW_FLEET_SHA256 }}
+      - name: Verify the fleet trial with the read-only Neon role
+        run: node scripts/sbom-preview/fleet.mjs verify
+        env:
+          SBOM_PREVIEW_DATABASE_URL: ${{ secrets.SBOM_PREVIEW_DATABASE_URL }}
+          SBOM_PREVIEW_FLEET_SHA256: ${{ secrets.SBOM_PREVIEW_FLEET_SHA256 }}
