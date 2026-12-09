@@ -131,3 +131,9 @@ Le contrôle nécessite la publication du code et du workflow sur la branche pri
 Les tests simulent notamment la suppression du dossier MU-plugins après restauration, la conservation de la clé, le refus d’un fichier modifié, l’expiration des preuves, un PHP ou domaine différent et l’isolation des pannes entre comptes. Le test Docker du lanceur vérifie le renouvellement d’une inspection devenue fausse malgré une configuration inchangée.
 
 Le contrôle et sa réparation ne lancent aucune mise à jour du contenu, sauvegarde ou restauration du site. Les erreurs sont visibles dans Vigie et les échecs du workflow ; aucune notification externe supplémentaire n’est créée.
+
+## Base Supabase de NES App
+
+GitHub Actions relève la base de production dans le cycle de disponibilité, avec une réservation de quatorze minutes. Le bloc Supabase de la fiche NES App lit le rapport publié dans Vigie. Un échec conserve la dernière mesure de la source, avec sa date et son état.
+
+Les accès sont définis dans l’environnement GitHub « vigie-maintenance ». Le mot de passe du rôle dédié `vigie_nes_monitor` est enregistré sous `VIGIE_NES_SUPABASE_PASSWORD` et la CA du pooler sous `VIGIE_NES_SUPABASE_CA`. Le secret `VIGIE_NES_SUPABASE_MANAGEMENT_TOKEN` est limité au projet Supabase de NES App, avec « Project settings » et « Advisors » en lecture seule. La date d’expiration est visible dans Supabase, dans « Account → Access Tokens ».

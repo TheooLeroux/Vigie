@@ -68,6 +68,7 @@ import {
   TechIcon,
 } from "./ui";
 import { ProjectVersions } from "./project-versions";
+import { ProjectSupabase } from "./project-supabase";
 import { ProjectRouting } from "./project-routing";
 import { ProjectAvailability } from "./fleet-observations";
 import { VercelInventoryPanel } from "./vercel-panel";
@@ -760,6 +761,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                 </button>
               </div>
             )}
+            {detail.supabase !== undefined && <ProjectSupabase report={detail.supabase} />}
             <ProjectRouting report={detail.routing} />
             {detail.publicAvailability && <ProjectAvailability {...detail.publicAvailability} />}
             <RailwayMoves key={p.id} projectId={p.id} moves={detail.railwayMoves ?? []} request={api} onRefresh={refresh} />
