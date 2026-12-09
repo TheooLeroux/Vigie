@@ -103,7 +103,7 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
   const npmAudit = control?.securityCoverage?.npmAudit;
   const evidence = npmAudit && (!controlMatches(control, target, detail) || !automaticControlFresh(control)) ? undefined : control?.securityCoverage;
   const base = { id: target.id, name: target.name, provider: target.provider,
-    scope: evidence?.npmAudit ? "Dépendances npm du déploiement publié" : scope, limitations: [] as string[],
+    scope: evidence?.astroSite ? "Verrou du commit et générateurs identifiés dans le HTML et le CSS servis" : evidence?.npmAudit ? "Dépendances npm du déploiement publié" : scope, limitations: [] as string[],
     repository: target.repository, commit: controlSource(target, detail)?.commit, evidence,
     railpackImageCheckedAt: imageCheckedAt, minimalStaticImage: railpackReport?.caddy === "minimal-static" };
   const outcome = (status: CoverageStatus, reason: string, action: string, extra: Partial<ServiceCoverage> = {}): ServiceCoverage => ({ ...base, status, reason, action, ...extra });

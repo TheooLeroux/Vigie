@@ -53,7 +53,7 @@ export async function queryKnownPackages(packages: BrowserPackage[], transport: 
       if (!response.ok) throw new ApiError("Le catalogue OSV des bibliothèques n’est pas disponible.", 502);
       const body = await boundedSourceJson(response, 8_000_000);
       if (!body || typeof body !== "object" || Array.isArray(body) || body.vulns !== undefined && !Array.isArray(body.vulns)) throw new ApiError("Rapport OSV non exploitable.", 502);
-      vulnerabilities.push(...(body.vulns || []));
+      vulnerabilities.push(...(body.vulns || []).filter((entry: { withdrawn?: string } | null) => !entry?.withdrawn));
       if (!body.next_page_token) return parseOsv(JSON.stringify({ results: [{ source: { path: item.origin }, packages: [{ package: { name: item.name, version: item.version, ecosystem: "npm" }, vulnerabilities }] }] })).findings.map(finding => ({ ...finding, usage: "runtime" as const }));
       if (typeof body.next_page_token !== "string" || seen.has(body.next_page_token)) break;
       pageToken = body.next_page_token; seen.add(body.next_page_token);
