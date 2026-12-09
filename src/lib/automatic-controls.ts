@@ -25,6 +25,7 @@ import { staticSiteHosts, scanPublishedStaticSite } from "./updates/vercel-publi
 import { astroSiteHosts, scanAstroSite } from "./updates/vercel-astro";
 import { scanVercelNext } from "./updates/vercel-next";
 import { scanVercelVite } from "./updates/vercel-vite";
+import { scanVercelCra } from "./updates/vercel-cra";
 import { scanSourceSnapshot } from "./updates/source-snapshot";
 import { scanHostingSources } from "./updates/hosting-source-monitor";
 import { scanRailwaySources } from "./updates/railway-source-monitor";
@@ -167,12 +168,15 @@ type ControlObservation = Pick<AutomaticControl, "checks" | "updates" | "warning
 const sourceReaders = { dependencies: scanCurrentDependencies, railway: scanRailwaySources };
 
 export async function scanAutomaticTarget(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers = sourceReaders): Promise<ControlObservation> {
-  const { nextHost, viteHost, deploymentId, commit } = source;
-  const scan = nextHost && deploymentId && commit ? { name: "Next.js", read: (baseline: ControlObservation) => scanVercelNext(target, deploymentId, commit, nextHost, baseline) }
+  const { nextHost, viteHost, craHost, deploymentId, commit } = source;
+  let npmLock: string | undefined;
+  const cra = !!(craHost && deploymentId && commit);
+  const scan = cra ? { name: "Create React App", read: (baseline: ControlObservation) => scanVercelCra(target, deploymentId, commit, craHost, baseline, npmLock) }
+    : nextHost && deploymentId && commit ? { name: "Next.js", read: (baseline: ControlObservation) => scanVercelNext(target, deploymentId, commit, nextHost, baseline) }
     : viteHost && deploymentId ? { name: "Vite", read: (baseline: ControlObservation) => scanVercelVite(target, deploymentId, commit, viteHost, baseline) }
     : undefined;
   if (!scan || target.provider !== "vercel") return scanTargetSources(target, source, readers);
-  const baseline = await scanTargetSources(target, source, readers).catch((): ControlObservation => ({
+  const baseline = await scanTargetSources(target, source, readers, cra ? lock => { npmLock = lock; } : undefined).catch((): ControlObservation => ({
     coverage: "partial", checks: [], updates: [], warnings: ["Verrou du déploiement indisponible."],
     securityCoverage: { scope: "dependencies", limitations: ["Verrou du déploiement indisponible."] },
   }));
@@ -185,7 +189,7 @@ export async function scanAutomaticTarget(target: UpdateTarget, source: NonNulla
   }
 }
 
-async function scanTargetSources(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers: typeof sourceReaders): Promise<ControlObservation> {
+async function scanTargetSources(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers: typeof sourceReaders, observeNpmLock?: (lock: string) => void): Promise<ControlObservation> {
   if (source.image) return scanDeployedImage(source.image);
   if (source.hosting) return scanHostingSources(target);
   if (target.provider === "vercel" && source.deploymentId) {
@@ -220,7 +224,7 @@ async function scanTargetSources(target: UpdateTarget, source: NonNullable<Retur
             securityCoverage: lock.securityCoverage && { ...lock.securityCoverage, limitations: [...lock.securityCoverage.limitations, warning] } };
         }
       }
-      try { return await readers.dependencies(target, source.commit); }
+      try { return await readers.dependencies(target, source.commit, undefined, observeNpmLock); }
       catch { /* Try the independently retrievable deployed files. */ }
     }
     return scanVercelSources(target, source.deploymentId);
@@ -308,10 +312,14 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
             infrastructure = true;
             const nextSite = observation.securityCoverage?.nextSite;
             const viteSite = observation.securityCoverage?.viteSite;
-            const checkedAt = (nextSite || viteSite ? undefined : observation.securityCoverage?.npmAudit?.checkedAt) ?? new Date().toISOString();
+            const craSite = observation.securityCoverage?.craSite;
+            const checkedAt = (nextSite || viteSite || craSite ? undefined : observation.securityCoverage?.npmAudit?.checkedAt) ?? new Date().toISOString();
             await controls.write({ targetId: target.id, identity, attemptedAt, attemptRevision, checkedAt, ...observation });
             const staticSite = observation.securityCoverage?.staticSite;
             const astroSite = observation.securityCoverage?.astroSite;
+            if (craSite && process.env.GITHUB_ACTIONS === "true")
+              console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId, craSite,
+                lockPackages: observation.securityCoverage?.packages }));
             if (viteSite && process.env.GITHUB_ACTIONS === "true")
               console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId, viteSite,
                 lockPackages: observation.securityCoverage?.packages, lockSource: observation.securityCoverage?.source ?? "github" }));

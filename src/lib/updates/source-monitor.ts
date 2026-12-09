@@ -42,8 +42,8 @@ export async function scanDependencyFiles(files: { name: string; content: Uint8A
   } finally { await rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
 }
 
-export async function scanCurrentDependencies(target: UpdateTarget, commit: string | null, dependencies = { node: scanCurrentNode, github: githubRequest, scan: scanDependencyFiles }): Promise<Observation> {
-  try { return await dependencies.node(target, commit); }
+export async function scanCurrentDependencies(target: UpdateTarget, commit: string | null, dependencies = { node: scanCurrentNode, github: githubRequest, scan: scanDependencyFiles }, observeNpmLock?: (lock: string) => void): Promise<Observation> {
+  try { return await dependencies.node(target, commit, undefined, observeNpmLock); }
   catch (error) {
     if (!(error instanceof SourceQualificationError)) throw error;
     if (!formats[error.sourceQualification.family]) {

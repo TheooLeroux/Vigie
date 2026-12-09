@@ -14,7 +14,7 @@ import { npmDependencyUsage } from "./dependency-usage";
 import type { SecurityCoverageDetails } from "../automatic-control-state";
 
 const locks = ["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"];
-export async function scanCurrentNode(target: UpdateTarget, commit: string | null, dependencies = { github: githubRequest, scan: scanNodeSources, latest: latestPackageVersion }) {
+export async function scanCurrentNode(target: UpdateTarget, commit: string | null, dependencies = { github: githubRequest, scan: scanNodeSources, latest: latestPackageVersion }, observeNpmLock?: (lock: string) => void) {
   if (target.mode !== "git" || !target.repository) throw new CoverageLimit(target.unavailable?.startsWith("Image externe") ? "Image externe : l’analyse des dépendances npm ne couvre pas ce service. Un contrôle de l’image est nécessaire." : "Les sources de ce service ne sont pas reliées à un dépôt GitHub identifiable. L’analyse complète des dépendances est indisponible.");
   // Provider-bound read-only monitoring is independent of permission to publish
   // updates. The token's existing repository read rights still apply.
@@ -81,9 +81,13 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
     await writeFile(join(folder, lock), lockBytes);
     let packages: { name: string; version?: string }[] = [];
     const findings = await dependencies.scan(folder, [""], ["package.json", lock], undefined, async (_names, inventory) => { packages = inventory || []; });
+    const npmLock = lock === "package-lock.json" || lock === "npm-shrinkwrap.json" ? lockBytes.toString("utf8") : "";
+    if (observeNpmLock && npmLock && !sourceQualification.sharedLock) observeNpmLock(npmLock);
     const sections = [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies];
     const versioned = sections.some(section => section?.next) ? new Set(["next", "react", "react-dom", "typescript"])
-      : sections.some(section => section?.vite) ? new Set(["vite", "react", "react-dom", "typescript", ...sections.flatMap(section => Object.keys(section || {}))]) : undefined;
+      : sections.some(section => section?.vite) ? new Set(["vite", "react", "react-dom", "typescript", ...sections.flatMap(section => Object.keys(section || {}))])
+      : sections.some(section => section?.["react-scripts"])
+        ? new Set(sections.flatMap(section => Object.keys(section || {}))) : undefined;
     const lockVersions = target.provider === "vercel" && versioned
       ? [...new Map(packages.flatMap(({ name, version }) => versioned.has(name) && version && valid(version)
         ? [[name + "@" + version, { name, version }] as const] : [])).values()]
@@ -107,7 +111,6 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
       } catch { warnings.push(`${name} : catalogue des mises à jour indisponible.`); return []; }
     }));
     const securityCoverage: SecurityCoverageDetails = { scope: "dependencies", packages: packages.length, limitations: [], lockVersions };
-    const npmLock = lock === "package-lock.json" || lock === "npm-shrinkwrap.json" ? lockBytes.toString("utf8") : "";
     return { sourceQualification, checks: [securityCheck("OSV", "before", target.root || "racine", findings.map(finding => ({ ...finding, scope: target.root, usage: npmDependencyUsage(npmLock, finding.package, finding.version) })))], updates: updates.flat(), warnings, securityCoverage };
   } finally { await rm(folder, { recursive: true, force: true }); }
 }
