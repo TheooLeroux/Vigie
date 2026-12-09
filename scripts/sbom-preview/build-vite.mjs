@@ -1,0 +1,41 @@
+// Run from the application's root, using its Vite version and existing configuration.
+import { readFile, mkdir, rename, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+
+const app = process.cwd();
+const receiptDir = process.env.VIGIE_SBOM_PRIVATE_DIR;
+const pluginRoot = process.env.VIGIE_SBOM_TOOL_DIR;
+assert(receiptDir && path.isAbsolute(receiptDir) && pluginRoot && path.isAbsolute(pluginRoot));
+const outside = path.relative(app, receiptDir);
+assert(outside.startsWith('..' + path.sep) || path.isAbsolute(outside), 'Private output must be outside application');
+const local = createRequire(path.join(app, 'package.json'));
+const tooling = createRequire(path.join(pluginRoot, 'package.json'));
+const manifest = JSON.parse(await readFile(path.join(app, 'package.json'), 'utf8'));
+assert.equal(manifest.scripts?.build, 'vite build', 'Unsupported build command');
+const pluginManifest = JSON.parse(await readFile(path.join(pluginRoot, 'node_modules/rollup-plugin-sbom/package.json'), 'utf8'));
+assert.equal(pluginManifest.version, '3.2.3', 'Unexpected SBOM generator version');
+const viteManifest = JSON.parse(await readFile(local.resolve('vite/package.json'), 'utf8'));
+const condition = viteManifest.exports['.'].import ?? viteManifest.exports['.'];
+const viteEntry = typeof condition === 'string' ? condition : condition.default;
+assert(typeof viteEntry === 'string' && viteEntry.startsWith('./'), 'Unsupported Vite entry point');
+const vite = await import(pathToFileURL(path.resolve(path.dirname(local.resolve('vite/package.json')), viteEntry)).href);
+const loaded = tooling('rollup-plugin-sbom');
+const sbom = loaded.default ?? loaded;
+const receiptOutput = '.vigie-preview-inventory';
+let outputDir;
+const capture = { name: 'vigie-preview-output', configResolved(config) {
+  outputDir = path.resolve(config.root, config.build.outDir);
+  assert(outputDir.startsWith(app + path.sep), 'Unexpected build output directory');
+} };
+await vite.build({plugins: [capture, sbom({outDir: receiptOutput, outFilename:'bom', outFormats:['json'], includeWellKnown:false})]});
+const file = path.join(outputDir, receiptOutput, 'bom.json');
+const bom = JSON.parse(await readFile(file, 'utf8'));
+assert.equal(bom.bomFormat, 'CycloneDX');
+assert(bom.components?.some(c => c.name && c.version), 'Expected versioned frontend components');
+await mkdir(receiptDir, {recursive:true});
+const destination = path.join(receiptDir, 'frontend.cdx.json');
+assert.equal(await stat(destination).then(() => true, e => { if (e.code === 'ENOENT') return false; throw e; }), false, 'Use a fresh private destination');
+await rename(file, destination);

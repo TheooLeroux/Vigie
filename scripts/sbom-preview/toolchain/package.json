@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "rollup-plugin-sbom": "3.2.3",
+    "vercel": "68.9.0"
+  }
+}

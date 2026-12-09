@@ -1,0 +1,29 @@
+name: Vigie SBOM Preview
+on:
+  push:
+    branches: [codex/sbom-preview-validation]
+    paths:
+      - '.github/workflows/vigie-sbom-preview.yml'
+      - 'scripts/sbom-preview/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/codex/sbom-preview-validation'
+    runs-on: ubuntu-latest
+    environment: vigie-sbom-preview
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify the private inventory for the selected Preview
+        run: node scripts/sbom-preview/verify.mjs
+        env:
+          SBOM_PREVIEW_DATABASE_URL: ${{ secrets.SBOM_PREVIEW_DATABASE_URL }}
+          SBOM_PREVIEW_EXPECTATION: ${{ secrets.SBOM_PREVIEW_EXPECTATION }}
