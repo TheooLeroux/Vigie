@@ -35,11 +35,13 @@ test("seuls les octets livrés et reconnus sont envoyés à OSV", async () => {
   const result = await scanPublishedStaticSite(target, deploymentId, host, { ...io, query: async packages => {
     queried = true;
     assert.deepEqual(packages.map(p => [p.name, p.version]), [["jspdf", "2.5.1"]]);
-    return [];
+    return [{ id: "fixture-advisory", aliases: [], package: "jspdf", version: "2.5.1", severity: "high", usage: "runtime", scope: packages[0].origin }];
   } });
   assert.equal(queried, true);
   assert.deepEqual(result.securityCoverage?.staticSite?.languages, ["CSS", "HTML moderne (doctype HTML5)", "JavaScript"]);
   assert.equal(result.checks.length, 1);
+  assert.equal(result.checks[0].findings[0].scope, target.root);
+  assert.match(result.securityCoverage!.inventory![0].origin, /index\.html/);
   for (const missing of [true, false]) {
     const partial = await scanPublishedStaticSite(target, deploymentId, host, { ...io,
       file: async url => { if (url.hostname === host) return Buffer.from(html); if (missing) throw new StaticFileUnavailable(404); return Buffer.from("different"); },
