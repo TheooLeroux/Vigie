@@ -152,7 +152,12 @@ export async function staticPreflight(target: UpdateTarget, reference: { deploym
   }
   return { url, framework: deployment.projectSettings?.framework as string, commit: deployment.meta?.githubCommitSha as string | undefined };
 }
-async function readStaticFile(url: URL, limit: number, redirects = 0): Promise<Buffer> {
+export class StaticFileUnavailable extends ApiError {
+  constructor(readonly httpStatus: number) {
+    super(`Fichier statique inaccessible (HTTP ${httpStatus}). Les protections d’accès restent actives.`, 422);
+  }
+}
+export async function readStaticFile(url: URL, limit: number, redirects = 0): Promise<Buffer> {
   const addresses = await lookup(url.hostname, { all: true });
   if (!addresses.length || addresses.some(address => !publicAddress(address.address))) return fail("Les fichiers doivent être servis par une adresse HTTPS publique.");
   const address = addresses[0];
@@ -164,7 +169,7 @@ async function readStaticFile(url: URL, limit: number, redirects = 0): Promise<B
         if (redirects >= 3 || !next || next.origin !== url.origin || next.username || next.password) { reject(new ApiError("Redirection statique non qualifiée.", 422)); return; }
         done(next); return;
       }
-      if (response.statusCode !== 200) { response.destroy(); reject(new ApiError(`Fichier statique inaccessible (HTTP ${response.statusCode}). Les protections d’accès restent actives.`, 422)); return; }
+      if (response.statusCode !== 200) { response.destroy(); reject(new StaticFileUnavailable(response.statusCode || 0)); return; }
       const chunks: Buffer[] = []; let size = 0;
       response.on("data", chunk => { size += chunk.length; if (size > limit) response.destroy(new Error("size")); else chunks.push(chunk); });
       response.on("error", () => reject(new ApiError("Lecture statique interrompue ou trop volumineuse.", 422)));

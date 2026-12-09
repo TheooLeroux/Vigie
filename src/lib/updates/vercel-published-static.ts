@@ -1,0 +1,131 @@
+import { createHash } from "node:crypto";
+import { Parser } from "htmlparser2";
+import { ApiError } from "../http";
+import type { AutomaticControl } from "../automatic-control-state";
+import { browserDependencies, queryKnownPackages, type BrowserPackage } from "./browser-dependencies";
+import { vercelUpdateRequest } from "./providers";
+import { securityCheck } from "./security";
+import { boundedSourceJson } from "./source-http";
+import type { UpdateTarget } from "./types";
+import { readVercelSources } from "./vercel-source-monitor";
+import { assertStaticDeployment, readStaticFile, StaticFileUnavailable } from "./vercel-static";
+
+// This rollout covers only the six hand-published static sites linked to Vigie.
+export const staticSiteHosts = new Map([
+  ["prj_OsSlc7bIPCfB7ttjBoQUJYXf61Jk", "abacus-consulting-site.vercel.app"],
+  ["prj_8ME9YHOVHYDgAqk61USUuoKkshno", "bisdary-poc.vercel.app"],
+  ["prj_llj400rf3nDdeLQoeYGKHhJ50zQm", "bisdary-poc-2.vercel.app"],
+  ["prj_pEzaA9pmqWxhbutHxJRDRXjrn5px", "crm-diaspora.vercel.app"],
+  ["prj_IYq6EHoAQXiMmnLPEoNpcQXdPJme", "evaluation-joueurs.vercel.app"],
+  ["prj_7BuuYCP7BecyAtCzmzJdbmwAyMAS", "partisans-crm.vercel.app"],
+]);
+
+export function staticDocument(html: string) {
+  let modern = false, js = false, css = false;
+  let script = false;
+  const references = new Set<string>();
+  const parser = new Parser({
+    onprocessinginstruction(_name, data) {
+      if (/^!doctype\s+html\s*$/i.test(data)) modern = true;
+    },
+    onopentag(name, attrs) {
+      script = name === "script" && ["", "module", "text/javascript", "application/javascript"].includes((attrs.type || "").trim().toLowerCase());
+      if (attrs.style || name === "style") css = true;
+      if (Object.keys(attrs).some(key => /^on[a-z]+$/.test(key) && attrs[key].trim())) js = true;
+      if (script && attrs.src) { js = true; references.add(attrs.src); }
+      if (name === "link" && attrs.href && attrs.rel?.toLowerCase().split(/\s+/).includes("stylesheet")) {
+        css = true; references.add(attrs.href);
+      }
+    },
+    ontext(value) { if (script && value.trim()) js = true; },
+    onclosetag(name) { if (name === "script") script = false; },
+  });
+  parser.end(html);
+  return { modern, js, css, references };
+}
+
+async function npmFileDigest(pkg: BrowserPackage, filename: string): Promise<string | undefined> {
+  const url = new URL(`https://data.jsdelivr.com/v1/package/npm/${pkg.name}@${pkg.version}/flat`);
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(12_000) });
+  if (!response.ok) throw new ApiError("Empreintes du paquet npm indisponibles.", 502);
+  const manifest = await boundedSourceJson(response, 4_000_000);
+  return manifest.files?.find((f: { name: string }) => f.name === "/dist/" + filename)?.hash;
+}
+
+const defaults = { read: readVercelSources, api: vercelUpdateRequest, file: readStaticFile, digest: npmFileDigest, query: queryKnownPackages };
+type Observation = Pick<AutomaticControl, "checks" | "updates" | "warnings" | "securityCoverage" | "coverage" | "sourceDigest">;
+
+export async function scanPublishedStaticSite(target: UpdateTarget, deploymentId: string, host: string, io = defaults): Promise<Observation> {
+  async function checkAlias() {
+    const alias = await io.api(target, `/v4/aliases/${host}`);
+    if (alias.deploymentId !== deploymentId || alias.projectId !== target.remoteId)
+      throw new ApiError("Le domaine a changé de production pendant le relevé statique.", 409);
+  }
+  await checkAlias();
+  assertStaticDeployment(await io.api(target, `/v13/deployments/${deploymentId}`), target, { deploymentId });
+  const snapshot = await io.read(target, deploymentId);
+  if (snapshot.limitations.length || !snapshot.files.some(f => /^index\.html?$/i.test(f.path)) ||
+      snapshot.files.some(f => !/\.(?:html?|css|[cm]?js)$/i.test(f.path)))
+    throw new ApiError("Les fichiers de cette publication ne correspondent plus au profil statique vérifié.", 422);
+
+  const languages = new Set<string>(), resourceWarnings = new Set<string>();
+  const refs = new Map<string, string>();
+  const fingerprint = createHash("sha256");
+  for (const { path, content } of snapshot.files) {
+    const pathname = /^index\.html?$/i.test(path) ? "/" : "/" + path.split("/").map(encodeURIComponent).join("/");
+    const url = new URL(pathname, "https://" + host);
+    const bytes = await io.file(url, 6_000_000);
+    if (!bytes.equals(Buffer.from(content))) throw new ApiError("Les fichiers servis diffèrent des sources du déploiement statique.", 409);
+    fingerprint.update(JSON.stringify([path, createHash("sha256").update(bytes).digest("hex")]));
+    if (/\.css$/i.test(path)) languages.add("CSS");
+    else if (/\.[cm]?js$/i.test(path)) languages.add("JavaScript");
+    else {
+      const doc = staticDocument(content);
+      languages.add(doc.modern ? "HTML moderne (doctype HTML5)" : "HTML (doctype moderne non identifié)");
+      if (doc.css) languages.add("CSS");
+      if (doc.js) languages.add("JavaScript");
+      for (const ref of doc.references) {
+        const external = URL.parse(ref, url);
+        if (!external) { resourceWarnings.add("Référence de ressource illisible."); continue; }
+        if (external.origin === url.origin || external.hostname === "fonts.googleapis.com") continue;
+        if (!refs.has(external.href)) refs.set(external.href, path);
+      }
+    }
+  }
+
+  const inventory = new Map<string, BrowserPackage>();
+  if (refs.size > 64) throw new ApiError("Trop de ressources externes pour ce profil statique.", 422);
+  for (const [href, path] of refs) {
+    const url = new URL(href);
+    if (url.origin !== "https://cdnjs.cloudflare.com" || url.username || url.password || url.search || url.hash ||
+        !/^\/ajax\/libs\/[\w.-]+\/[\w.-]+\/[\w./-]+$/.test(url.pathname)) {
+      resourceWarnings.add(`Ressource externe de ${url.hostname} sans version confirmée.`); continue;
+    }
+    const [pkg] = browserDependencies([{ path, content: `<script src="${url.href}"></script>` }]).inventory;
+    if (!pkg) { resourceWarnings.add("Bibliothèque CDN sans identité npm confirmée."); continue; }
+    const label = `${pkg.name} ${pkg.version}`;
+    try {
+      const bytes = await io.file(url, 6_000_000);
+      const digest = await io.digest(pkg, url.pathname.split("/").at(-1)!);
+      if (digest !== createHash("sha256").update(bytes).digest("base64")) {
+        resourceWarnings.add(`${label} référencé, contenu du paquet non confirmé.`); continue;
+      }
+      inventory.set(label, { ...pkg, origin: `${path} · cdnjs · empreinte npm vérifiée` });
+    } catch (error) {
+      resourceWarnings.add(error instanceof StaticFileUnavailable ? `${label} référencé, HTTP ${error.httpStatus}.` : `${label} référencé, vérification indisponible.`);
+    }
+  }
+  const packages = [...inventory.values()];
+  const checks = packages.length ? [securityCheck("OSV", "before", "Versions servies au navigateur", await io.query(packages))] : [];
+  await checkAlias();
+  const count = checks[0]?.findings.length ?? 0;
+  const packageStatus = !packages.length ? "Aucune bibliothèque tierce versionnée confirmée dans les fichiers contrôlés." :
+    count ? `${count} avis connu(s) sur les versions servies. L’applicabilité dépend de l’usage dans le navigateur.` :
+    "Aucune faille connue sur les dépendances vérifiées.";
+  const limitations = [...resourceWarnings, "Le contrôle par version couvre les bibliothèques identifiées. Le code personnalisé et les chargements dynamiques restent à examiner."];
+  return { coverage: "partial", checks, updates: [], warnings: limitations, sourceDigest: fingerprint.digest("hex"),
+    securityCoverage: { scope: "sources", source: "vercel", deploymentId, files: snapshot.files.length, filesRead: snapshot.files.map(f => f.path),
+      packages: packages.length, inventory: packages, limitations, observations: [packageStatus],
+      staticSite: { languages: [...languages].sort(), resourceWarnings: [...resourceWarnings], packageStatus } } };
+}
+

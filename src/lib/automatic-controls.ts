@@ -21,6 +21,7 @@ import { CoverageLimit, SourceQualificationError } from "./updates/capabilities"
 import type { AutomaticControl } from "./automatic-control-state";
 import { scanDeployedImage } from "./updates/image-monitor";
 import { readVercelSources, scanVercelSources } from "./updates/vercel-source-monitor";
+import { staticSiteHosts, scanPublishedStaticSite } from "./updates/vercel-published-static";
 import { scanSourceSnapshot } from "./updates/source-snapshot";
 import { scanHostingSources } from "./updates/hosting-source-monitor";
 import { scanRailwaySources } from "./updates/railway-source-monitor";
@@ -164,6 +165,8 @@ export async function scanAutomaticTarget(target: UpdateTarget, source: NonNulla
   if (source.image) return scanDeployedImage(source.image);
   if (source.hosting) return scanHostingSources(target);
   if (target.provider === "vercel" && source.deploymentId) {
+    const host = staticSiteHosts.get(target.remoteId);
+    if (host) return scanPublishedStaticSite(target, source.deploymentId, host);
     if (source.dependencyBuild) {
       // A repository lock can describe different dependencies from this build.
       const audit = await scanVercelBuildAudit(target, source);
@@ -271,6 +274,12 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
             infrastructure = true;
             const checkedAt = observation.securityCoverage?.npmAudit?.checkedAt ?? new Date().toISOString();
             await controls.write({ targetId: target.id, identity, attemptedAt, attemptRevision, checkedAt, ...observation });
+            const staticSite = observation.securityCoverage?.staticSite;
+            if (staticSite && process.env.GITHUB_ACTIONS === "true") {
+              console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId,
+                languages: staticSite.languages, files: observation.securityCoverage?.files, packages: observation.securityCoverage?.packages,
+                advisories: observation.checks[0]?.findings.length ?? null, resourceWarnings: staticSite.resourceWarnings }));
+            }
             if (observation.securityCoverage?.npmAudit) result.limited++;
             else if (!observation.checks.length && observation.coverage === "partial") {
               if (previous?.error) await controls.log("live", "hosting.control_recovered", `Sources de ${target.name} à nouveau lisibles. Analyse de sécurité limitée.`, project.id);

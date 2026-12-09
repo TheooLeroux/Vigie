@@ -1,8 +1,21 @@
 import { productionVersions } from "./production-observation";
 import type { ProjectObservationDetail } from "./types";
+import { automaticControlFresh, controlMatches } from "./automatic-control-state";
+import type { UpdateState } from "./updates/types";
 
-export function fleetProjectVersions(detail: ProjectObservationDetail) {
+export function fleetProjectVersions(detail: ProjectObservationDetail, updates?: UpdateState | null) {
   const targets = productionVersions(detail);
+  for (const report of updates?.automaticControls ?? []) {
+    if (!report.securityCoverage?.staticSite || !automaticControlFresh(report)) continue;
+    const target = updates?.targets.find(t => t.id === report.targetId);
+    const service = targets.find(t => t.id === report.targetId);
+    if (!target || !service || !controlMatches(report, target, detail)) continue;
+    for (const item of report.securityCoverage.inventory ?? [])
+      service.components.push({ name: item.name, version: item.version, source: item.origin });
+    if (report.securityCoverage.staticSite.languages.includes("HTML moderne (doctype HTML5)"))
+      service.components.push({ name: "HTML", version: "doctype HTML5", source: "Document servi" });
+    service.at = report.checkedAt ?? service.at;
+  }
   const withVersion = targets.filter(target => target.components.some(component => !!component.version));
   return {
     id: detail.project.id, name: detail.project.name,
