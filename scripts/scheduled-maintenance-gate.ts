@@ -6,7 +6,7 @@ async function main() {
   if (!process.env.GITHUB_OUTPUT || !isPostgres()) {
     throw new Error("La vérification du planning de secours exige PostgreSQL et GITHUB_OUTPUT.");
   }
-  if (process.env.VIGIE_GITHUB_PRIMARY === "true") {
+  if (process.env.GITHUB_EVENT_NAME === "schedule") {
     try {
       const lease = await claimScheduledMaintenance("primary");
       await appendFile(process.env.GITHUB_OUTPUT, `run=${Boolean(lease)}\n`);

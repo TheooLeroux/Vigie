@@ -1,14 +1,10 @@
-import { getCache } from "@vercel/functions";
-import { reconcileDependencyBuilds } from "@/lib/updates/preview-service";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { ApiError, assertLocal, errorResponse } from "@/lib/http";
 import { claimScheduledMaintenance } from "@/lib/scheduled-maintenance";
 import { productionMaintenanceCache } from "@/lib/scheduled-maintenance-cache";
-import { maintainSecurityWatchFallback } from "@/lib/security-watch-cache";
 import { fleetDispatchState } from "@/lib/fleet-availability";
 import { githubRequest, updateRunner } from "@/lib/updates/github";
 import { maintenanceHasWork } from "@/lib/maintenance-plan";
-import { auditProductionRouting } from "@/lib/production-routing";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -52,16 +48,6 @@ async function dispatchSecurityControls(healthDue = false) {
   // The successful observation jobs publish the fresh state after writing it.
 }
 
-async function refreshProductionRouting() {
-  const interval = 9 * 60_000;
-  const key = "vigie:production-routing:last-sweep";
-  const cache = process.env.VERCEL_ENV === "production" ? getCache() : undefined;
-  const last = await cache?.get(key).catch(() => null);
-  if (typeof last === "number" && Date.now() >= last && Date.now() - last < interval) return;
-  await auditProductionRouting({ persist: true });
-  await cache?.set(key, Date.now(), { ttl: interval / 1000 }).catch(() => {});
-}
-
 export async function GET(request: Request) {
   try {
     assertLocal(request);
@@ -72,16 +58,7 @@ export async function GET(request: Request) {
       throw new ApiError("Contrôle automatique non autorisé.", 401);
     }
     const { githubPrimary, healthDue } = await fleetDispatchState().catch(() => ({ githubPrimary: false, healthDue: false }));
-    const [dispatch, cache, builds, routing] = await Promise.allSettled([
-      githubPrimary ? undefined : dispatchSecurityControls(healthDue),
-      maintainSecurityWatchFallback(AbortSignal.timeout(85_000)),
-      githubPrimary ? undefined : reconcileDependencyBuilds(),
-      githubPrimary ? undefined : refreshProductionRouting(),
-    ]);
-    if (builds.status === "rejected") console.warn("Vigie : lecture des opérations Vercel à reprendre.");
-    if (cache.status === "rejected") console.warn("Vigie : cache de surveillance non renouvelé.");
-    if (routing.status === "rejected") console.warn("Vigie : relevés de production publique non renouvelés.");
-    if (dispatch.status === "rejected") throw dispatch.reason;
+    if (!githubPrimary) await dispatchSecurityControls(healthDue);
     return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return errorResponse(error);
