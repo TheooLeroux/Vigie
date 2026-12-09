@@ -27,3 +27,15 @@ jobs:
         env:
           SBOM_PREVIEW_DATABASE_URL: ${{ secrets.SBOM_PREVIEW_DATABASE_URL }}
           SBOM_PREVIEW_EXPECTATION: ${{ secrets.SBOM_PREVIEW_EXPECTATION }}
+      - name: Catalog shipped npm packages and record each API function in Neon
+        run: node scripts/sbom-preview/process-functions.mjs collect
+        env:
+          SBOM_PREVIEW_DATABASE_URL: ${{ secrets.SBOM_PREVIEW_FUNCTION_DATABASE_URL }}
+          SBOM_PREVIEW_EXPECTATION: ${{ secrets.SBOM_PREVIEW_EXPECTATION }}
+          SBOM_PREVIEW_FUNCTION_INPUT_SHA256: ${{ secrets.SBOM_PREVIEW_FUNCTION_INPUT_SHA256 }}
+      - name: Read back every function inventory with the read-only Neon role
+        run: node scripts/sbom-preview/process-functions.mjs verify
+        env:
+          SBOM_PREVIEW_DATABASE_URL: ${{ secrets.SBOM_PREVIEW_DATABASE_URL }}
+          SBOM_PREVIEW_EXPECTATION: ${{ secrets.SBOM_PREVIEW_EXPECTATION }}
+          SBOM_PREVIEW_FUNCTION_INPUT_SHA256: ${{ secrets.SBOM_PREVIEW_FUNCTION_INPUT_SHA256 }}
