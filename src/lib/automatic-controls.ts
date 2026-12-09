@@ -22,6 +22,7 @@ import type { AutomaticControl } from "./automatic-control-state";
 import { scanDeployedImage } from "./updates/image-monitor";
 import { readVercelSources, scanVercelSources } from "./updates/vercel-source-monitor";
 import { staticSiteHosts, scanPublishedStaticSite } from "./updates/vercel-published-static";
+import { astroSiteHosts, scanAstroSite } from "./updates/vercel-astro";
 import { scanSourceSnapshot } from "./updates/source-snapshot";
 import { scanHostingSources } from "./updates/hosting-source-monitor";
 import { scanRailwaySources } from "./updates/railway-source-monitor";
@@ -186,6 +187,16 @@ export async function scanAutomaticTarget(target: UpdateTarget, source: NonNulla
         return audit;
       }
     } else if (target.repository && source.commit) {
+      const astroHost = astroSiteHosts.get(target.remoteId);
+      if (astroHost) {
+        const lock = await readers.dependencies(target, source.commit);
+        try { return await scanAstroSite(target, source.deploymentId, source.commit, astroHost, lock); }
+        catch (error) {
+          const warning = "Relevé de la publication Astro incomplet. " + (error instanceof ApiError ? error.message : "Lecture indisponible.");
+          return { ...lock, warnings: [...lock.warnings, warning], coverage: "partial",
+            securityCoverage: lock.securityCoverage && { ...lock.securityCoverage, limitations: [...lock.securityCoverage.limitations, warning] } };
+        }
+      }
       try { return await readers.dependencies(target, source.commit); }
       catch { /* Try the independently retrievable deployed files. */ }
     }
@@ -275,6 +286,9 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
             const checkedAt = observation.securityCoverage?.npmAudit?.checkedAt ?? new Date().toISOString();
             await controls.write({ targetId: target.id, identity, attemptedAt, attemptRevision, checkedAt, ...observation });
             const staticSite = observation.securityCoverage?.staticSite;
+            const astroSite = observation.securityCoverage?.astroSite;
+            if (astroSite && process.env.GITHUB_ACTIONS === "true")
+              console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId, ...astroSite }));
             if (staticSite && process.env.GITHUB_ACTIONS === "true") {
               console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId,
                 languages: staticSite.languages, files: observation.securityCoverage?.files, packages: observation.securityCoverage?.packages,

@@ -19,6 +19,11 @@ export type SecurityCoverageDetails = {
   filesRead?: string[];
   inventory?: { name: string; version: string; origin: string }[];
   staticSite?: { languages: string[]; resourceWarnings: string[]; packageStatus: string };
+  astroSite?: {
+    host: string; pages: number; languages: string[]; stylesheets: number; scripts: number;
+    components: { name: string; version: string; origin: string; advisories: number }[];
+    resources: string[];
+  };
   observations?: string[];
   npmAudit?: import("./vercel-npm-audit").VercelNpmAudit;
 };

@@ -6,13 +6,15 @@ import type { UpdateState } from "./updates/types";
 export function fleetProjectVersions(detail: ProjectObservationDetail, updates?: UpdateState | null) {
   const targets = productionVersions(detail);
   for (const report of updates?.automaticControls ?? []) {
-    if (!report.securityCoverage?.staticSite || !automaticControlFresh(report)) continue;
+    const coverage = report.securityCoverage;
+    const site = coverage?.astroSite ?? coverage?.staticSite;
+    if (!site || !automaticControlFresh(report)) continue;
     const target = updates?.targets.find(t => t.id === report.targetId);
     const service = targets.find(t => t.id === report.targetId);
     if (!target || !service || !controlMatches(report, target, detail)) continue;
-    for (const item of report.securityCoverage.inventory ?? [])
+    for (const item of coverage?.astroSite?.components ?? coverage?.inventory ?? [])
       service.components.push({ name: item.name, version: item.version, source: item.origin });
-    if (report.securityCoverage.staticSite.languages.includes("HTML moderne (doctype HTML5)"))
+    if (site.languages.includes("HTML moderne (doctype HTML5)"))
       service.components.push({ name: "HTML", version: "doctype HTML5", source: "Document servi" });
     service.at = report.checkedAt ?? service.at;
   }

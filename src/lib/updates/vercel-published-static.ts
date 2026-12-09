@@ -24,24 +24,29 @@ export function staticDocument(html: string) {
   let modern = false, js = false, css = false;
   let script = false;
   const references = new Set<string>();
+  const stylesheets = new Set<string>(), generators = new Set<string>();
+  let baseHref: string | undefined, islands = false;
   const parser = new Parser({
     onprocessinginstruction(_name, data) {
       if (/^!doctype\s+html\s*$/i.test(data)) modern = true;
     },
     onopentag(name, attrs) {
+      if (name === "meta" && attrs.name?.toLowerCase() === "generator") generators.add(attrs.content || "");
+      if (name === "base" && baseHref === undefined && attrs.href !== undefined) baseHref = attrs.href;
+      if (name === "astro-island") islands = true;
       script = name === "script" && ["", "module", "text/javascript", "application/javascript"].includes((attrs.type || "").trim().toLowerCase());
       if (attrs.style || name === "style") css = true;
       if (Object.keys(attrs).some(key => /^on[a-z]+$/.test(key) && attrs[key].trim())) js = true;
       if (script && attrs.src) { js = true; references.add(attrs.src); }
       if (name === "link" && attrs.href && attrs.rel?.toLowerCase().split(/\s+/).includes("stylesheet")) {
-        css = true; references.add(attrs.href);
+        css = true; references.add(attrs.href); stylesheets.add(attrs.href);
       }
     },
     ontext(value) { if (script && value.trim()) js = true; },
     onclosetag(name) { if (name === "script") script = false; },
   });
   parser.end(html);
-  return { modern, js, css, references };
+  return { modern, js, css, references, stylesheets, generators, baseHref, islands };
 }
 
 async function npmFileDigest(pkg: BrowserPackage, filename: string): Promise<string | undefined> {
