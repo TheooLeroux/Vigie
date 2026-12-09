@@ -119,7 +119,7 @@ async function readProjectFindings(workspace: Workspace, signal: AbortSignal) {
     scans: results.flatMap(result => result?.scans ?? []), activeProjects,
     versions: projects.flatMap(project => {
       const observation = batch.get(project.id);
-      return observation ? [fleetProjectVersions(observation.detail)] : [];
+      return observation ? [fleetProjectVersions(observation.detail, observation.updates)] : [];
     }) };
 }
 

@@ -1,0 +1,63 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { scanPublishedStaticSite, staticDocument } from "../src/lib/updates/vercel-published-static";
+import { StaticFileUnavailable } from "../src/lib/updates/vercel-static";
+import type { UpdateTarget } from "../src/lib/updates/types";
+
+const target = { provider: "vercel", mode: "archive", root: "", remoteId: "prj_static" } as UpdateTarget;
+const deploymentId = "dpl_static";
+const host = "example.vercel.app";
+const html = '<!doctype html><style>body{margin:0}</style><script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>';
+const cdn = Buffer.from("fixture library");
+function fixture() {
+  const snapshot = { files: [{ path: "index.html", content: html }], limitations: [] };
+  const dep = { id: deploymentId, readyState: "READY", target: "production", projectId: target.remoteId, url: host, lambdas: [{ readyState: "READY", output: [] }] };
+  return {
+    api: async (_target: UpdateTarget, path: string) => path.startsWith("/v4/") ? { deploymentId, projectId: target.remoteId } : dep,
+    read: async () => snapshot,
+    file: async (url: URL) => url.hostname === host ? Buffer.from(html) : cdn,
+    digest: async () => createHash("sha256").update(cdn).digest("base64"),
+    query: async () => [],
+  };
+}
+
+test("les commentaires et les métadonnées JSON ne constituent pas du JavaScript", () => {
+  const doc = staticDocument('<!DOCTYPE html><!-- <script src="x"></script> --><script type="application/ld+json">{}</script>');
+  assert.equal(doc.modern, true);
+  assert.equal(doc.js, false);
+  assert.equal(doc.references.size, 0);
+});
+
+test("seuls les octets livrés et reconnus sont envoyés à OSV", async () => {
+  let queried = false;
+  const io = fixture();
+  const result = await scanPublishedStaticSite(target, deploymentId, host, { ...io, query: async packages => {
+    queried = true;
+    assert.deepEqual(packages.map(p => [p.name, p.version]), [["jspdf", "2.5.1"]]);
+    return [];
+  } });
+  assert.equal(queried, true);
+  assert.deepEqual(result.securityCoverage?.staticSite?.languages, ["CSS", "HTML moderne (doctype HTML5)", "JavaScript"]);
+  assert.equal(result.checks.length, 1);
+  for (const missing of [true, false]) {
+    const partial = await scanPublishedStaticSite(target, deploymentId, host, { ...io,
+      file: async url => { if (url.hostname === host) return Buffer.from(html); if (missing) throw new StaticFileUnavailable(404); return Buffer.from("different"); },
+      query: async () => { throw Error("unexpected OSV call"); },
+    });
+    assert.equal(partial.checks.length, 0);
+    assert.equal(partial.securityCoverage?.inventory?.length, 0);
+    assert.match(partial.securityCoverage!.staticSite!.resourceWarnings[0], missing ? /HTTP 404/ : /non confirmé/);
+  }
+});
+
+test("une promotion concurrente ou un fichier de production différent invalide le relevé", async () => {
+  const io = fixture();
+  let aliases = 0;
+  await assert.rejects(scanPublishedStaticSite(target, deploymentId, host, { ...io, api: async (target, path) => {
+    if (path.startsWith("/v4/") && ++aliases === 2) return { deploymentId: "dpl_new", projectId: target.remoteId };
+    return io.api(target, path);
+  } }), /changé de production/);
+  await assert.rejects(scanPublishedStaticSite(target, deploymentId, host, { ...io, file: async () => Buffer.from("old page") }), /diffèrent/);
+});
+
