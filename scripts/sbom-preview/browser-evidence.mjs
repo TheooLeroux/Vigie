@@ -3,8 +3,8 @@
 export function runtimePackages(source) {
   const versions = new Map();
   const patterns = [
-    ['react-dom', /(?:^|[,{])\s*version\s*:\s*["']([^"']+)["']\s*,\s*rendererPackageName\s*:\s*["']react-dom["']/g],
-    ['next', /\b(?:window|self)\.next\s*=\s*\{\s*version\s*:\s*["']([^"']+)["']\s*[,}]/g],
+    ['react-dom', /(?:^|[,{])\s*version\s*:\s*["'`]([^"'`]+)["'`]\s*,\s*rendererPackageName\s*:\s*["'`]react-dom["'`]/g],
+    ['next', /\b(?:window|self)\.next\s*=\s*\{\s*version\s*:\s*["'`]([^"'`]+)["'`]\s*[,}]/g],
   ];
   for (const [name, pattern] of patterns) {
     for (const [,version] of source.matchAll(pattern)) {
