@@ -78,6 +78,7 @@ export function vercelDeployment(raw: unknown): VercelDeployment {
     url: host ? `https://${host}` : null,
     state,
     publication: publication(d),
+    ...(d.prebuilt === true && { prebuilt: true as const }),
     ...(object(d.meta).vigieDependencyMode === "npm" && {
       dependencyBuild: { requestId: text(object(d.meta).vigieRequest, 100) ?? "", baselineId: text(object(d.meta).vigieBaseline, 100) ?? "" },
     }),

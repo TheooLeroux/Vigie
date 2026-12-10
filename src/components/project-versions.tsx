@@ -80,7 +80,7 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
   const inventories = new Map((updates?.targets || []).flatMap(target => {
     const report = reports.get(target.id);
     const coverage = report?.securityCoverage;
-    if (!report || (!coverage?.inventory?.length && !coverage?.lockVersions?.length && !coverage?.staticSite && !coverage?.astroSite && !coverage?.nextSite && !coverage?.viteSite && !coverage?.craSite) || !automaticControlFresh(report) || !controlMatches(report, target, detail)) return [];
+    if (!report || (!coverage?.inventory?.length && !coverage?.lockVersions?.length && !coverage?.functionPackages?.length && !coverage?.staticSite && !coverage?.astroSite && !coverage?.nextSite && !coverage?.viteSite && !coverage?.craSite) || !automaticControlFresh(report) || !controlMatches(report, target, detail)) return [];
     const id = target.provider === "o2switch" ? `o2switch:${target.remoteId}` : target.id;
     return [[id, { checkedAt: report.checkedAt, coverage, shared: report.sourceQualification?.sharedLock }] as const];
   }));
@@ -123,6 +123,9 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
       {inventory?.workspaceLock && <LockList items={inventory.workspaceLock.packages}
         title={`Verrou du workspace ${inventory.workspaceLock.root} · ${inventory.workspaceLock.packages.length} couples paquet/version`}
         source={`Dépendances directes, facultatives, paires et transitives résolues dans le verrou du commit, hors dépendances de développement. ${inventory.workspaceLock.direct.length} directes.`} />}
+      {inventory?.functionPackages?.map(fn => <LockList key={fn.route} items={fn.packages}
+        title={`Fonction /${fn.route} · ${fn.packages.length} couples paquet/version`}
+        source={`Manifestes npm du livrable publié sur Vercel · ${fn.runtime}.`} />)}
       {!bundle && !inventory?.nextSite && !!inventory?.lockVersions?.length && <LockList items={inventory.lockVersions}
         title={`Verrou du commit${report?.shared ? " partagé" : ""} · ${inventory.packages ?? inventory.lockVersions.length} paquets analysés`}
         source="Versions relevées dans le verrou Git au commit déployé." />}

@@ -1,4 +1,5 @@
 import { publishedNpmVersions } from "./vercel-npm-audit";
+import { productionFunctionPackages } from "./updates/vercel-function-packages";
 import { createHash } from "node:crypto";
 import { get, list, log, requireProject } from "./db";
 import { recordWatchFailure } from "./watch-incident";
@@ -171,7 +172,25 @@ type ControlObservation = Pick<AutomaticControl, "checks" | "updates" | "warning
 
 const sourceReaders = { dependencies: scanCurrentDependencies, railway: scanRailwaySources };
 
-export async function scanAutomaticTarget(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers = sourceReaders): Promise<ControlObservation> {
+export async function scanAutomaticTarget(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers = sourceReaders, readFunctions = productionFunctionPackages): Promise<ControlObservation> {
+  const baseline = scanSite(target, source, readers);
+  if (!source.prebuilt || !source.deploymentId || target.provider !== "vercel") return baseline;
+  const [site, functions] = await Promise.allSettled([baseline, readFunctions(target, source.deploymentId)]);
+  if (site.status === "rejected" && (functions.status === "rejected" || !functions.value.length)) throw site.reason;
+  const report: ControlObservation = site.status === "fulfilled" ? site.value : {
+    coverage: "partial", checks: [], updates: [], warnings: ["Les sources du déploiement restent à vérifier."],
+  };
+  const coverage = report.securityCoverage ?? { scope: "dependencies" as const, limitations: [] };
+  if (functions.status === "fulfilled" && !functions.value.length) return report;
+  const limitation = functions.status === "fulfilled"
+    ? "Les manifestes livrés identifient les paquets par fonction. Les modules fusionnés dans le JavaScript restent à qualifier."
+    : "La lecture des manifestes des fonctions préconstruites reste à confirmer.";
+  return { ...report, ...(functions.status === "rejected" && { coverage: "partial" as const }), warnings: [...report.warnings, limitation],
+    securityCoverage: { ...coverage, deploymentId: source.deploymentId, limitations: [...coverage.limitations, limitation],
+      ...(functions.status === "fulfilled" && { functionPackages: functions.value }) } };
+}
+
+async function scanSite(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers: typeof sourceReaders): Promise<ControlObservation> {
   const { nextHost, viteHost, craHost, deploymentId, commit } = source;
   let npmLock: string | undefined;
   const cra = !!(craHost && deploymentId && commit);
@@ -311,7 +330,7 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
             if (current && (productionTargetHeld(fresh, current.provider, current.remoteId) || deploymentSecurityPending(current, fresh))) { result.deferred++; continue; }
             if (fresh.project.lifecycle !== "active" || !current || controlSource(current, fresh)?.identity !== identity) throw new ApiError("Le déploiement a changé pendant le contrôle. Une reprise automatique est prévue.");
             const sourcesRead = !!observation.sourceDigest && !!observation.securityCoverage?.files;
-            if (previous?.error && observation.coverage === "partial" && !observation.checks.length && !sourcesRead)
+            if (previous?.error && observation.coverage === "partial" && !observation.checks.length && !sourcesRead && !observation.securityCoverage?.functionPackages?.length)
               throw new CoverageLimit(observation.warnings[0] || "Contrôle encore incomplet.");
             infrastructure = true;
             const nextSite = observation.securityCoverage?.nextSite;
