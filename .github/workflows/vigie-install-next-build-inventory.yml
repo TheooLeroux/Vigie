@@ -1,0 +1,47 @@
+name: Installer l’inventaire Next.js
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Préparer les builds Preview ou publier les versions vérifiées
+        required: true
+        type: choice
+        options: [prepare, publish]
+      selection:
+        description: Nom du projet ou all
+        required: true
+        type: string
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vigie-install-next-build-inventory
+  cancel-in-progress: false
+
+jobs:
+  install:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: vigie-maintenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --import tsx scripts/install-next-build-inventory.ts
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+          VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
+          VIGIE_UPDATES_GITHUB_TOKENS: ${{ secrets.VIGIE_MAINTENANCE_GITHUB_TOKENS }}
+          VIGIE_UPDATES_GITHUB_TOKEN_JANSSEN76140: ${{ secrets.VIGIE_MAINTENANCE_GITHUB_TOKEN_JANSSEN76140 }}
+          VIGIE_UPDATES_REPOSITORIES: ${{ vars.VIGIE_MAINTENANCE_REPOSITORIES }}
+          VIGIE_INSTALLED_PHASE: ${{ inputs.phase }}
+          VIGIE_INSTALLED_SELECTION: ${{ inputs.selection }}

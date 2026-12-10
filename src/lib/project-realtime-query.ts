@@ -4,7 +4,8 @@ import { supabaseMonitorKey, supabaseTargets } from "./supabase-monitor";
 import { neonMonitorKey, neonTargets } from "./neon-monitor";
 import { railwayPostgresMonitorKey, railwayPostgresTarget } from "./railway-postgres-monitor";
 import { convexMonitorKey, convexTarget } from "./convex-monitor";
-import { installedReportKey, vigieInstalledTarget } from "./vercel-installed-packages";
+import { installedKey, installedReportKey, vigieInstalledTarget } from "./vercel-installed-packages";
+import { nextInstalledTargets } from "./vercel-installed-targets";
 
 const reportLinks = [
   ...supabaseTargets.flatMap(target => target.projectIds.map(id => `('${id}', '${supabaseMonitorKey(target)}')`)),
@@ -12,6 +13,7 @@ const reportLinks = [
   `('${railwayPostgresTarget.projectId}', '${railwayPostgresMonitorKey}')`,
   `('${convexTarget.projectId}', '${convexMonitorKey}')`,
   `('${vigieInstalledTarget.projectId}', '${installedReportKey}')`,
+  ...nextInstalledTargets.map(target => `('${target.projectId}', '${installedKey(target.remoteId)}')`),
 ].join(", ");
 
 // Only revisions leave Neon. The live engine computes these on its
