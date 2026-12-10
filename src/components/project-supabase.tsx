@@ -1,6 +1,6 @@
+import { databaseAdvisories } from "@/lib/database-monitor";
 import { extensionInventoryKey, supabaseMonitorInterval, type SupabaseReading, type SupabaseReport } from "@/lib/supabase-monitor";
 import { severityLabels } from "@/lib/security-watch";
-import { groupVulnerabilityReferences, severityOrder } from "@/lib/vulnerability-references";
 import { formatDate } from "./ui";
 
 const stateLabels = {
@@ -21,11 +21,7 @@ export function ProjectSupabase({ report }: { report: SupabaseReport | null }) {
   const engineApplies = !!inventory && inventory.version === engine?.version;
   const extensionsApply = !!inventory && extensionInventoryKey(inventory.extensions) === extensions?.inventory;
   const items = [...(engineApplies ? engine.items : []), ...(extensionsApply ? extensions.items : [])];
-  const advisories = groupVulnerabilityReferences(items, item => item).map(({ ids, items }) => {
-    const [item] = items.sort((a, b) => severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity));
-    return { ...item, id: [...ids].find(id => id.startsWith("CVE-")) ?? item.id,
-      fixedIn: [...new Set(items.flatMap(entry => entry.fixedIn))] };
-  }).sort((a, b) => severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity) || a.id.localeCompare(b.id));
+  const advisories = databaseAdvisories(items);
   const engineCount = advisories.filter(item => item.component === "PostgreSQL").length;
   const stale = report && Date.now() - Date.parse(report.checkedAt) > 2 * supabaseMonitorInterval;
   const complete = report && !stale && report.sql.status === "ok" && report.build.status === "ok" &&

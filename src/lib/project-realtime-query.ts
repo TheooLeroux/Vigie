@@ -1,8 +1,12 @@
 import { securityWatchSnapshotKey } from "./security-watch";
 import { fleetAvailabilityKey } from "./fleet-availability";
 import { supabaseMonitorKey, supabaseTargets } from "./supabase-monitor";
+import { neonMonitorKey, neonTargets } from "./neon-monitor";
 
-const supabaseLinks = supabaseTargets.flatMap(target => target.projectIds.map(id => `('${id}', '${supabaseMonitorKey(target)}')`)).join(", ");
+const databaseLinks = [
+  ...supabaseTargets.flatMap(target => target.projectIds.map(id => `('${id}', '${supabaseMonitorKey(target)}')`)),
+  ...neonTargets.map(target => `('${target.projectId}', '${neonMonitorKey(target)}')`),
+].join(", ");
 
 // Only revisions leave Neon. The live engine computes these on its
 // replica; neither project data nor connector/source credentials are streamed.
@@ -35,7 +39,7 @@ availability AS (
   UNION ALL SELECT 'availability:' || id, id, 'detail', md5(item::text || expires_at)
     FROM availability WHERE item IS NOT NULL
   UNION ALL SELECT c.cache_key, p.id, 'detail', c.expires_at
-    FROM wordpress_catalog c JOIN (VALUES ${supabaseLinks}) AS link(project_id, cache_key) ON link.cache_key = c.cache_key
+    FROM wordpress_catalog c JOIN (VALUES ${databaseLinks}) AS link(project_id, cache_key) ON link.cache_key = c.cache_key
     JOIN projects p ON p.id = link.project_id WHERE p.workspace = 'live'
   UNION ALL SELECT 'project:' || id, id, 'project', md5(data || COALESCE(client_id, '')) FROM projects WHERE workspace = 'live'
   UNION ALL SELECT 'client:' || id, NULL, 'workspace', md5(data) FROM clients WHERE workspace = 'live'

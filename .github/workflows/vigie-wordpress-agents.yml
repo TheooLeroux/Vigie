@@ -245,6 +245,15 @@ jobs:
           VIGIE_SUPABASE_LES_CABINES_PASSWORD: ${{ secrets.VIGIE_SUPABASE_LES_CABINES_PASSWORD }}
           VIGIE_SUPABASE_FLEET_MANAGEMENT_TOKEN: ${{ secrets.VIGIE_SUPABASE_FLEET_MANAGEMENT_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
+      - name: Relever les bases Neon du parc
+        if: ${{ !cancelled() }}
+        run: node --import tsx scripts/neon-monitor-worker.ts
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+          VIGIE_NEON_VIGIE_PASSWORD: ${{ secrets.VIGIE_NEON_VIGIE_PASSWORD }}
+          VIGIE_NEON_REPORTING_REBORN_PASSWORD: ${{ secrets.VIGIE_NEON_REPORTING_REBORN_PASSWORD }}
+          VIGIE_NEON_RIVER_CLUB_POKER_PASSWORD: ${{ secrets.VIGIE_NEON_RIVER_CLUB_POKER_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }}
   publish:
     needs: [fleet-availability, wordpress-observations, wordpress-security, observations, providers]
     if: ${{ !cancelled() && needs.fleet-availability.result != 'skipped' && inputs.project_id == '' }}

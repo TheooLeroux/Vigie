@@ -9,17 +9,21 @@ import type { ProjectDetail, Workspace } from "./types";
 import { readCatalogReports } from "./hosting-storage";
 import { supabaseMonitorKey, supabaseTargets, type SupabaseReport } from "./supabase-monitor";
 
+import { neonMonitorKey, neonTargets, type NeonReport } from "./neon-monitor";
+
 // The stored project record contains no provider observations. Both HTTP views
 // and background scans must assemble the same complete snapshot.
 export async function observedProjectDetail(id: string, workspace: Workspace): Promise<ProjectDetail> {
   const detail = await projectDetail(id, workspace);
   const supabaseLinks = workspace === "live" ? supabaseTargets.filter(target => target.projectIds.includes(id)) : [];
-  const [hosting, vercel, railway, routing, railwayMoves, availability, supabase] = await Promise.allSettled([
+  const neonLinks = workspace === "live" ? neonTargets.filter(target => target.projectId === id) : [];
+  const [hosting, vercel, railway, routing, railwayMoves, availability, supabase, neon] = await Promise.allSettled([
     projectHostingInstallations(id), vercelState({ projectIds: [id] }), railwayTrackingState({ projectIds: [id], includeDisplayLabels: true }),
     workspace === "live" ? readProjectRouting(id, detail.project.url) : null,
     workspace === "live" ? listRailwayMoveCandidates(id) : [],
     workspace === "live" ? readFleetAvailability() : null,
     readCatalogReports<SupabaseReport>(supabaseLinks.map(supabaseMonitorKey)),
+    readCatalogReports<NeonReport>(neonLinks.map(neonMonitorKey)),
   ]);
   const unavailableProviders = [
     ...(hosting.status === "rejected" ? ["o2switch" as const] : []),
@@ -31,6 +35,9 @@ export async function observedProjectDetail(id: string, workspace: Workspace): P
   return { ...detail, ...(supabaseLinks.length > 0 && { supabase: supabaseLinks.map(target => ({
     ref: target.ref,
     report: supabase.status === "fulfilled" ? supabase.value.get(supabaseMonitorKey(target)) ?? null : null,
+  })) }), ...(neonLinks.length > 0 && { neon: neonLinks.map(target => ({
+    ref: target.ref,
+    report: neon.status === "fulfilled" ? neon.value.get(neonMonitorKey(target)) ?? null : null,
   })) }), unavailableProviders, hosting: hosting.status === "fulfilled" ? hosting.value : [],
     vercel: vercel.status === "fulfilled" ? vercel.value.projects : [], railway: railway.status === "fulfilled" ? railway.value.projects : [],
     railwayMoves: railwayMoves.status === "fulfilled" ? railwayMoves.value : undefined,
