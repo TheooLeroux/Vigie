@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ProjectSupabase } from "../src/components/project-supabase";
-import { postgresAdvisories, supabaseDiagnostics } from "../src/lib/supabase-advisories";
+import { postgresAdvisories, readExtensionAdvisories, supabaseDiagnostics } from "../src/lib/supabase-advisories";
 import { extensionInventoryKey, type SupabaseReading, type SupabaseReport } from "../src/lib/supabase-monitor";
 
 test("Le catalogue PostgreSQL retient les correctifs de la branche active", () => {
@@ -58,4 +58,32 @@ test("Le bloc Supabase rend chaque avis une fois et signale une vérification pa
   assert.match(html, /pg_graphql 1\.5\.11/);
   assert.match(html, /SQL accessible · 125 ms/);
   assert.match(render({ ...report, advisors: { ...report.advisors, status: "access_denied" } }), /Vérification partielle/);
+});
+
+test("Le catalogue d’extensions utilise le jeton et reprend une erreur serveur temporaire", async () => {
+  const calls: string[] = [];
+  const read = await readExtensionAdvisories([{ name: "pg_graphql", version: "1.5.11", availableVersions: [] }], "test-token", async (input, init) => {
+    const url = new URL(String(input));
+    assert.equal(url.host, "api.github.com");
+    assert.equal(url.searchParams.get("state"), "published");
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-token");
+    assert.equal(init?.redirect, "error");
+    calls.push(url.pathname);
+    if (calls.length === 1) return new Response(null, { status: 503, headers: { "Retry-After": "0" } });
+    return Response.json([{
+      ghsa_id: "GHSA-1111-2222-3333", cve_id: null, summary: "Avis de test", withdrawn_at: null, severity: "low",
+      vulnerabilities: [{ vulnerable_version_range: "<= 1.6.2", patched_versions: "1.6.3" }],
+    }]);
+  });
+  assert.deepEqual(calls, Array(2).fill("/repos/supabase/pg_graphql/security-advisories"));
+  assert.deepEqual(read.items.map(({ id, fixedIn }) => ({ id, fixedIn })), [{ id: "GHSA-1111-2222-3333", fixedIn: ["1.6.3"] }]);
+});
+
+test("Le catalogue distingue un quota épuisé et reporte la reprise au cycle suivant", async () => {
+  let calls = 0;
+  await assert.rejects(readExtensionAdvisories([{ name: "pg_graphql", version: "1.5.11", availableVersions: [] }], "test-token", async () => {
+    calls++;
+    return new Response("sensitive provider body", { status: 403, headers: { "X-RateLimit-Remaining": "0" } });
+  }), { message: "Catalogue GitHub supabase/pg_graphql · HTTP 403 · quota épuisé" });
+  assert.equal(calls, 1);
 });

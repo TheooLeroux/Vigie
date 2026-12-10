@@ -1,7 +1,7 @@
 import { Client } from "pg";
 import { z } from "zod";
 import { claimHostingObservation, hostingStorage, readCatalogReports } from "../src/lib/hosting-storage";
-import { postgresAdvisories, readExtensionAdvisories, supabaseDiagnostics } from "../src/lib/supabase-advisories";
+import { ExtensionCatalogError, postgresAdvisories, readExtensionAdvisories, supabaseDiagnostics } from "../src/lib/supabase-advisories";
 import {
   extensionInventoryKey, nesAppSupabase, nesSupabaseMonitorKey, supabaseMonitorInterval,
   type SupabaseBuild, type SupabaseInventory, type SupabaseReading, type SupabaseReport, type SupabaseSourceStatus,
@@ -18,6 +18,7 @@ async function source<T>(last: SupabaseReading<T> | undefined, read: () => Promi
     const at = new Date().toISOString();
     return { status: "ok", checkedAt: at, lastSuccess: { at, value } };
   } catch (error) {
+    if (error instanceof ExtensionCatalogError) console.warn(error.message);
     return { status: error instanceof SourceError ? error.status : "error", checkedAt: new Date().toISOString(), lastSuccess: last?.lastSuccess };
   }
 }
@@ -93,7 +94,9 @@ async function main() {
       }),
       source(previous?.extensions, async () => {
         if (!inventory) throw new SourceError("unavailable");
-        return { inventory: extensionInventoryKey(inventory.extensions), ...await readExtensionAdvisories(inventory.extensions) };
+        const token = process.env.GITHUB_TOKEN;
+        if (!token) throw new SourceError("not_configured");
+        return { inventory: extensionInventoryKey(inventory.extensions), ...await readExtensionAdvisories(inventory.extensions, token) };
       }),
     ]);
     const expiresAt = new Date(Date.parse(checkedAt) + 365 * 24 * 60 * 60_000).toISOString();
