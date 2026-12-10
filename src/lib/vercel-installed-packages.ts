@@ -9,7 +9,6 @@ export const vigieInstalledTarget = {
 
 export const installedReportKey = "vercel:installed-packages:1:" + vigieInstalledTarget.remoteId;
 export const installedRoute = "/api/maintenance/installed-packages";
-export const installedFile = "generated/vercel-installed-packages.json";
 export const maxInstalledBytes = 512_000;
 const semver = /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/i;
 export const installedDeployment = z.object({
