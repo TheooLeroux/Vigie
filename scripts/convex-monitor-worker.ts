@@ -4,6 +4,7 @@ import { convexMonitorInterval, convexMonitorKey, convexTarget, type ConvexRepor
 import { readDatabaseSource, DatabaseSourceError } from "../src/lib/database-monitor";
 import { claimHostingObservation, hostingStorage, readCatalogReports } from "../src/lib/hosting-storage";
 import { postgresPool } from "../src/lib/storage";
+import { activeDatabaseLinkTargets } from "../src/lib/project-databases";
 import { railwayConnectionRequest } from "../src/lib/updates/providers";
 
 const key = convexMonitorKey;
@@ -31,9 +32,10 @@ const bindingQuery = `query ConvexProductionBindings($project:String!,$env:Strin
 async function main() {
   const db = await hostingStorage();
   const { projectId, railwayProjectId, environmentId, monitorId, frontendId } = convexTarget;
+  const shared = (await activeDatabaseLinkTargets()).has("convex:" + convexTarget.deployment);
   const rows = await db.prepare(`SELECT r.connection_id FROM railway_projects r JOIN projects p ON p.id=r.project_id
-    WHERE p.workspace='live' AND p.id=? AND json_extract(p.data,'$.lifecycle')='active'
-      AND r.remote_id=? AND r.missing_since IS NULL`).all(projectId, railwayProjectId) as { connection_id: string }[];
+    WHERE p.workspace='live' AND p.id=? AND (json_extract(p.data,'$.lifecycle')='active' OR ?=1)
+      AND r.remote_id=? AND r.missing_since IS NULL`).all(projectId, shared ? 1 : 0, railwayProjectId) as { connection_id: string }[];
   if (rows.length === 0) return;
   if (rows.length !== 1) throw new Error("Plusieurs connexions correspondent au projet Convex.");
   const release = await claimHostingObservation(key, convexMonitorInterval);

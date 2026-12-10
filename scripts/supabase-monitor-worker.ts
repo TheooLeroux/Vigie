@@ -7,6 +7,7 @@ import {
   type SupabaseBuild, type SupabaseInventory, type SupabaseReading, type SupabaseReport, type SupabaseTarget,
 } from "../src/lib/supabase-monitor";
 import { postgresPool } from "../src/lib/storage";
+import { activeDatabaseLinkTargets } from "../src/lib/project-databases";
 import { DatabaseSourceError, readDatabaseSource } from "../src/lib/database-monitor";
 import { readPgvectorAdvisories } from "../src/lib/pgvector-advisories";
 
@@ -118,7 +119,8 @@ async function main() {
   const db = await hostingStorage();
   const projects = await db.prepare("SELECT id FROM projects WHERE workspace='live'").all() as { id: string }[];
   const active = new Set(projects.map(({ id }) => id));
-  const targets = supabaseTargets.filter(target => target.projectIds.some(id => active.has(id)));
+  const linked = await activeDatabaseLinkTargets();
+  const targets = supabaseTargets.filter(target => target.projectIds.some(id => active.has(id)) || linked.has("supabase:" + target.ref));
   const results = await Promise.allSettled(targets.map(target => observeTarget(db, target)));
   for (const [index, result] of results.entries()) {
     if (result.status === "rejected") {

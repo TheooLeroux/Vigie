@@ -9,11 +9,11 @@ const statusLabels = {
   error: "Contrôle en erreur",
 };
 
-export function ProjectConvex({ report }: { report: ConvexReport | null }) {
+export function ProjectConvex({ report, title = "Convex" }: { report: ConvexReport | null; title?: string }) {
   const last = report?.api.lastSuccess;
   const stale = report && Date.now() - Date.parse(report.checkedAt) > 2 * convexMonitorInterval;
   return <section className="panel project-section" aria-label="Convex" data-service="convex">
-    <div className="panel-heading"><h3>Convex</h3></div>
+    <div className="panel-heading"><h3>{title}</h3></div>
     {!report ? <p>Premier relevé GitHub Actions en attente.</p> : <>
       {last && <p><strong>{last.value.deployment}</strong> · Production · {last.value.functionCount} fonctions référencées</p>}
       {last && <p>Version Convex {last.value.version ?? "à confirmer"} · Build {last.value.build ?? "à confirmer"}</p>}

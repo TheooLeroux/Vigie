@@ -3,7 +3,7 @@
 import type { RailwayState } from "@/lib/railway-types";
 import type { HostingDiscovery } from "@/lib/types";
 import type { VercelState } from "@/lib/vercel-types";
-import { ArrowLeft, Link2, Loader2, Search } from "lucide-react";
+import { Link2, Loader2, Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { EmptyState, Modal, ProviderBadge } from "./ui";
 
@@ -18,13 +18,11 @@ type Candidate = {
 export function ExistingProjectForm({
   request,
   onAdded,
-  onBack,
   onClose,
   onConnections,
 }: {
   request: (path: string, method?: string, payload?: unknown) => Promise<any>;
-  onAdded: (id: string, alreadyFollowed: boolean) => Promise<void>;
-  onBack: () => void;
+  onAdded: (id: string, alreadyFollowed: boolean, collectionQueued: boolean) => Promise<void>;
   onClose: () => void;
   onConnections: () => void;
 }) {
@@ -36,7 +34,7 @@ export function ExistingProjectForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [failures, setFailures] = useState<string[]>([]);
-  const [createdId, setCreatedId] = useState<string | null>(null);
+  const [created, setCreated] = useState<{ projectId: string; collectionQueued?: boolean } | null>(null);
   useEffect(() => {
     let alive = true;
     Promise.allSettled([
@@ -137,12 +135,9 @@ export function ExistingProjectForm({
     setBusy(true);
     setError("");
     try {
-      const id =
-        createdId ||
-        choice.projectId ||
-        (await request(choice.path, "POST", {})).projectId;
-      setCreatedId(id);
-      await onAdded(id, !!choice.projectId);
+      const result = created || (choice.projectId ? { projectId: choice.projectId } : await request(choice.path, "POST", {}));
+      setCreated(result);
+      await onAdded(result.projectId, !!choice.projectId, !!result.collectionQueued);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -151,7 +146,7 @@ export function ExistingProjectForm({
   }
   return (
     <Modal
-      title="Lier un projet existant"
+      title="Ajouter un projet"
       description="Choisissez un site détecté chez vos hébergeurs. Les projets déjà suivis ouvrent leur fiche."
       onClose={() => !busy && onClose()}
       wide
@@ -165,7 +160,7 @@ export function ExistingProjectForm({
               aria-label="Rechercher un projet hébergé"
               placeholder="Nom ou domaine…"
               value={query}
-              disabled={busy || !!createdId}
+              disabled={busy || !!created}
               onChange={(e) => {
                 setQuery(e.target.value);
                 setSelected("");
@@ -175,7 +170,7 @@ export function ExistingProjectForm({
           <select
             aria-label="Hébergeur du projet existant"
             value={provider}
-            disabled={busy || !!createdId}
+            disabled={busy || !!created}
             onChange={(e) => {
               setProvider(e.target.value);
               setSelected("");
@@ -211,7 +206,7 @@ export function ExistingProjectForm({
         ) : (
           <fieldset
             className="existing-project-list"
-            disabled={busy || !!createdId}
+            disabled={busy || !!created}
           >
             <legend className="sr-only">Projet à lier</legend>
             {filtered.map((item) => (
@@ -249,17 +244,14 @@ export function ExistingProjectForm({
         </p>
       )}
       <div className="modal-actions">
-        <button className="button secondary" disabled={busy} onClick={onBack}>
-          <ArrowLeft size={15} />
-          Retour
-        </button>
+        <button className="button secondary" disabled={busy} onClick={onClose}>Annuler</button>
         <button
           className="button primary"
           disabled={!choice || busy || loading}
           onClick={submit}
         >
           {busy ? <Loader2 size={15} className="spin" /> : <Link2 size={15} />}
-          {choice?.projectId ? "Ouvrir la fiche" : "Lier et ajouter au parc"}
+          {choice?.projectId ? "Ouvrir la fiche" : "Ajouter et lancer la collecte"}
         </button>
       </div>
     </Modal>

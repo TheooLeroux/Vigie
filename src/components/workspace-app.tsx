@@ -62,16 +62,12 @@ import {
   domain,
   EmptyState,
   formatDate,
-  Modal,
   OutLink,
   ProviderBadge,
   TechIcon,
 } from "./ui";
 import { ProjectVersions } from "./project-versions";
-import { ProjectSupabase } from "./project-supabase";
-import { ProjectNeon } from "./project-neon";
-import { ProjectRailwayPostgres } from "./project-railway-postgres";
-import { ProjectConvex } from "./project-convex";
+import { ProjectDatabases } from "./project-databases";
 import { ProjectVercelInstalled } from "./project-vercel-installed";
 import { ProjectRouting } from "./project-routing";
 import { ProjectAvailability } from "./fleet-observations";
@@ -93,8 +89,6 @@ const projectTabs = [
 type ProjectTab = (typeof projectTabs)[number]["id"];
 type Dialog =
   | "project"
-  | "manualProject"
-  | "existingProject"
   | "editProject"
   | "client"
   | "editClient"
@@ -765,10 +759,8 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                 </button>
               </div>
             )}
-            {detail.supabase?.map(({ ref, report }) => <ProjectSupabase key={ref} report={report} />)}
-            {detail.neon?.map(({ ref, report }) => <ProjectNeon key={ref} report={report} />)}
-            {detail.railwayPostgres !== undefined && <ProjectRailwayPostgres report={detail.railwayPostgres} />}
-            {detail.convex !== undefined && <ProjectConvex report={detail.convex} />}
+            <ProjectDatabases key={p.id} projectId={p.id} blocks={detail.databaseBlocks}
+              active={p.lifecycle === "active"} request={api} onRefresh={() => readDetail(p.id)} />
             {detail.vercelInstalled !== undefined && <ProjectVercelInstalled report={detail.vercelInstalled} />}
             <ProjectRouting report={detail.routing} />
             {detail.publicAvailability && <ProjectAvailability {...detail.publicAvailability} />}
@@ -1345,48 +1337,11 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
         </div>
       )}
       {dialog === "project" && (
-        <Modal
-          title="Ajouter un projet"
-          description="Comment souhaitez-vous ajouter ce projet au parc ?"
-          onClose={() => setDialog(null)}
-        >
-          <div className="project-choices">
-            <button onClick={() => setDialog("existingProject")}>
-              <span className="project-choice-icon">
-                <Link2 size={23} />
-              </span>
-              <span>
-                <strong>Lier un projet existant</strong>
-                <small>
-                  Retrouvez un site déjà hébergé sur o2switch, Vercel ou
-                  Railway.
-                </small>
-              </span>
-              <ChevronRight size={19} />
-            </button>
-            <button onClick={() => setDialog("manualProject")}>
-              <span className="project-choice-icon">
-                <Plus size={23} />
-              </span>
-              <span>
-                <strong>Créer un projet de zéro</strong>
-                <small>
-                  Créez une fiche pour un nouveau projet, puis complétez ses
-                  informations.
-                </small>
-              </span>
-              <ChevronRight size={19} />
-            </button>
-          </div>
-        </Modal>
-      )}
-      {dialog === "existingProject" && (
         <ExistingProjectForm
           request={api}
-          onBack={() => setDialog("project")}
           onClose={() => setDialog(null)}
           onConnections={() => go("connections")}
-          onAdded={async (id, alreadyFollowed) => {
+          onAdded={async (id, alreadyFollowed, collectionQueued) => {
             const clientId =
               view === "clients"
                 ? selectedClient
@@ -1398,33 +1353,9 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
             await refresh();
             setDialog(null);
             openProject(id);
-            notify("Projet ouvert dans votre parc.");
-          }}
-        />
-      )}
-      {dialog === "manualProject" && (
-        <ProjectForm
-          onBack={() => setDialog("project")}
-          clients={data?.clients || []}
-          defaultClientId={
-            view === "clients"
-              ? selectedClient || undefined
-              : unassignedOnly
-                ? undefined
-                : clientFilter || undefined
-          }
-          onCreateClient={async (input) => {
-            const client = await api("clients", "POST", input);
-            await refresh();
-            return client;
-          }}
-          onClose={() => setDialog(null)}
-          onSubmit={async (input) => {
-            const p = await api("projects", "POST", input);
-            setDialog(null);
-            await refresh();
-            openProject(p.id);
-            notify("Projet ajouté à votre parc.");
+            notify(alreadyFollowed ? "Projet ouvert dans votre parc." : collectionQueued
+              ? "Projet ajouté. Première collecte demandée."
+              : "Projet ajouté. Première collecte au prochain cycle automatique.");
           }}
         />
       )}

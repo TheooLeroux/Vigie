@@ -2,8 +2,8 @@ import { authFixture } from "./auth-fixture";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { GET, POST, PATCH } from "../src/app/api/[...path]/route";
-import { createClient, transaction, list, database } from "../src/lib/db";
-import { clientSchema } from "../src/lib/validation";
+import { createClient, createProject, transaction, list, database } from "../src/lib/db";
+import { clientSchema, createProjectSchema } from "../src/lib/validation";
 import { parseSiteList } from "../src/lib/site-list";
 import type { Client, Project } from "../src/lib/types";
 
@@ -28,7 +28,7 @@ async function call(
   });
 }
 
-test("clients : plusieurs sites, renommage, transfert, retrait et imports par nom", async () => {
+test("clients : plusieurs sites, renommage, transfert et retrait", async () => {
   let response = await call("POST", "clients", {
     name: "  Société   A ",
     email: "contact@example.com",
@@ -38,20 +38,16 @@ test("clients : plusieurs sites, renommage, transfert, retrait et imports par no
   assert.equal(client.name, "Société A");
   response = await call("POST", "clients", { name: "société a" });
   assert.equal(response.status, 409);
-  const first = await (
-    await call("POST", "projects", {
+  const first = await createProject("live", createProjectSchema.parse({
       name: "Vitrine",
       clientId: client.id,
       url: "https://vitrine.example",
-    })
-  ).json();
-  const second = await (
-    await call("POST", "projects", {
+    }));
+  const second = await createProject("live", createProjectSchema.parse({
       name: "Application",
       clientId: client.id,
       url: "https://app.example",
-    })
-  ).json();
+    }));
   assert.equal(first.clientId, client.id);
   assert.equal(second.clientId, client.id);
   response = await call("PATCH", `clients/${client.id}`, {
@@ -96,7 +92,7 @@ test("clients : plusieurs sites, renommage, transfert, retrait et imports par no
     name: "Refusé",
     clientId: outside.id,
   });
-  assert.equal(response.status, 404);
+  assert.equal(response.status, 410);
   response = await call("PATCH", `projects/${second.id}`, {
     clientId: outside.id,
   });
@@ -110,12 +106,9 @@ test("clients : plusieurs sites, renommage, transfert, retrait et imports par no
         .run(outside.id, first.id)),
     /périmètre/,
   );
-  response = await call("POST", "import/confirm", {
-    filename: "clients.csv",
-    content:
-      "name;url;client\nSite C;https://c.example;Société B\nSite D;https://d.example;société b",
-  });
-  assert.equal(response.status, 200);
+  for (const [name, clientName] of [["Site C", "Société B"], ["Site D", "société b"]]) {
+    await createProject("live", createProjectSchema.parse({ name, client: clientName }));
+  }
   assert.equal((await list<Client>("clients", "live")).length, 2);
   assert.equal(
     (await list<Project>("projects", "live")).filter((p) => p.clientId === other.id)

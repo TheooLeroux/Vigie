@@ -71,24 +71,20 @@ function FormError({ error }: { error: string }) {
 export function ProjectForm({
   project,
   clients,
-  defaultClientId,
   onCreateClient,
   onSubmit,
   onClose,
-  onBack,
 }: {
-  project?: Project;
+  project: Project;
   clients: Client[];
-  defaultClientId?: string;
   onCreateClient: (input: Record<string, unknown>) => Promise<Client>;
   onSubmit: Submit;
   onClose: () => void;
-  onBack?: () => void;
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [clientId, setClientId] = useState(
-    project?.clientId || defaultClientId || "",
+    project.clientId || "",
   );
   const [newClientName, setNewClientName] = useState("");
   const [localClients, setLocalClients] = useState<Client[]>([]);
@@ -131,26 +127,12 @@ export function ProjectForm({
   }
   return (
     <Modal
-      title={project ? "Modifier le projet" : "Créer un projet de zéro"}
-      description={
-        project
-          ? "Mettez à jour les informations de référence du projet."
-          : "Créez sa fiche dans Vigie. Vous pourrez ensuite rattacher son hébergement depuis Connexions."
-      }
+      title="Modifier le projet"
+      description="Mettez à jour les informations de référence du projet."
       onClose={() => !busy && onClose()}
       wide
     >
       <form onSubmit={submit}>
-        {onBack && (
-          <button
-            type="button"
-            className="text-button project-form-back"
-            disabled={busy}
-            onClick={onBack}
-          >
-            ← Changer de méthode
-          </button>
-        )}
         <div className="form-grid">
           <Field label="Nom du projet *">
             <input
@@ -232,45 +214,6 @@ export function ProjectForm({
               defaultValue={project?.tags.join(", ")}
             />
           </Field>
-          {!project && (
-            <>
-              <div className="form-divider span-2">
-                <span>Premier service · Production</span>
-              </div>
-              <Field label="Technologie">
-                <select name="technology" defaultValue="">
-                  <option value="">À identifier</option>
-                  {technologies.map((t) => (
-                    <option key={t}>{t}</option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Hébergeur">
-                <select name="provider" defaultValue="">
-                  <option value="">À renseigner</option>
-                  {providers.map((t) => (
-                    <option key={t}>{t}</option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Runtime déclaré">
-                <input name="runtime" placeholder="PHP, Node.js…" />
-              </Field>
-              <Field
-                label="Version déclarée"
-                hint="Une déclaration ne confirme pas la version en production."
-              >
-                <input name="version" placeholder="Ex. 24.14.0" />
-              </Field>
-              <Field label="Dépôt Git" span>
-                <input
-                  name="repository"
-                  type="url"
-                  placeholder="https://github.com/organisation/projet"
-                />
-              </Field>
-            </>
-          )}
           <Field
             label="Description et notes"
             span
@@ -289,7 +232,7 @@ export function ProjectForm({
         <Actions
           onClose={onClose}
           busy={busy}
-          label={project ? "Enregistrer les modifications" : "Créer le projet"}
+          label="Enregistrer les modifications"
         />
       </form>
     </Modal>
