@@ -12,6 +12,9 @@ import { mapConcurrent } from "./updates/planning";
 import { readRailwayDeploymentInstances, readRailwayInstance } from "./updates/providers";
 import { awaitRailwayCronInstance, railwayCronWaitBudget } from "./updates/railway-cron-window";
 import { readRailwayBinaryVersions, readRailwayContainerVersions, readRailwayImageVersions } from "./updates/railway-version-evidence";
+import type { RailwayPublication } from "./automatic-control-state";
+import type { UpdateTarget } from "./updates/types";
+import { observationIsFresh } from "./observation-freshness";
 
 const keyPrefix = "production:versions:railway:1:";
 const lifetime = 60 * 60_000;
@@ -71,12 +74,14 @@ type ContainerInventory = Awaited<ReturnType<typeof readRailwayContainerVersions
 type BinaryInventory = Awaited<ReturnType<typeof readRailwayBinaryVersions>>;
 type Binding = Pick<VersionTarget, "projectId" | "railwayProjectId" | "root" | "image" | "revision">;
 type CurrentReport = Binding & {
+  checkedAt: string;
   expiresAt: string;
   inventoryVersion?: number;
   cronSchedule?: string | null;
   nextCronRunAt?: string | null;
   deployments: {
     id: string;
+    status: string;
     image: string | null;
     imageDigest: string | null;
     imageInventory: ImageInventory | null;
@@ -85,6 +90,19 @@ type CurrentReport = Binding & {
     containerAt?: string;
   }[];
 };
+
+export async function readRailwayRuntimeNpm(target: UpdateTarget, publication: RailwayPublication) {
+  const key = keyPrefix + [target.connectionId, target.remoteId, target.environmentId].join(":");
+  const report = (await readCatalogReports<CurrentReport & { serviceId: string; environmentId: string }>([key])).get(key);
+  // An incomplete binary or OS inventory expires early. The independently complete npm read keeps its normal lifetime.
+  if (report?.inventoryVersion !== 2 || report.projectId !== target.projectId || report.serviceId !== target.remoteId ||
+    report.environmentId !== target.environmentId || (report.root || "").replace(/^\/+|\/+$/g, "") !== target.root ||
+    !observationIsFresh(report.checkedAt, lifetime) || report.deployments.length !== 1) return;
+  const [deployment] = report.deployments;
+  if (deployment.id !== publication.deploymentId || deployment.status !== "SUCCESS" || deployment.imageDigest !== publication.imageDigest ||
+    !deployment.instances?.length || deployment.instances.some(instance => instance.truncated || instance.nodePackages !== "read")) return;
+  return deployment.instances.flatMap(instance => instance.packages.filter(pkg => pkg.ecosystem === "npm"));
+}
 
 function missingNodePackages(instances: ContainerInventory, staticSite: boolean) {
   return !staticSite && instances.some(instance => instance.nodePackages === "missing" &&

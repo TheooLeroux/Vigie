@@ -33,6 +33,7 @@ import { scanVercelCra } from "./updates/vercel-cra";
 import { scanSourceSnapshot } from "./updates/source-snapshot";
 import { scanHostingSources } from "./updates/hosting-source-monitor";
 import { scanRailwaySources } from "./updates/railway-source-monitor";
+import { scanRailwayPublication } from "./updates/railway-publication-security";
 import { GitHubAccessError } from "./updates/github";
 import { railpackImageIdentity } from "./updates/railpack-image-report";
 import { minimalStaticWitnessId } from "./updates/minimal-static-migration";
@@ -218,6 +219,7 @@ async function scanSite(target: UpdateTarget, source: NonNullable<ReturnType<typ
 
 async function scanTargetSources(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers: typeof sourceReaders, observeNpmLock?: (lock: string) => void): Promise<ControlObservation> {
   if (source.image) return scanDeployedImage(source.image);
+  if (source.railwayPublication) return scanRailwayPublication(target, source.railwayPublication);
   if (source.hosting) return scanHostingSources(target);
   if (target.provider === "vercel" && source.deploymentId) {
     const host = staticSiteHosts.get(target.remoteId);

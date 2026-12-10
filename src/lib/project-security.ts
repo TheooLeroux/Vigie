@@ -129,6 +129,13 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
     return outcome("pending", "Aucun rapport automatique enregistré pour ce service.", "Attendre le prochain contrôle ou actualiser les relevés.");
   }
   if (!controlMatches(control, target, detail) || !automaticControlFresh(control)) return outcome("stale", "Le rapport a expiré, le déploiement a changé ou le relevé hébergeur doit être renouvelé.", "Actualiser les relevés et analyser le déploiement actuel.", last);
+  if (evidence?.railwayNpm && sourceFresh) {
+    const runtime = evidence.railwayNpm === "runtime";
+    return outcome("partial", runtime ? "Les versions relevées dans le conteneur actif ont été analysées." : "Le verrou de la publication Vigie a été analysé.", "", {
+      ...last, scope: runtime ? "Paquets npm observés dans le conteneur Railway actif" : "Dépendances verrouillées de la publication Vigie",
+      limitations: evidence.limitations, packages: evidence.packages,
+    });
+  }
   const managedNodeBranch = verifiedApexNodeBranch(target, detail, control);
   if (managedNodeBranch) return outcome("covered", "Les sources et le verrou des deux fonctions ont été vérifiés. Aucune dépendance npm n’a été identifiée.", "", {
     ...last, statusLabel: `Sources vérifiées · Node ${managedNodeBranch} géré par Vercel`,

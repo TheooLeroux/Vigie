@@ -2,7 +2,7 @@ import type { ProjectObservationDetail } from "./types";
 import type { UpdateCheck, UpdateTarget, UpdateState } from "./updates/types";
 import { railwayPublicationPending, railwayRuntimeDeployments } from "./railway-status";
 import { wordpressSecurityVersions } from "./updates/wordpress-security-key";
-import { deployedImageReference } from "./image-reference";
+import { deployedImageReference, normalizeImageDigest } from "./image-reference";
 import type { VercelDeployment } from "./vercel-types";
 import { deploymentObservationIsUsable, vercelProductionPending, vercelProductionPublished } from "./production-observation";
 import { controlInterval, observationIsFresh, wordpressObservationLifetime } from "./observation-freshness";
@@ -47,6 +47,7 @@ export type SecurityCoverageDetails = {
   lockVersions?: { name: string; version: string }[];
   observations?: string[];
   npmAudit?: import("./vercel-npm-audit").VercelNpmAudit;
+  railwayNpm?: "runtime" | "release-lock";
 };
 export type AutomaticControl = {
   incident?: import("./watch-incident").WatchIncident;
@@ -98,7 +99,10 @@ type ControlSource = {
   nextHost?: string;
   viteHost?: string;
   craHost?: string;
+  railwayPublication?: RailwayPublication;
 };
+
+export type RailwayPublication = { deploymentId: string; imageDigest: string };
 
 export function controlSource(target: UpdateTarget, detail: ProjectObservationDetail, now = Date.now()): ControlSource | null {
   const root = (value?: string | null) => (value || "").replace(/^\/+|\/+$/g, "");
@@ -147,6 +151,15 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
       image = reference;
       deployments = active.map(deployment => [deployment.id, reference]).sort((a, b) => a[0].localeCompare(b[0]));
       return { commit, image, identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments]) };
+    }
+    const deployment = active?.length === 1 ? active[0] : undefined;
+    const evidence = deployment?.evidence;
+    const digest = normalizeImageDigest(evidence?.imageDigest);
+    if (deployment?.status === "SUCCESS" && evidence && digest && !evidence.commit && !evidence.repository &&
+      target.repository && service?.repository === target.repository && root(evidence.rootDirectory) === target.root &&
+      root(service.rootDirectory) === target.root && target.npmDeploymentId === deployment.id) {
+      return { commit: null, deploymentId: deployment.id, railwayPublication: { deploymentId: deployment.id, imageDigest: digest },
+        identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, [[deployment.id, null, digest]]]) };
     }
     if (!active?.length || active.some(deployment => deployment.status !== "SUCCESS" || deployment.evidence?.repository !== target.repository || root(deployment.evidence?.rootDirectory) !== target.root)) return null;
     commit = active[0].evidence?.commit || null;
