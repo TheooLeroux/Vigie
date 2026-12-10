@@ -40,7 +40,7 @@ import { executeRailwayImage } from "./railway-image";
 import { recordCompletedImageControls } from "./image-control";
 import { assessmentResultIsSafe, finishAssessment, nodeAssessmentChanges } from "./assessment";
 import { recordAssessmentAfterUpdate } from "./assessment-after-update";
-import { imageSecurityCheck } from "./image-policy";
+import { imageImprovesSecurity, imageSecurityCheck, imageUpToDateMessage, verifiedImageNoChange } from "./image-policy";
 import { caddyConfig, caddyPinVersion, caddyVersionChange, railpackCaddyVersion, validateRailpackCaddy, validatedRailpackChange, verifyRailwayCaddy, type CaddyChange, type CaddyFingerprint } from "./railpack-caddy";
 import { planDebianFixes, verifyDebianFixes } from "./railpack-debian";
 import { cachedRailpackInventory } from "./railpack-image-control";
@@ -902,10 +902,13 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
           if (run.purpose === "assessment") {
             if (results.some(result => !assessmentResultIsSafe(result))) throw new ApiError("Le bilan préalable n’a pas produit de proposition vérifiable sans installation.", 422);
             if (targets[0].mode === "image") for (const result of results) {
+              if (verifiedImageNoChange(result)) continue;
               const before = result.checks?.find(check => check.tool === "Trivy" && check.phase === "before");
               const candidate = result.checks?.findLast(check => check.tool === "Trivy" && check.phase === "candidate");
               if (!before || !candidate || candidate.scope !== result.imageUpdate?.candidate) throw new ApiError("Le bilan image n’est pas lié à l’empreinte candidate analysée.", 422);
-              requireSecurityPass(imageSecurityCheck("candidate", candidate.scope, candidate.findings, before.findings));
+              const verified = imageSecurityCheck("candidate", candidate.scope, candidate.findings, before.findings);
+              requireSecurityPass(verified);
+              if (!imageImprovesSecurity(verified, before.findings)) throw new ApiError("Le bilan ne confirme pas d’amélioration de l’image candidate.", 422);
             } else requireZeroFinalFindings(results);
           } else requireZeroFinalFindings(results);
           if (results.some(result => result.stage !== "completed")) throw new ApiError("Le résultat final du service n’est pas confirmé.", 502);
@@ -957,7 +960,8 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
       const manualCount = run.results.reduce((count, result) => count + (result.manualUpdates?.length || 0), 0);
       run.message = manualCount ? `Mises à jour automatiques terminées. ${manualCount} composant(s) restent à traiter manuellement ; consultez les interventions restantes.` : run.results.some(result => result.warnings.length || result.checks?.some(check => check.status === "warning")) ? "Mise à jour terminée avec réserves. Consultez les contrôles dans les détails." : "Mise à jour terminée et déploiement vérifié.";
       const imageFindings = run.results.reduce((count, result) => count + (result.imageUpdate?.remainingFindings || 0), 0);
-      if (imageFindings) run.message += ` ${imageFindings} signalement(s) non classé(s) déjà présents dans les images restent à qualifier ; ils restent visibles dans le compteur de sécurité.`;
+      if (run.results.length && run.results.every(verifiedImageNoChange)) run.message = imageUpToDateMessage;
+      if (imageFindings) run.message += ` ${imageFindings} signalement(s) dans les images actives restent visibles dans le compteur de sécurité.`;
       if (run.results.some(result => remainingNpmFindings(result).length)) run.message += " Des failles npm restent à corriger. Le motif est indiqué pour chaque service concerné.";
       if (run.excludedTargets?.length) run.message += ` ${run.excludedTargets.length} service(s) non sélectionné(s) restent à traiter séparément ; seuls les services sélectionnés sont couverts par ce résultat.`;
       await log("live", "updates.completed", run.message, run.projectId);

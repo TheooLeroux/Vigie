@@ -1,5 +1,6 @@
 import { controlSource } from "../automatic-control-state";
 import type { ProjectObservationDetail } from "../types";
+import { verifiedImageNoChange } from "./image-policy";
 import { remainingNpmFindings, type UpdateResult, type UpdateRun, type UpdateState, type UpdateTarget } from "./types";
 
 export const assessmentInterval = 24 * 60 * 60_000;
@@ -54,6 +55,7 @@ export function nodeAssessmentChanges(target: UpdateTarget, before: Record<strin
 }
 
 export function assessmentResultIsSafe(result: UpdateResult) {
+  if (result.assessment?.changes.length === 0 && verifiedImageNoChange(result)) return true;
   const finalScans = new Map(result.checks?.filter(check => check.phase === "candidate" && ["OSV", "Trivy"].includes(check.tool)).map(check => [check.tool, check]));
   return result.stage === "completed" && !!result.assessment && !result.commit && !result.deploymentId && !result.backup
     && !!result.checks?.some(check => check.phase === "candidate")

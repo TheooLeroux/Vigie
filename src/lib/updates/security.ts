@@ -9,7 +9,7 @@ import { runCommand } from "./process";
 import { createHash } from "node:crypto";
 import type { SecurityFinding, UpdateCheck, UpdateResult } from "./types";
 import { wordpressBlockingMessage } from "./wordpress-blocking";
-import { verifiedImageResiduals } from "./image-policy";
+import { verifiedImageNoChange, verifiedImageResiduals } from "./image-policy";
 import { npmRiskReduction } from "./npm-risk";
 import { groupVulnerabilityReferences, severityOrder } from "../vulnerability-references";
 
@@ -120,6 +120,7 @@ export function requireZeroFinalFindings(results: UpdateResult[]) {
       if (!previous || check.phase !== "before" || previous.phase === "before") latest.set(check.tool, check);
     }
     for (const check of latest.values()) {
+      if (check.tool === "Trivy" && verifiedImageNoChange(result)) continue;
       if (verifiedImageResiduals(result, check)) continue;
       const baseline = result.checks?.findLast(item => item.tool === "OSV" && item.phase === "before")?.findings || [];
       const caddyBaseline = result.checks?.findLast(item => item.tool === "Trivy" && item.phase === "before")?.findings || [];

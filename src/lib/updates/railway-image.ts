@@ -10,8 +10,8 @@ import { deploymentEvidence } from "../connectors/railway-evidence";
 import { railwayUpdateRequest } from "./providers";
 import { runCommand } from "./process";
 import { scanDeployedImage } from "./image-monitor";
-import { resolveTailscaleImage, type ResolvedImage } from "./image-registry";
-import { imageSecurityCheck, requireImageTarget, tailscaleImage } from "./image-policy";
+import { resolveTailscaleCandidates, type ResolvedImage } from "./image-registry";
+import { imageImprovesSecurity, imageSecurityCheck, imageUpToDateMessage, requireImageTarget, tailscaleChannel, tailscaleImage } from "./image-policy";
 import { readTailscale, tailscaleProbePending } from "./tailscale-probe";
 import { verifyTailscaleAuthorization } from "./tailscale-auth";
 import { prepareSocksHealth, verifySocksHealth } from "./socks-health";
@@ -27,7 +27,7 @@ const variablesQuery = `query ImageVariables($projectId:String!,$serviceId:Strin
 const sourceUpdate = `mutation ImageSource($serviceId:String!,$environmentId:String!,$input:ServiceInstanceUpdateInput!){serviceInstanceUpdate(serviceId:$serviceId,environmentId:$environmentId,input:$input)}`;
 const deploy = `mutation ImageDeploy($serviceId:String!,$environmentId:String!){serviceInstanceDeployV2(serviceId:$serviceId,environmentId:$environmentId)}`;
 type Configuration = z.infer<typeof configSchema> & { variables: Record<string, string>; fingerprint: string; port: number };
-type Dependencies = { request: typeof railwayUpdateRequest; resolve: () => Promise<ResolvedImage>; scan: (reference: string) => Promise<SecurityFinding[]>; probe: typeof readTailscale; authorization: typeof verifyTailscaleAuthorization; networkPlan: typeof prepareSocksHealth; network: typeof verifySocksHealth; version: (reference: string) => Promise<string>; snapshot: typeof saveUpdateSnapshot; pause: (ms: number) => Promise<void> };
+type Dependencies = { request: typeof railwayUpdateRequest; candidates: (version: string) => AsyncIterable<ResolvedImage>; scan: (reference: string) => Promise<SecurityFinding[]>; probe: typeof readTailscale; authorization: typeof verifyTailscaleAuthorization; networkPlan: typeof prepareSocksHealth; network: typeof verifySocksHealth; version: (reference: string) => Promise<string>; snapshot: typeof saveUpdateSnapshot; pause: (ms: number) => Promise<void> };
 
 // Fingerprint secrets, never return or log them. Deployment-generated variables
 // are excluded; provider user variables, source-independent settings and volumes
@@ -63,10 +63,10 @@ export async function imageClientVersion(reference: string, execute = runCommand
 export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, result: UpdateResult, progress: Progress, supplied: Partial<Dependencies> = {}) {
   requireImageTarget(target);
   const cache = await mkdtemp(join(tmpdir(), "vigie-image-update-"));
-  const dependencies: Dependencies = { request: railwayUpdateRequest, resolve: resolveTailscaleImage, scan: async reference => (await scanDeployedImage(reference, runCommand, cache)).checks.flatMap(check => check.findings), probe: readTailscale, authorization: verifyTailscaleAuthorization, networkPlan: prepareSocksHealth, network: verifySocksHealth, version: imageClientVersion, snapshot: saveUpdateSnapshot, pause: ms => new Promise(resolve => setTimeout(resolve, ms)), ...supplied };
+  const dependencies: Dependencies = { request: railwayUpdateRequest, candidates: resolveTailscaleCandidates, scan: async reference => (await scanDeployedImage(reference, runCommand, cache)).checks.flatMap(check => check.findings), probe: readTailscale, authorization: verifyTailscaleAuthorization, networkPlan: prepareSocksHealth, network: verifySocksHealth, version: imageClientVersion, snapshot: saveUpdateSnapshot, pause: ms => new Promise(resolve => setTimeout(resolve, ms)), ...supplied };
   const ids = { serviceId: target.remoteId, environmentId: target.environmentId };
   result.checks ||= [];
-  async function record(check: ReturnType<typeof imageSecurityCheck>) { result.checks!.push(check); await progress(check.phase === "after" ? "verifying" : "checking", check.message); if (check.status === "blocked") throw new ApiError(check.message, 422); }
+  async function record(check: ReturnType<typeof imageSecurityCheck>) { result.checks!.push(check); await progress(check.phase === "after" ? "verifying" : "checking", check.message); if (check.phase === "after" && check.status === "blocked") throw new ApiError(check.message, 422); }
   async function ready(deploymentId: string, port: number, peer?: string) {
     for (let attempt = 0; ; attempt++) {
       try { return await dependencies.probe(target, deploymentId, port, peer); }
@@ -91,25 +91,57 @@ export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, 
     if (!networkBefore.length) throw new ApiError("Le témoin HTTP initial du proxy SOCKS n’est pas confirmé.", 422);
     await record({ tool: "Validation", phase: "before", scope: target.name, checkedAt: new Date().toISOString(), status: "passed", findings: [], message: `HTTP 200 et réponse JSON du témoin de santé vérifiés à travers le proxy SOCKS, depuis ${networkBefore.length} instance(s) consommatrice(s).` });
     result.previousDeploymentId = previousDeployment.id;
-    const baseline = await dependencies.scan(previous);
-    await record(imageSecurityCheck("before", previous, baseline));
-    const candidate = await dependencies.resolve();
-    const same = previousDigest === candidate.digest || previousDigest === candidate.indexDigest;
-    const findings = same ? baseline : await dependencies.scan(candidate.reference);
-    await record(imageSecurityCheck("candidate", candidate.reference, findings, baseline));
-    const version = same ? oldRuntime.version : await dependencies.version(candidate.reference);
-    if (!gte(version, oldRuntime.version)) throw new ApiError("L’image stable ferait reculer la version Tailscale. Remplacement refusé.", 422);
-    result.imageUpdate = { channel: candidate.channel, previous, candidate: candidate.reference, digest: candidate.digest, remainingFindings: result.checks.at(-1)!.findings.length, state: "ephemeral-socks", previousDevice: oldRuntime.device };
-    result.warnings.push("Proxy SOCKS sortant sans volume persistant : reconnexion avec les paramètres existants ; l’identité éphémère du client peut être renouvelée.");
+    const baselineCheck = imageSecurityCheck("before", previous, await dependencies.scan(previous));
+    await record(baselineCheck);
+    const baseline = baselineCheck.findings;
+    const seen = new Set([previousDigest]);
+    let selected: { image: ResolvedImage; version: string; check: ReturnType<typeof imageSecurityCheck> } | undefined;
+    for await (const image of dependencies.candidates(oldRuntime.version)) {
+      if (seen.has(image.digest) || seen.has(image.indexDigest)) continue;
+      seen.add(image.digest);
+      const check = imageSecurityCheck("candidate", image.reference, await dependencies.scan(image.reference), baseline);
+      if (!imageImprovesSecurity(check, baseline)) {
+        await record(check);
+        continue;
+      }
+      const version = await dependencies.version(image.reference);
+      if (image.version && version !== image.version) throw new ApiError("La version du binaire ne correspond pas au tag officiel de l’image.", 502);
+      if (!gte(version, oldRuntime.version)) continue;
+      await record(check);
+      selected = { image, version, check };
+      break;
+    }
+    async function assertStillCurrent() {
+      const latest = (await readConfiguration(target, dependencies.request));
+      const active = latest.serviceInstance.activeDeployments;
+      if (latest.fingerprint !== before.fingerprint || latest.serviceInstance.source.image !== target.image || active.length !== 1 ||
+          active[0].id !== previousDeployment.id || active[0].status !== "SUCCESS" || latest.serviceInstance.latestDeployment?.id !== previousDeployment.id ||
+          latest.serviceInstance.latestDeployment.status !== "SUCCESS" || normalizeImageDigest(deploymentEvidence(active[0].meta)?.imageDigest) !== previousDigest) {
+        throw new ApiError("La configuration ou l’image active a changé pendant l’analyse. Aucune image remplacée.", 409);
+      }
+    }
+    if (!selected) {
+      await assertStillCurrent();
+      result.imageUpdate = { channel: tailscaleChannel, previous, candidate: previous, digest: previousDigest, remainingFindings: baseline.length, state: "ephemeral-socks", noChange: true };
+      if (run.purpose === "assessment") finishAssessment(result, []);
+      result.stage = "completed";
+      result.message = imageUpToDateMessage;
+      await progress("checking", result.message);
+      return;
+    }
+    const { image: candidate, version, check } = selected;
+    if (process.env.VIGIE_EXPECTED_TAILSCALE_DIGEST && process.env.VIGIE_EXPECTED_TAILSCALE_DIGEST !== candidate.digest) {
+      throw new ApiError("L’image retenue diffère de l’empreinte attendue pour cette mise à jour.", 409);
+    }
+    result.imageUpdate = { channel: candidate.channel, previous, candidate: candidate.reference, digest: candidate.digest, remainingFindings: check.findings.length, state: "ephemeral-socks", previousDevice: oldRuntime.device };
+    result.warnings.push("Proxy SOCKS sortant sans volume persistant. La reconnexion utilise les paramètres existants et l’identité éphémère du client peut être renouvelée.");
     if (run.purpose === "assessment") {
-      const latest = await readConfiguration(target, dependencies.request);
-      if (latest.fingerprint !== before.fingerprint || latest.serviceInstance.source.image !== target.image || latest.serviceInstance.activeDeployments.length !== 1 || latest.serviceInstance.activeDeployments[0].id !== previousDeployment.id) throw new ApiError("La configuration a changé pendant le bilan. Proposition invalidée.", 409);
-      finishAssessment(result, same ? [] : [`Image stable Tailscale : ${oldRuntime.version} → ${version} (${candidate.digest.slice(0, 19)}…)`], "Image candidate analysée, version et réseau actuel contrôlés. La reconnexion de la candidate sera vérifiée lors du remplacement.");
+      await assertStillCurrent();
+      finishAssessment(result, [`Image stable Tailscale ${oldRuntime.version} → ${version} (${candidate.digest.slice(0, 19)}…)`], "Image candidate analysée, version et réseau actuel contrôlés. La reconnexion de la candidate sera vérifiée lors du remplacement.");
       return; // No authorization refresh, snapshot, source mutation or deployment.
     }
-    if (!same) await dependencies.authorization(before.variables);
-    const latest = await readConfiguration(target, dependencies.request);
-    if (latest.fingerprint !== before.fingerprint || latest.serviceInstance.source.image !== target.image || latest.serviceInstance.activeDeployments.length !== 1 || latest.serviceInstance.activeDeployments[0].id !== previousDeployment.id) throw new ApiError("La configuration a changé pendant l’analyse. Aucune image remplacée.", 409);
+    await dependencies.authorization(before.variables);
+    await assertStillCurrent();
     await dependencies.snapshot(run.id, target.id, { previous, source: current.source.image, fingerprint: before.fingerprint, previousDeploymentId: previousDeployment.id, runtime: oldRuntime, networkPlan, networkBefore, candidate, createdAt: new Date().toISOString() });
     async function waitFor(reference: string, expectedDigest: string, expectedDeployment: string) {
       for (let attempt = 0; attempt < 60; attempt++) {
@@ -127,33 +159,31 @@ export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, 
     }
     let published = false;
     try {
-      let deploymentId = previousDeployment.id;
-      if (!same) {
-        result.stage = "publishing"; await progress("publishing", "Remplacement de l’image Tailscale par l’empreinte analysée ; paramètres réseau conservés.");
-        published = true; // An API timeout can hide a successful write.
-        const changed = await dependencies.request(target, sourceUpdate, { ...ids, input: { source: { image: candidate.reference } } });
-        if (changed.serviceInstanceUpdate !== true) throw new ApiError("Railway n’a pas confirmé la nouvelle source image.", 502);
-        const deployed = await dependencies.request(target, deploy, ids);
-        if (!z.uuid().safeParse(deployed.serviceInstanceDeployV2).success) throw new ApiError("Railway n’a pas confirmé le lancement de l’image.", 502);
-        result.stage = "verifying"; await progress("verifying", "Contrôle de l’image active et de la reconnexion Tailscale.");
-        deploymentId = await waitFor(candidate.reference, candidate.digest, deployed.serviceInstanceDeployV2);
-      }
-      if (!same) result.deploymentId = deploymentId;
+      result.stage = "publishing"; await progress("publishing", "Remplacement de l’image Tailscale par l’empreinte analysée. Paramètres réseau conservés.");
+      published = true; // An API timeout can hide a successful write.
+      const changed = await dependencies.request(target, sourceUpdate, { ...ids, input: { source: { image: candidate.reference } } });
+      if (changed.serviceInstanceUpdate !== true) throw new ApiError("Railway n’a pas confirmé la nouvelle source image.", 502);
+      const deployed = await dependencies.request(target, deploy, ids);
+      if (!z.uuid().safeParse(deployed.serviceInstanceDeployV2).success) throw new ApiError("Railway n’a pas confirmé le lancement de l’image.", 502);
+      result.stage = "verifying"; await progress("verifying", "Contrôle de l’image active et de la reconnexion Tailscale.");
+      const deploymentId = await waitFor(candidate.reference, candidate.digest, deployed.serviceInstanceDeployV2);
+      result.deploymentId = deploymentId;
       const runtime = await ready(deploymentId, before.port, peer);
       if (runtime.version !== version) throw new ApiError("La version Tailscale active ne correspond pas à l’image testée.", 422);
       const finalScan = imageSecurityCheck("after", candidate.reference, await dependencies.scan(candidate.reference), baseline);
       await record(finalScan);
+      if (!imageImprovesSecurity(finalScan, baseline)) throw new ApiError("Le scan final ne confirme plus l’amélioration de l’image Tailscale.", 422);
       const networkChecks = await dependencies.network(networkPlan);
       if (!networkChecks.length) throw new ApiError("Aucune preuve HTTP à travers le proxy SOCKS n’a été obtenue.", 422);
       await record({ tool: "Validation", phase: "after", scope: target.name, checkedAt: new Date().toISOString(), status: "passed", findings: [], message: `HTTP 200 et réponse JSON du témoin de santé vérifiés à travers le proxy SOCKS, depuis ${networkChecks.length} instance(s) consommatrice(s).` });
       const recheck = await readConfiguration(target, dependencies.request);
-      if (recheck.fingerprint !== before.fingerprint || recheck.serviceInstance.source.image !== (same ? target.image : candidate.reference) || recheck.serviceInstance.latestDeployment?.id !== deploymentId || recheck.serviceInstance.latestDeployment.status !== "SUCCESS" || recheck.serviceInstance.activeDeployments.length !== 1 || recheck.serviceInstance.activeDeployments[0].id !== deploymentId || recheck.serviceInstance.activeDeployments[0].status !== "SUCCESS" || ![candidate.digest, candidate.indexDigest].includes(normalizeImageDigest(deploymentEvidence(recheck.serviceInstance.activeDeployments[0].meta)?.imageDigest) || "")) throw new ApiError("L’image ou les paramètres ont changé pendant les contrôles finaux.", 422);
+      if (recheck.fingerprint !== before.fingerprint || recheck.serviceInstance.source.image !== candidate.reference || recheck.serviceInstance.latestDeployment?.id !== deploymentId || recheck.serviceInstance.latestDeployment.status !== "SUCCESS" || recheck.serviceInstance.activeDeployments.length !== 1 || recheck.serviceInstance.activeDeployments[0].id !== deploymentId || recheck.serviceInstance.activeDeployments[0].status !== "SUCCESS" || normalizeImageDigest(deploymentEvidence(recheck.serviceInstance.activeDeployments[0].meta)?.imageDigest) !== candidate.digest) throw new ApiError("L’image ou les paramètres ont changé pendant les contrôles finaux.", 422);
       result.imageUpdate.verified = { deploymentId, digest: candidate.digest, version, device: runtime.device };
       result.imageUpdate.networkChecks = networkChecks;
       result.deploymentId = deploymentId;
       result.imageUpdate.remainingFindings = finalScan.findings.length;
       result.stage = "completed";
-      result.message = `${same ? "Image déjà à jour" : "Image mise à jour"} ; Tailscale ${version}, proxy SOCKS et réponse HTTP du témoin contrôlés.${result.imageUpdate.remainingFindings ? ` ${result.imageUpdate.remainingFindings} signalement(s) non classé(s) antérieur(s) restent à qualifier.` : " Aucun signalement dans l’image analysée."}`;
+      result.message = `Tailscale ${version} déployé. Proxy SOCKS et réponse HTTP du témoin contrôlés.${result.imageUpdate.remainingFindings ? ` ${result.imageUpdate.remainingFindings} signalement(s) restent visibles dans Sécurité.` : " Aucun signalement dans l’image analysée."}`;
       await progress("verifying", result.message);
     } catch (error) {
       if (published) {

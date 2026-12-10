@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { executeRailwayImage, qualifyTailscaleConfiguration, imageClientVersion } from "../src/lib/updates/railway-image";
 import { imageSecurityCheck, retainedImageFindings, tailscaleImage } from "../src/lib/updates/image-policy";
-import { resolveTailscaleImage } from "../src/lib/updates/image-registry";
+import { resolveTailscaleCandidates } from "../src/lib/updates/image-registry";
+import { assessmentResultIsSafe } from "../src/lib/updates/assessment";
 import { parseTailscaleProbe, tailscaleProbeCommand } from "../src/lib/updates/tailscale-probe";
 import { verifyTailscaleAuthorization } from "../src/lib/updates/tailscale-auth";
 import { requireZeroFinalFindings } from "../src/lib/updates/security";
@@ -52,8 +53,8 @@ function harness(options: { candidateFindings?: SecurityFinding[]; afterFindings
       }
       throw new Error("unexpected query");
     },
-    resolve: async () => ({ channel: "docker.io/tailscale/tailscale:stable", reference: newReference, digest: newDigest, indexDigest: "sha256:" + "c".repeat(64) }),
-    scan: async (reference: string) => { scans.push(reference); if (options.changedDuringScan && scans.length === 3) variables.TS_HOSTNAME = "changed-during-scan"; return scans.length === 1 ? [finding({ version: "0.50.0" }), finding({ version: "0.50.0", scope: "other-binary" })] : scans.length === 2 ? options.candidateFindings ?? [finding()] : options.afterFindings ?? [finding()]; },
+    candidates: async function* () { yield { channel: "docker.io/tailscale/tailscale:stable", reference: newReference, digest: newDigest, indexDigest: "sha256:" + "c".repeat(64) }; },
+    scan: async (reference: string) => { scans.push(reference); if (options.changedDuringScan && scans.length === 3) variables.TS_HOSTNAME = "changed-during-scan"; return scans.length === 1 ? [finding({ version: "0.50.0" }), finding({ version: "0.50.0", scope: "other-binary" }), finding({ id: "CVE-fixed", severity: "moderate" })] : scans.length === 2 ? options.candidateFindings ?? [finding()] : options.afterFindings ?? [finding()]; },
     probe: async (_target: UpdateTarget, id: string, port: number, peer?: string) => { probes.push(id); assert.equal(port, 1055); if (id === newDeployment && options.networkFailure) throw new Error("no network"); if (id === newDeployment && options.startupDelay && probes.length === 2) throw new ApiError("Le client Tailscale n’est pas connecté.", 422); if (probes.length > 1) assert.equal(peer, "100.65.1.2"); return { version: id === oldDeployment && !options.same ? "1.98.4" : id === rollbackDeployment ? "1.98.4" : "1.104.4", device: id === oldDeployment ? "old-device" : "new-device", addresses: ["100.65.3.4"], onlinePeers: ["100.65.1.2"] }; },
     version: async () => options.version || "1.104.4",
     authorization: async () => { if (options.authorizationFailure) throw new Error("authorization refused"); },
@@ -84,17 +85,24 @@ test("Bilan image : image stable analysée sans sauvegarde, autorisation, mutati
     assert.deepEqual(h.snapshots, []);
     assert.equal(h.probes.length, 1);
     assert.equal(h.result.deploymentId, undefined);
-    assert.ok(h.result.checks!.some(check => check.phase === "candidate"));
+    assert.equal(h.result.checks!.some(check => check.phase === "candidate"), !same);
+    assert.equal(assessmentResultIsSafe(h.result), true);
   }
 });
 
-test("Bilan image : une candidate vulnérable ou une configuration modifiée reste refusée", async () => {
-  for (const options of [{ candidateFindings: [finding({ severity: "high" })] }, { changedBefore: true }]) {
-    const h = harness(options); h.run.purpose = "assessment";
-    await assert.rejects(h.execute());
-    assert.equal(h.result.assessment, undefined);
-    assert.deepEqual(h.writes, []);
-  }
+test("Bilan image : une candidate aggravée donne un résultat neutre et une configuration modifiée interrompt le bilan", async () => {
+  const h = harness({ candidateFindings: [finding({ severity: "high" })] });
+  h.run.purpose = "assessment";
+  await h.execute();
+  assert.equal(assessmentResultIsSafe(h.result), true);
+  assert.equal(h.result.checks!.find(check => check.phase === "candidate")?.status, "blocked");
+  assert.equal(h.result.assessment?.changes.length, 0);
+  assert.deepEqual(h.writes, []);
+  const changed = harness({ changedBefore: true });
+  changed.run.purpose = "assessment";
+  await assert.rejects(changed.execute(), /a changé/);
+  assert.equal(changed.result.assessment, undefined);
+  assert.deepEqual(changed.writes, []);
 });
 
 test("Registre : contrôle du contenu de l’index et sélection explicite Linux amd64", async () => {
@@ -102,12 +110,25 @@ test("Registre : contrôle du contenu de l’index et sélection explicite Linux
   const indexDigest = "sha256:" + createHash("sha256").update(body).digest("hex");
   const transport = (async (url: any, init: any) => {
     assert.equal(init.redirect, "error");
+    if (String(url).includes("api.github.com")) return Response.json([
+      { tag_name: "v1.106.5", prerelease: true, draft: false },
+      { tag_name: "v1.106.3", prerelease: false, draft: false },
+      { tag_name: "v1.106.4", prerelease: false, draft: false },
+      { tag_name: "v1.98.3", prerelease: false, draft: false },
+    ]);
     if (String(url).includes("auth.docker.io")) return Response.json({ token: "fixture-registry-token" });
     assert.equal(init.headers.Authorization, "Bearer fixture-registry-token");
+    if (String(url).endsWith("v1.106.3")) return new Response(null, { status: 404 });
     return new Response(body, { headers: { "docker-content-digest": indexDigest } });
   }) as typeof fetch;
-  assert.deepEqual(await resolveTailscaleImage(transport), { channel: "docker.io/tailscale/tailscale:stable", reference: newReference, digest: newDigest, indexDigest });
-  await assert.rejects(resolveTailscaleImage((async (url: any) => String(url).includes("auth.docker.io") ? Response.json({ token: "fixture" }) : new Response(body, { headers: { "docker-content-digest": oldDigest } })) as typeof fetch), /empreinte/);
+  const images = await Array.fromAsync(resolveTailscaleCandidates("1.104.4", transport));
+  assert.deepEqual(images, [
+    { channel: "docker.io/tailscale/tailscale:v1.106.4", version: "1.106.4", reference: newReference, digest: newDigest, indexDigest },
+    { channel: "docker.io/tailscale/tailscale:stable", reference: newReference, digest: newDigest, indexDigest },
+  ]);
+  const corrupt = (async (url: any, init: any) => String(url).includes("/manifests/")
+    ? new Response(body, { headers: { "docker-content-digest": oldDigest } }) : transport(url, init)) as typeof fetch;
+  await assert.rejects(Array.fromAsync(resolveTailscaleCandidates("1.104.4", corrupt)), /empreinte/);
 });
 
 test("Image : suppression des doublons entre binaires, sans masquer les alertes résiduelles ni desserrer la politique Node", () => {
@@ -120,6 +141,10 @@ test("Image : suppression des doublons entre binaires, sans masquer les alertes 
   assert.deepEqual(blocked.blockers, [zlib]);
   for (const patch of [{ id: "CVE-new" }, { package: "other-lib" }, { severity: "low" as const }, { kind: "supply-chain" as const }]) assert.equal(retainedImageFindings([finding(patch)], before), false);
   assert.equal(retainedImageFindings([finding(), finding({ version: "0.61.0" })], before), false, "ne pas multiplier les composants affectés par la même alerte");
+  const known = finding({ severity: "high", packageManager: "apk", aliases: ["GHSA-existing"] });
+  assert.equal(retainedImageFindings([{ ...known, id: "ghsa-existing", aliases: [], severity: "moderate" }], [known]), true);
+  assert.equal(retainedImageFindings([{ ...known, severity: "critical" }], [known]), false);
+  assert.equal(retainedImageFindings([{ ...known, packageManager: "apt" }], [known]), false);
   assert.throws(() => requireZeroFinalFindings([{ targetId: target.id, name: "Node", stage: "completed", message: "", warnings: [], checks: [{ ...check, phase: "after" }] }]), /Publication arrêtée/);
 });
 
@@ -180,9 +205,22 @@ test("Exécution : image figée remplacée, réseau vérifié, scan final et ré
   assert.throws(() => requireZeroFinalFindings([noHttp]), "une validation sans preuve HTTP ne permet pas l’exception image");
 });
 
-for (const [name, options] of Object.entries({ nouvelleAlerte: { candidateFindings: [finding({ id: "CVE-new" })] }, severite: { candidateFindings: [finding({ severity: "high" as const })] }, configuration: { changedBefore: true }, autorisation: { authorizationFailure: true }, reculVersion: { version: "1.90.0" } })) {
+for (const [name, options] of Object.entries({ configuration: { changedBefore: true }, autorisation: { authorizationFailure: true } })) {
   test(`Prépublication : ${name} interdit tout remplacement`, async () => { const h = harness(options); await assert.rejects(h.execute()); assert.equal(h.writes.length, 0); assert.equal(h.result.deploymentId, undefined); });
 }
+test("Une candidate non admissible produit un statut neutre sans publication et conserve le scan actif", async () => {
+  for (const options of [{ candidateFindings: [finding({ id: "CVE-new" })] }, { candidateFindings: [finding({ severity: "high" as const })] }, { version: "1.90.0" }]) {
+    const h = harness(options);
+    await h.execute();
+    assert.equal(h.result.stage, "completed");
+    assert.match(h.result.message, /À jour au mieux/);
+    assert.equal(h.result.imageUpdate?.remainingFindings, 2);
+    assert.equal(h.result.checks?.find(check => check.tool === "Trivy" && check.phase === "before")?.findings.length, 2);
+    assert.deepEqual(h.writes, []);
+    assert.deepEqual(h.snapshots, []);
+    assert.doesNotThrow(() => requireZeroFinalFindings([h.result]));
+  }
+});
 
 test("Récupération : échec réseau ou nouvelle alerte finale restaure l’empreinte précédente et vérifie la reconnexion", async () => {
   for (const options of [{ networkFailure: true }, { httpFailure: true }, { afterFindings: [finding({ id: "CVE-just-published" })] }]) {
@@ -198,7 +236,7 @@ test("Récupération : une modification concurrente bloque le retour automatique
 });
 
 test("Image identique : contrôle réseau et scan renouvelés sans redéploiement", async () => {
-  const h = harness({ same: true }); await h.execute(); assert.equal(h.writes.length, 0); assert.equal(h.result.deploymentId, oldDeployment); assert.equal(h.result.stage, "completed"); assert.equal(h.scans.length, 2);
+  const h = harness({ same: true }); await h.execute(); assert.equal(h.writes.length, 0); assert.equal(h.result.previousDeploymentId, oldDeployment); assert.equal(h.result.deploymentId, undefined); assert.equal(h.result.stage, "completed"); assert.equal(h.scans.length, 1);
 });
 
 test("Validation : tolérance bornée au démarrage et prise en charge des empreintes Railway sans préfixe", async () => {
@@ -218,6 +256,22 @@ test("Compteur : le nouveau scan est lié au digest actif ; aucune preuve réuti
   const health = projectHealth(detail, { enabled: true, targets: [target], runs: [{ ...h.run, results: [h.result] }], automaticControls: [control] });
   assert.equal(health.securityEvidence.length, 1);
   service.activeDeployments[0].evidence!.imageDigest = oldDigest;
+  assert.equal(completedImageControl(target, h.result, detail), null);
+});
+
+test("À jour au mieux : le compteur reprend le scan de l’instance active, jamais celui de l’image écartée", async () => {
+  const h = harness({ candidateFindings: [finding({ id: "CVE-new" })] });
+  await h.execute();
+  const detail = healthFixture(), service = detail.railway![0].services[0];
+  detail.railway![0].observedAt = new Date().toISOString();
+  Object.assign(service, { id: target.remoteId, environmentId: target.environmentId, image: oldReference, repository: null });
+  service.activeDeployments[0].id = oldDeployment;
+  service.activeDeployments[0].evidence!.imageDigest = oldDigest;
+  const control = completedImageControl(target, h.result, detail);
+  assert.ok(control);
+  assert.equal(control.checks[0].phase, "before");
+  assert.deepEqual(control.checks[0].findings.map(item => item.id), ["CVE-old", "CVE-fixed"]);
+  service.activeDeployments[0].id = newDeployment;
   assert.equal(completedImageControl(target, h.result, detail), null);
 });
 
