@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { ApiError } from "../http";
 import { tailscaleChannel } from "./image-policy";
 
@@ -23,4 +24,71 @@ export async function resolveTailscaleImage(transport: typeof fetch = fetch): Pr
   if (!platforms.some((item: any) => item.platform.architecture === "amd64") || platforms.some((item: any) => !digestPattern.test(item.digest))) throw new ApiError("L’image stable ne fournit pas les plateformes Linux attendues.", 502);
   const selected = platforms.find((item: any) => item.platform.architecture === "amd64").digest as string;
   return { channel: tailscaleChannel, reference: `docker.io/tailscale/tailscale@${selected}`, digest: selected, indexDigest: digest };
+}
+
+const postgresRepository = "railwayapp-templates/postgres-ssl";
+const manifestTypes = [
+  "application/vnd.oci.image.index.v1+json",
+  "application/vnd.docker.distribution.manifest.list.v2+json",
+  "application/vnd.oci.image.manifest.v1+json",
+  "application/vnd.docker.distribution.manifest.v2+json",
+].join(", ");
+const descriptor = z.object({ digest: z.string().regex(digestPattern) });
+const index = z.object({ manifests: z.array(descriptor.extend({
+  platform: z.object({ os: z.string(), architecture: z.string() }).optional(),
+})).min(1).max(16) });
+const manifest = z.object({ config: descriptor });
+const imageConfig = z.object({
+  os: z.literal("linux"), architecture: z.enum(["amd64", "arm64"]),
+  config: z.object({ Env: z.array(z.string()) }),
+});
+
+export async function readRailwayPostgresImage(digest: string, transport: typeof fetch = fetch) {
+  if (!digestPattern.test(digest)) throw new ApiError("Empreinte PostgreSQL Railway invalide.", 502);
+  const registry = "https://ghcr.io";
+  const tokenUrl = new URL("/token", registry);
+  tokenUrl.searchParams.set("service", "ghcr.io");
+  tokenUrl.searchParams.set("scope", "repository:" + postgresRepository + ":pull");
+  const authentication = await transport(tokenUrl, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+  const { token } = z.object({ token: z.string().min(1).max(16_000) }).parse(JSON.parse((await bounded(authentication)).toString("utf8")));
+
+  async function read(kind: "manifests" | "blobs", reference: string): Promise<unknown> {
+    const signal = AbortSignal.timeout(12_000);
+    let response = await transport(new URL(`/v2/${postgresRepository}/${kind}/${reference}`, registry), {
+      headers: { Authorization: `Bearer ${token}`, Accept: manifestTypes }, redirect: "manual", signal,
+    });
+    if (kind === "blobs" && [302, 307].includes(response.status)) {
+      const cdn = URL.parse(response.headers.get("location") ?? "");
+      if (!cdn || cdn.protocol !== "https:" || !cdn.hostname.endsWith(".githubusercontent.com") ||
+          cdn.username || cdn.password || cdn.port) {
+        throw new ApiError("Stockage du registre PostgreSQL Railway inattendu.", 502);
+      }
+      await response.body?.cancel();
+      response = await transport(cdn, { redirect: "error", signal });
+    }
+    const bytes = await bounded(response);
+    if ("sha256:" + createHash("sha256").update(bytes).digest("hex") !== reference) {
+      throw new ApiError("L’empreinte de l’image PostgreSQL Railway ne correspond pas.", 502);
+    }
+    return JSON.parse(bytes.toString("utf8"));
+  }
+
+  const root = await read("manifests", digest);
+  const platformIndex = index.safeParse(root);
+  const manifests = platformIndex.success ? await Promise.all(platformIndex.data.manifests
+    .filter(({ platform }) => platform?.os === "linux" && ["amd64", "arm64"].includes(platform.architecture))
+    .map(item => read("manifests", item.digest))) : [root];
+  const builds = new Set(await Promise.all(manifests.map(async raw => {
+    const { config } = manifest.parse(raw);
+    const image = imageConfig.parse(await read("blobs", config.digest));
+    const builds = image.config.Env.filter(value => value.startsWith("PG_VERSION="));
+    const build = builds.length === 1 ? builds[0].slice("PG_VERSION=".length) : "";
+    if (!/^\d{2}\.\d+-[a-zA-Z0-9.+~:-]+$/.test(build)) {
+      throw new ApiError("Build PostgreSQL Railway non reconnu.", 502);
+    }
+    return build;
+  })));
+  if (builds.size !== 1) throw new ApiError("Les plateformes Linux ne donnent pas un build PostgreSQL commun.", 502);
+  const [build] = builds;
+  return { version: build.split("-")[0], build };
 }
