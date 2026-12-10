@@ -161,9 +161,17 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
     const scope = { teamId, projectId: key.remoteId, productionId: remote.production!.id, commit: remote.production!.commit! };
     const api = vercelPreviewApi(token, teamId);
+    const providerProject = await api("/v9/projects/" + key.remoteId);
+    const live = providerProject.targets?.production;
+    if (live?.id !== scope.productionId && live?.meta?.githubCommitSha === scope.commit) scope.productionId = live.id;
     const [source, bundle] = await Promise.all([confirmedSource(scope, api), readFile(join(process.cwd(), "generated/vercel-worker.b64"), "utf8")]);
     if (!bundle.length || bundle.length > 60_000) throw new ApiError("Programme de qualification indisponible.", 503);
-    const active = existing?.state === "ready" && existing.deploymentId === scope.productionId && existing.commit === scope.commit && existing.lockDigest ? existing : undefined;
+    let active = existing?.state === "ready" && existing.commit === scope.commit && existing.lockDigest ? existing : undefined;
+    if (active && active.deploymentId !== scope.productionId) {
+      const events = await api("/v3/deployments/" + scope.productionId + "/events?direction=backward&limit=1000");
+      const lines = Array.isArray(events) ? events.map(e => String(e.text ?? e.payload?.text ?? "").trim()) : [];
+      if (!lines.includes("VIGIE_NPM_OK") || !lines.includes("VIGIE_NPM_LOCK " + active.lockDigest)) active = undefined;
+    }
     const baseline = !plan && active?.changes?.length ? {
       commit: scope.commit, productionId: scope.productionId,
       versions: Object.fromEntries(active.changes.map(p => [p.name, p.to])),
