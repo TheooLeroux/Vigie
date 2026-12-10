@@ -22,6 +22,29 @@ const collectionKey = `COALESCE(
   'event:' || id
 )`;
 
+function unresolvedServiceControl() {
+  const recovery = "json_extract(recovered.data,'$.detail')";
+  const failure = "json_extract(activity.data,'$.detail')";
+  const matchingService = [
+    ["Contrôle rétabli sur ", "."],
+    ["Sources de ", " à nouveau lisibles. Analyse de sécurité limitée."],
+  ].map(([start, end]) => {
+    const name = `SUBSTR(${recovery}, ${start.length + 1}, LENGTH(${recovery}) - ${start.length + end.length})`;
+    const prefix = `('Contrôle impossible sur ' || ${name} || ' : ')`;
+    return `(LENGTH(${recovery}) > ${start.length + end.length}
+      AND SUBSTR(${recovery}, 1, ${start.length}) = '${start}'
+      AND SUBSTR(${recovery}, LENGTH(${recovery}) - ${end.length - 1}) = '${end}'
+      AND SUBSTR(${failure}, 1, LENGTH(${prefix})) = ${prefix})`;
+  }).join(" OR ");
+  return `(${actionCode}<>'hosting.control_failed' OR NOT EXISTS (
+    SELECT 1 FROM activity recovered WHERE recovered.workspace=activity.workspace
+    AND recovered.project_id=activity.project_id
+    AND json_extract(recovered.data,'$.action')='hosting.control_recovered'
+    AND json_extract(recovered.data,'$.createdAt')>json_extract(activity.data,'$.createdAt')
+    AND (${matchingService})
+  ))`;
+}
+
 function incidentEntryKey() {
   const postgres = isPostgres();
   const day = postgres ? `to_char(CAST(${createdAt} AS timestamptz) AT TIME ZONE 'Europe/Paris', 'YYYY-MM-DD')` : `activity_paris_day(${createdAt})`;
@@ -33,10 +56,11 @@ function incidentEntryKey() {
   return `CASE WHEN ${actionCode} IN (${repeatable}) THEN ${key} ELSE 'event:' || id END`;
 }
 
-export async function activityPage(raw: unknown, workspace: Workspace) {
-  const filters = filtersSchema.parse(raw), where = ["workspace=?", visibleActivity], args: (string | number)[] = [workspace];
+async function activitySelection(filters: z.infer<typeof filtersSchema>, workspace: Workspace) {
+  const where = ["workspace=?", visibleActivity], args: string[] = [workspace];
   if (filters.projectId) { await requireProject(filters.projectId, workspace); where.push("project_id=?"); args.push(filters.projectId); }
   if (filters.view === "focus") {
+    where.push("json_extract(data,'$.focusClearedAt') IS NULL");
     where.push(`(
       ${action} = '${assessmentChangeActivity}'
       OR ${action} LIKE '%.failed'
@@ -46,6 +70,7 @@ export async function activityPage(raw: unknown, workspace: Workspace) {
         AND ${activityDetail} LIKE '%, % échec(s), %'
         AND ${activityDetail} NOT LIKE '%, 0 échec(s), %')
     )`);
+    where.push(unresolvedServiceControl());
   }
   if (filters.query) {
     const text = ["json_extract(data,'$.projectName')", activityDetail, "json_extract(data,'$.actorName')", "json_extract(data,'$.action')"]
@@ -63,7 +88,28 @@ export async function activityPage(raw: unknown, workspace: Workspace) {
     const hour = Number(new Intl.DateTimeFormat("en", { timeZone: "Europe/Paris", hour: "2-digit", hourCycle: "h23" }).format(date));
     where.push(`${createdAt}>=?`); args.push(new Date(date.getTime() - hour * 3_600_000).toISOString());
   }
-  const clause = where.join(" AND ");
+  return { clause: where.join(" AND "), args };
+}
+
+const clearSchema = filtersSchema.omit({ page: true, view: true }).extend({ seenAt: z.iso.datetime() }).strict();
+
+export async function clearActivityFocus(raw: unknown, workspace: Workspace) {
+  const { seenAt, ...filters } = clearSchema.parse(raw);
+  const { clause, args } = await activitySelection({ ...filters, view: "focus", page: 0 }, workspace);
+  const postgres = isPostgres();
+  const updated = postgres
+    ? "CAST(data::jsonb || jsonb_build_object('focusClearedAt', CAST(? AS text)) AS text)"
+    : "json_set(data,'$.focusClearedAt',?)";
+  const before = postgres ? `CAST(${createdAt} AS timestamptz) < CAST(? AS timestamptz)` : `julianday(${createdAt}) < julianday(?)`;
+  const result = await database().prepare(`UPDATE activity SET data=${updated} WHERE ${clause} AND ${before}`)
+    .run(seenAt, ...args, seenAt);
+  return { cleared: result.changes };
+}
+
+export async function activityPage(raw: unknown, workspace: Workspace) {
+  const seenAt = new Date().toISOString();
+  const filters = filtersSchema.parse(raw);
+  const { clause, args } = await activitySelection(filters, workspace);
   const entryKey = filters.view === "focus" ? incidentEntryKey() : filters.view === "complete" ? collectionKey : null;
   const db = database();
   const count = await db.prepare(`SELECT COUNT(${entryKey ? `DISTINCT ${entryKey}` : "*"}) AS total FROM activity WHERE ${clause}`)
@@ -86,5 +132,5 @@ export async function activityPage(raw: unknown, workspace: Workspace) {
     ORDER BY ${createdAt} DESC, id DESC LIMIT ? OFFSET ?
   `;
   const rows = await db.prepare(pageSql).all(...args, pageSize, page * pageSize) as Parameters<typeof readActivity>[0][];
-  return { items: rows.map(readActivity), total, page, pageSize };
+  return { items: rows.map(readActivity), total, page, pageSize, seenAt };
 }

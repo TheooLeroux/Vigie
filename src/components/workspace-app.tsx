@@ -13,7 +13,6 @@ import {
   ArrowLeft,
   Building2,
   Check,
-  CheckCheck,
   ChevronDown,
   ChevronRight,
   Database,
@@ -240,8 +239,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
   const [dialog, setDialog] = useState<Dialog>(null),
     [editService, setEditService] = useState<Service | undefined>(),
     [mobileNav, setMobileNav] = useState(false),
-    [toast, setToast] = useState(""),
-    [actionBusy, setActionBusy] = useState(false);
+    [toast, setToast] = useState("");
   const [projectSearch, setProjectSearch] = useState<HostedProjectSearch>();
   const [connectionSearch, setConnectionSearch] = useState<HostedProjectSearch>();
   const searchRef = useRef<HTMLInputElement>(null);
@@ -938,44 +936,6 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
             onProject={openProject}
             scoped
           />
-          <section className="panel project-review">
-            <div>
-              <h2>Revue de la fiche</h2>
-              <p>Validation manuelle des informations du projet.</p>
-            </div>
-            <div className="review-value">
-              <small>Dernière revue manuelle</small>
-              <strong>
-                {p.reviewedAt ? formatDate(p.reviewedAt) : "Pas encore relue"}
-              </strong>
-            </div>
-            <button
-              className="button secondary"
-              disabled={actionBusy}
-              onClick={async () => {
-                setActionBusy(true);
-                try {
-                  await mutate(
-                    `projects/${p.id}/review`,
-                    "POST",
-                    {},
-                    "Revue de la documentation enregistrée.",
-                  );
-                } catch (e) {
-                  notify((e as Error).message);
-                } finally {
-                  setActionBusy(false);
-                }
-              }}
-            >
-              {actionBusy ? (
-                <Loader2 size={15} className="spin" />
-              ) : (
-                <CheckCheck size={15} />
-              )}
-              Marquer comme relue
-            </button>
-          </section>
         </div>
       </>
     );

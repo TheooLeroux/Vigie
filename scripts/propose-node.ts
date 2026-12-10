@@ -14,6 +14,7 @@ import { hash, ProposalJournal, propose } from "../src/lib/updates/npm-proposal"
 import { command, inspectFiles, npmActions } from "./npm-proposal-runner";
 import { publishNpmProposal } from "../src/lib/updates/npm-publication";
 import { DatabaseCheckError } from "../src/lib/updates/database-check";
+import { DeploymentFailed } from "../src/lib/updates/providers";
 import { activeNpmReleaseSource } from "../src/lib/updates/npm-release-source";
 import { randomUUID } from "node:crypto";
 import { awaitProductionUpdate, startProductionUpdate } from "../src/lib/updates/preview-service";
@@ -392,6 +393,11 @@ async function main() {
 main().catch((error) => {
   if (error instanceof DatabaseCheckError) {
     console.log(JSON.stringify({ blockedDatabaseCheck: error.check }));
+    process.exitCode = 2;
+    return;
+  }
+  if (error instanceof DeploymentFailed) {
+    console.log(JSON.stringify({ publicationFailed: true }));
     process.exitCode = 2;
     return;
   }

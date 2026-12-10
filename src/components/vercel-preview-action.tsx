@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import type { PreviewRun, PreviewTarget } from "@/lib/updates/preview-targets";
+import { ProjectActionButton } from "./project-action-button";
 
 type Request = (path: string, method?: string, payload?: unknown) => Promise<any>;
 export function VercelPreviewAction({ projectId, target, request, multiple }: {
@@ -42,8 +43,8 @@ export function VercelPreviewAction({ projectId, target, request, multiple }: {
   return <div className="record-secondary">
     {multiple && <strong>{target.name}</strong>}
     {target.reason ? <span className="project-action-unavailable">{target.reason}</span> :
-      <button type="button" className="button secondary small" disabled={busy || pending} onClick={() => void start()}
-        aria-label={`Mettre à jour ${target.name} en production`}>{busy || pending ? "Mise à jour en cours…" : "Mettre à jour en production"}</button>}
+      <ProjectActionButton target={`${target.name} en production`} disabled={busy || pending} spinning={busy || pending}
+        label={busy || pending ? "Mise à jour en cours…" : undefined} onClick={start} />}
     {run && <div role="status"><small>{run.environment === "production" ? "Production" : "Préproduction"} du {new Date(run.startedAt).toLocaleString("fr-FR")} · {run.commit.slice(0, 7)}<br />{run.state === "ready" && run.environment === "production" && run.lockDigest ? "Mise à jour publiée par Vercel." : run.message}</small>
       {run.url && <div><a href={run.url} target="_blank" rel="noreferrer">Ouvrir le déploiement</a></div>}
       {!!run.changes?.length && <details><summary>{changed}/{run.changes.length} dépendances directes mises à jour</summary>
