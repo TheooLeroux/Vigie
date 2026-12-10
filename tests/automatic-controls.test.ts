@@ -71,6 +71,23 @@ test("Une publication Railway Vigie sans commit rattache le relevé npm à son d
     },
   });
   assert.equal(lock.securityCoverage?.railwayNpm, "release-lock");
+  const build = { deploymentId: deployment.id, imageDigest: publication.imageDigest, manifest: {
+    schema: "vigie-railway-installed-v1" as const, manager: "npm" as const, requestId: randomUUID(), lockHash: "e".repeat(64),
+    managerVersion: "11.0.0", nodeVersion: "26.13.0", builtAt: healthCheck().checkedAt, installedCount: 1,
+    packages: [{ name: "library", version: "1.0.0", instances: 1 }],
+  } };
+  const fromBuild = await scanRailwayPublication(target, publication, { ...readers,
+    release: async () => ({ ...release, buildRequestId: build.manifest.requestId }), runtime: async () => undefined,
+    build: async (_target, deploy, digest) => {
+      assert.equal(deploy, deployment.id);
+      assert.equal(digest, publication.imageDigest);
+      return build;
+    },
+  });
+  assert.equal(fromBuild.securityCoverage?.railwayNpm, "build");
+  assert.equal(fromBuild.checks[0].findings[0].usage, "unknown");
+  const buildState = { ...state, automaticControls: [{ ...report, ...fromBuild, identity: source.identity }] };
+  assert.equal(projectSecurity(detail, buildState).services[0].scope, "Paquets npm installés lors du build Railway");
   await assert.rejects(scanRailwayPublication(target, publication, { ...readers, release: async () => undefined }), /reçu de publication/);
   evidence.imageDigest = "sha256:" + "c".repeat(64);
   assert.notEqual(controlSource(target, detail)?.identity, source.identity);

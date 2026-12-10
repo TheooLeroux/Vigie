@@ -5,11 +5,15 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { fingerprint, hash, ProposalJournal } from "../src/lib/updates/npm-proposal";
 import { publishNpmProposal } from "../src/lib/updates/npm-publication";
 import { pinHostedManifest } from "../src/lib/updates/hosted-npm-plan";
 import { projectDatabaseCheck } from "../src/lib/updates/database-check";
+import { captureRailwayNpmBuild, railwayNpmBuildCommand, readRailwayBuildLog } from "../src/lib/updates/railway-build-inventory";
 import type { UpdateTarget } from "../src/lib/updates/types";
+
+process.env.VIGIE_CONNECTOR_ENCRYPTION_KEY = "a".repeat(64);
 
 for (const [provider, manager, probe] of [["railway", "npm", true], ["railway", "npm", false], ["vercel", "npm", false], ["railway", "pnpm", false]] as const) {
   const lockName = manager === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json";
@@ -82,13 +86,15 @@ for (const [provider, manager, probe] of [["railway", "npm", true], ["railway", 
           assert.ok(install?.includes(hash(best.lock)));
           return send();
         },
-        railway: async () => {
+        railway: async (_target: UpdateTarget, _source: string, requestId: string) => {
           assert.equal(provider, "railway");
           const config = JSON.parse(await readFile(join(source, "app/railpack.json"), "utf8"));
           if (manager === "pnpm") assert.ok(config.steps.install.commands.some((c: unknown) => typeof c === "string" && c.includes("pnpm@9.15.9") && c.includes("--frozen-lockfile")));
-          else assert.ok(
-            config.steps.install.commands.some((c: unknown) => typeof c === "string" && c.startsWith("npm ci "))
-          );
+          else {
+            assert.match(config.steps.install.commands.at(-3), /^npm ci /);
+            assert.match(config.steps.install.commands.at(-2), /^sha256sum -c /);
+            assert.ok(config.steps.install.commands.at(-1).includes(requestId));
+          }
           return send();
         },
       };
@@ -133,6 +139,43 @@ for (const [provider, manager, probe] of [["railway", "npm", true], ["railway", 
     }
   });
 }
+test("Railway rattache les paquets réellement installés à un build et refuse un autre déploiement", { skip: process.platform === "win32" }, async () => {
+  const folder = await mkdtemp(join(tmpdir(), "vigie-build-railway-"));
+  const requestId = randomUUID(), deploymentId = randomUUID();
+  const lock = JSON.stringify({ name: "fixture", version: "1.0.0", lockfileVersion: 3, packages: {
+    "": { name: "fixture", version: "1.0.0", dependencies: { example: "1.0.0" } },
+    "node_modules/example": { name: "example", version: "1.0.0" },
+  } });
+  try {
+    await mkdir(join(folder, "node_modules/example"), { recursive: true });
+    await writeFile(join(folder, "node_modules/example/package.json"), '{"name":"example","version":"1.0.0"}');
+    await writeFile(join(folder, "package.json"), '{"name":"fixture","version":"1.0.0","dependencies":{"example":"1.0.0"}}');
+    await writeFile(join(folder, "package-lock.json"), lock);
+    const command = await railwayNpmBuildCommand(requestId, "package-lock.json");
+    const events = execFileSync("sh", ["-c", command], { cwd: folder, encoding: "utf8", timeout: 20_000 })
+      .split("\n").filter(line => line.startsWith("VIGIE_INSTALLED_V2")).map(message => ({ message: "#12 0.123 " + message }));
+    const manifest = readRailwayBuildLog(events, requestId, hash(lock));
+    assert.deepEqual(manifest.packages, [{ name: "example", version: "1.0.0", instances: 1 }]);
+    assert.throws(() => readRailwayBuildLog(events, randomUUID(), hash(lock)), /cette publication/);
+    assert.throws(() => readRailwayBuildLog(events, requestId, "0".repeat(64)), /cette publication/);
+    let active = deploymentId, changeDuringRead = false;
+    const readers = {
+      instance: async () => ({ serviceInstance: { activeDeployments: [{ id: active, status: "SUCCESS", meta: {
+        cliMessage: "vigie-update-" + requestId, imageDigest: "sha256:" + "d".repeat(64),
+      } }] } }),
+      logs: async (_target: UpdateTarget, _query: string, variables: unknown) => {
+        assert.deepEqual(variables, { deploymentId, filter: "VIGIE_INSTALLED_V2" });
+        if (changeDuringRead) active = randomUUID();
+        return { buildLogs: events };
+      },
+    };
+    const target = { provider: "railway" } as UpdateTarget;
+    assert.equal((await captureRailwayNpmBuild(target, deploymentId, requestId, hash(lock), readers))?.deploymentId, deploymentId);
+    changeDuringRead = true;
+    assert.equal(await captureRailwayNpmBuild(target, deploymentId, requestId, hash(lock), readers), undefined);
+  } finally { await rm(folder, { recursive: true, force: true }); }
+});
+
 test("Le build Vercel conserve les scripts et les catégories du vrai manifeste", () => {
   const manifest = { scripts: { build: "next build" }, dependencies: { react: "^18" }, devDependencies: { tsc: "^1" } };
   const plan = {

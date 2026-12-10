@@ -47,7 +47,7 @@ export type SecurityCoverageDetails = {
   lockVersions?: { name: string; version: string }[];
   observations?: string[];
   npmAudit?: import("./vercel-npm-audit").VercelNpmAudit;
-  railwayNpm?: "runtime" | "release-lock";
+  railwayNpm?: "runtime" | "build" | "release-lock";
 };
 export type AutomaticControl = {
   incident?: import("./watch-incident").WatchIncident;

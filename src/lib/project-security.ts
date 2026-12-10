@@ -130,9 +130,14 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
   }
   if (!controlMatches(control, target, detail) || !automaticControlFresh(control)) return outcome("stale", "Le rapport a expiré, le déploiement a changé ou le relevé hébergeur doit être renouvelé.", "Actualiser les relevés et analyser le déploiement actuel.", last);
   if (evidence?.railwayNpm && sourceFresh) {
-    const runtime = evidence.railwayNpm === "runtime";
-    return outcome("partial", runtime ? "Les versions relevées dans le conteneur actif ont été analysées." : "Le verrou de la publication Vigie a été analysé.", "", {
-      ...last, scope: runtime ? "Paquets npm observés dans le conteneur Railway actif" : "Dépendances verrouillées de la publication Vigie",
+    const reports = {
+      runtime: { reason: "Les versions relevées dans le conteneur actif ont été analysées.", scope: "Paquets npm observés dans le conteneur Railway actif" },
+      build: { reason: "L’inventaire du build qui a produit le déploiement actif a été analysé.", scope: "Paquets npm installés lors du build Railway" },
+      "release-lock": { reason: "Le verrou de la publication Vigie a été analysé.", scope: "Dépendances verrouillées de la publication Vigie" },
+    };
+    const { reason, scope } = reports[evidence.railwayNpm];
+    return outcome("partial", reason, "", {
+      ...last, scope,
       limitations: evidence.limitations, packages: evidence.packages,
     });
   }
