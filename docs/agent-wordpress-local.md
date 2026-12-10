@@ -1,3 +1,5 @@
 # Ancien agent de mise à jour WordPress
 
 Vigie a suspendu les mises à jour WordPress sur o2switch. Le suivi des versions et de la sécurité utilise toujours l’observateur d’inventaire. Pour une ancienne opération interrompue, Vigie lit les résultats signés sur le compte cPanel avant de permettre la clôture du traitement. Les fichiers et les tâches cron déjà installés sur les comptes clients nécessitent un retrait distinct.
+
+Pour une installation déjà équipée d’un agent de production actif, la commande dédiée `npm run updates:deploy:wordpress -- --site UUID --qualified rapport.json --run UUID` applique les versions retenues. Le rapport contient le domaine dans `site`, la version PHP dans `php`, et les entrées `kind`, `slug`, `current`, `target` dans `retenues`. L’agent vérifie l’offre officielle et l’état du site, sauvegarde les fichiers et la base, puis applique la sélection. Vigie relit les versions installées et contrôle le site public. Réutiliser le même identifiant de traitement après une interruption.

@@ -22,11 +22,20 @@ export class IndirectValidationError extends ApiError {
   constructor(message: string, readonly packages: string[], readonly locations: string[] = []) { super(message, 502); }
 }
 
-function affectedPackages(diagnostics: string, allowed: string[]) {
+export function affectedPackages(diagnostics: string, allowed: string[]) {
   const modules = [...diagnostics.matchAll(/(?:Module|Cannot find (?:module|package))\s+['"]+([^'"\s]+)['"]/g)].map(match => match[1]);
   const result = allowed.filter(name => modules.some(module => module === name || module.startsWith(name + "/")));
   if (/\bTS510[127]\b/.test(diagnostics) && allowed.includes("typescript")) result.push("typescript");
   return [...new Set(result)];
+}
+
+// These are retry hints from the failed resolution, not permanent peer constraints.
+export function npmConflictPackages(diagnostics: string, requested: string[]) {
+  if (!/\bERESOLVE\b/.test(diagnostics)) return [];
+  const mentioned = new Set(npmPeerConflicts(diagnostics).flatMap(({ peer, consumer }) => [peer, consumer]));
+  const rootRequest = /^(?:npm (?:error|ERR!)\s+)?\s*(?:(?:dev|optional|peer)\s+)?((?:@[\w.-]+\/)?[\w.-]+)@"[^"\r\n]+" from the root project\s*$/gmi;
+  for (const match of diagnostics.matchAll(rootRequest)) mentioned.add(match[1]);
+  return requested.filter(name => mentioned.has(name));
 }
 
 export function yarnPeerWarning(diagnostics: string) {

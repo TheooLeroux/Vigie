@@ -68,3 +68,22 @@ test("Vercel gère la publication du build exact et conserve son état après un
   assert.equal((await inspect(deployment, { ...project, targets: { production: { id: "dpl_other" } } })).state, "built");
   assert.match((await inspect(deployment, published, [])).message, /non confirmée/);
 });
+
+test("Promotion automatique du seul build validé tant que la même production est active", async () => {
+  const operation: PreviewRun = { ...run, environment: "production", deploymentId: preview.id, autoPromote: true, expectedVersions: {next:"1.0.1"} };
+  const staged = { ...preview, target: "production", readySubstate: "STAGED" };
+  const calls: string[] = [];
+  async function inspect(settings = project, events = logs, current = operation) {
+    const read = api(staged, settings, events);
+    return inspectDependencyBuild(scope, current, async (path, method, body) => {
+      if (method === "POST") { calls.push(path); return {}; }
+      return read(path, method, body);
+    });
+  }
+  assert.equal((await inspect()).state, "building");
+  assert.deepEqual(calls, ["/v10/projects/prj_test/promote/dpl_preview"]);
+  assert.equal((await inspect(project, [])).state, "failed");
+  assert.equal((await inspect(project, logs, {...operation, expectedVersions: {next:"1.0.2"}})).state, "failed");
+  assert.equal((await inspect({...project, targets: {production: {id:"dpl_other"}}})).state, "failed");
+  assert.equal(calls.length, 1);
+});

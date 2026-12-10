@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readAutomaticControls } from "../automatic-control-storage";
 import { mkdtemp, writeFile, readFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -733,7 +734,7 @@ async function nodeGroup(run: UpdateRun, targets: UpdateTarget[], results: Updat
     await rememberValidation();
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }
-export async function executeUpdate(id: string, executeGroup = nodeGroup, afterComplete = refreshUpdateInventories, executeImage = executeRailwayImage, executeStatic = migrateMinimalStatic) {
+export async function executeUpdate(id: string, executeGroup: typeof nodeGroup | undefined = undefined, afterComplete = refreshUpdateInventories, executeImage = executeRailwayImage, executeStatic = migrateMinimalStatic) {
   z.string().uuid().parse(id);
   const db = await updateStorage();
   const claim = await db.prepare("UPDATE update_runs SET stage='checking' WHERE id=? AND stage='queued'").run(id);
@@ -757,9 +758,17 @@ export async function executeUpdate(id: string, executeGroup = nodeGroup, afterC
     await withAuditActor(run.actor, async () => {
       await progress("checking", "Vérification des accès et de la configuration du projet.");
       if (process.env.VIGIE_UPDATES_RUNNER_SETUP_OK !== undefined && process.env.VIGIE_UPDATES_RUNNER_SETUP_OK !== "true") throw new ApiError("L’installation vérifiée des outils de sécurité ou de déploiement a échoué. Aucun service n’a été modifié.", 503);
+      const controls = !executeGroup && !run.purpose ? await readAutomaticControls(run.targets.filter(t => t.mode === "git").map(t => t.id)) : new Map();
+      const npmTargets = new Set(run.targets.filter(t => {
+        const qualification = controls.get(t.id)?.sourceQualification;
+        if (executeGroup || run.purpose || t.mode !== "git") return false;
+        if (t.npmDeploymentId) return true;
+        if (!qualification) return t.capability?.family === "node";
+        return qualification.family === "node" && ["package-lock.json", "npm-shrinkwrap.json"].includes(qualification.lock?.split("/").at(-1));
+      }).map(t => t.id));
       const groups = new Map<string, UpdateTarget[]>();
       for (const target of run.targets) {
-        const scope = executionGroup(target);
+        const scope = npmTargets.has(target.id) ? target.id : executionGroup(target);
         groups.set(scope, [...groups.get(scope) || [], target]);
       }
       const failures: string[] = [];
@@ -775,7 +784,20 @@ export async function executeUpdate(id: string, executeGroup = nodeGroup, afterC
             const lock = await db.prepare("SELECT run_id FROM update_locks WHERE scope=?").get(updateScope(target)) as { run_id: string } | undefined;
             if (lock?.run_id !== id) throw new ApiError("Le verrou de mise à jour n’est plus détenu par ce traitement.", 409);
           }
-          if (targets[0].mode === "image") await executeImage(run, targets[0], results[0], progress);
+          if (!executeGroup && !run.purpose && targets[0].mode === "git" && !npmTargets.has(targets[0].id))
+            throw new ApiError("Cette source ne dispose pas encore d’une publication directe qualifiée chez son hébergeur.", 409);
+          if (npmTargets.has(targets[0].id)) {
+            await progress("updating", "Validation npm et publication directe chez l’hébergeur.");
+            const output = await runCommand(process.execPath, ["--import", "tsx", "scripts/propose-node.ts", "--deploy", "--target", targets[0].id],
+              { cwd: process.cwd(), timeout: 90 * 60_000 });
+            const report = JSON.parse(output);
+            if (!report.publication || (!report.publication.deploymentId && report.publication.status !== "aucun changement"))
+              throw new ApiError("Le moteur npm n’a pas confirmé le déploiement.");
+            results[0].deploymentId = report.publication.deploymentId;
+            results[0].stage = "completed";
+            results[0].message = report.publication.deploymentId ? "Versions npm validées et actives en production." : "Aucune amélioration supplémentaire validée.";
+            if (report.remaining?.length) results[0].warnings.push(`${report.remaining.length} alerte(s) résiduelle(s) sur le verrou validé.`);
+          } else if (targets[0].mode === "image") await executeImage(run, targets[0], results[0], progress);
           else {
             async function migrate(target: UpdateTarget, index: number) {
               if (run!.purpose) return false;
@@ -801,7 +823,7 @@ export async function executeUpdate(id: string, executeGroup = nodeGroup, afterC
             // multi-service update first finishes its shared Git publication.
             if (targets.length !== 1 || !await migrate(targets[0], 0)) {
               try {
-                await executeGroup(run, targets, results, progress);
+                await (executeGroup ?? nodeGroup)(run, targets, results, progress);
               } catch (error) {
                 // After a failed preparation, Caddy can still qualify the active commit.
                 // A publication in an uncertain state must be resolved before another Git write.

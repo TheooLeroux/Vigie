@@ -15,6 +15,10 @@ export type PreviewRun = {
   message: string;
   url?: string;
   lockDigest?: string;
+  autoPromote?: boolean;
+  expectedVersions?: Record<string, string>;
+  npmAllowances?: import("./hosted-npm-plan").HostedNpmPlan["allowances"];
+  npmOverrides?: import("./hosted-npm-plan").HostedNpmPlan["overrides"];
   changes?: { name: string; from: string; to: string }[];
 };
 export type PreviewTarget = {

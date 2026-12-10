@@ -15,6 +15,7 @@ export type UpdateTarget = {
   configured: boolean;
   unavailable: string | null;
   builder?: string;
+  npmDeploymentId?: string;
   capability?: import("./capabilities").MaintenanceCapability;
 };
 export type UpdateStage = "queued" | "checking" | "updating" | "publishing" | "verifying" | "completed" | "failed" | "attention";

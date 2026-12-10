@@ -7,7 +7,10 @@ import { satisfies, validRange } from "semver";
 import { CompatibilitySelectionError, compatibleVersions, verifiedPeerConflicts } from "../src/lib/updates/versions";
 import type { PeerConflict } from "../src/lib/updates/process";
 import { withPlanningSession } from "../src/lib/updates/planning";
-import { checkPackageVersions } from "../src/lib/updates/advisories";
+import { checkPackageVersions, packageAdvisories } from "../src/lib/updates/advisories";
+import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
+import { npmAlerts } from "../src/lib/updates/npm-alerts";
+import { pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
 import { buildSuspect } from "./vercel-dependency-diagnostic";
 import { npm, selectLock, strict } from "./vercel-dependency-lock";
 import { improveSecurity } from "./vercel-dependency-security";
@@ -26,6 +29,8 @@ type State = {
   limits: Record<string, string[]>;
   held: string[];
   attempts: string[];
+  pinned?: HostedNpmPlan;
+  baseline?: HostedNpmPlan;
   candidate?: Candidate;
 };
 
@@ -157,6 +162,18 @@ async function build(state: State) {
     const sameFailure = diagnostic && buildSuspect(diagnostic.output, candidate.versions, state.locked) === suspect;
     const failure = sameFailure ? diagnostic : applicationBuild(state.manifest, process.cwd());
     if (!failure) break;
+    if (state.baseline && state.pinned) {
+      const previous = state.baseline.versions;
+      const changed = Object.keys(candidate.versions).filter(name => candidate!.versions[name] !== previous[name]);
+      const rejected = buildSuspect(failure.output, candidate.versions, previous);
+      if (changed.length) {
+        const versions = rejected && changed.includes(rejected) ? { ...candidate.versions, [rejected]: previous[rejected] } : previous;
+        await installPlan(state, { ...state.baseline, versions });
+        candidate = state.candidate!;
+        continue;
+      }
+    }
+    if (state.pinned) throw new Error("La combinaison sélectionnée échoue au build du dépôt.");
     const name = buildSuspect(failure.output, candidate.versions, state.locked);
     if (!name || (suspect && suspect !== name))
       throw new Error("Échec du build sans régression attribuable à une seule dépendance directe.");
@@ -177,7 +194,7 @@ async function build(state: State) {
   };
   integrationTests();
   verifyFiles(state.file, candidate);
-  await improveSecurity(state.file, candidate.versions, () => {
+  if (!state.pinned) await improveSecurity(state.file, candidate.versions, () => {
     npm(["ci", "--no-audit", ...strict]);
     execFileSync("npm", ["ls", "--all", "--json"], { stdio: "ignore", timeout: 60_000 });
     if (applicationBuild(state.manifest, process.cwd())) throw new Error("Échec du build ou des tests applicatifs.");
@@ -192,6 +209,34 @@ async function build(state: State) {
   console.log("VIGIE_NPM_OK");
   await collectInstalledBuildLog().catch(() => console.warn("Vigie · relevé des paquets du build incomplet."));
 }
+async function installPlan(state: State, plan: HostedNpmPlan) {
+    if (plan.commit !== state.sha) throw new Error("Révision de la proposition différente.");
+    const manifest = JSON.parse(state.originalManifest);
+    const lockFile = state.file;
+    pinHostedManifest(manifest, plan);
+    const content = JSON.stringify(manifest, null, 2) + "\n";
+    writeFileSync("package.json", content);
+    const { winner } = selectLock(lockFile, state.originalLock, plan.versions);
+    if (!winner) throw new Error("La combinaison retenue ne se résout pas sur les sources Vercel.");
+    const audit = spawnSync("npm", ["audit", "--package-lock-only", "--json", "--include=dev", "--include=optional", "--include=peer"], { encoding: "utf8", timeout: 180_000, maxBuffer: 16_000_000 });
+    if (audit.error || audit.signal || ![0, 1].includes(audit.status ?? -1)) throw new Error("Audit npm interrompu.");
+    const findings = npmAlerts(JSON.parse(audit.stdout), winner.lock);
+    const packages = Object.entries(JSON.parse(winner.lock).packages) as [string, { name?: string; version: string; dev?: boolean }][];
+    const inventory = packages.filter(([key]) => key).map(([key, p]) => ({ name: p.name || key.split("node_modules/").at(-1)!, version: p.version, dev: !!p.dev }));
+    for (const { name, version, ids } of await packageAdvisories(inventory)) for (const id of ids) {
+      const usage = inventory.some(p => p.name === name && p.version === version && !p.dev) ? "production" : "development";
+      if (!plan.allowances.some(a => a.name === name && a.id === id && (usage === "development" || a.usage === "production")))
+        throw new Error("Avis OSV supplémentaire sur " + name + " : " + id);
+    }
+    if (findings.some(f => !plan.allowances.some(a => a.name === f.name && a.id === f.id && a.severity === f.severity && (f.usage === "development" || a.usage === "production"))))
+      throw new Error("L’audit du verrou Vercel dépasse les alertes de la proposition.");
+    npm(["ci", "--no-audit", ...strict]);
+    execFileSync("npm", ["ls", "--all"], { stdio: "ignore", timeout: 60_000 });
+    state.candidate = { versions: plan.versions, manifestHash: digest(content), lockHash: digest(winner.lock) };
+    verifyFiles(lockFile, state.candidate);
+    state.pinned = plan;
+}
+
 async function run() {
   if (
     process.env.VERCEL_ENV !== (process.argv.includes("--preview") ? "preview" : "production") ||
@@ -233,7 +278,20 @@ async function run() {
     held: [],
     attempts: [],
   };
-  state.candidate = await prepare(state);
+  if (process.env.VIGIE_NPM_PLAN) {
+    await installPlan(state, JSON.parse(process.env.VIGIE_NPM_PLAN));
+  } else if (process.env.VIGIE_NPM_BASELINE) {
+    const baseline: HostedNpmPlan = JSON.parse(process.env.VIGIE_NPM_BASELINE);
+    state.baseline = baseline;
+    const result = await proposeObservedNpm(baseline.versions, process.versions.node,
+      baseline.productionId, join(tmpdir(), "vigie-npm-proposals.sqlite"));
+    try {
+      await installPlan(state, { ...baseline, versions: result.proposed });
+    } catch (error) {
+      if (JSON.stringify(result.proposed) === JSON.stringify(baseline.versions)) throw error;
+      await installPlan(state, baseline);
+    }
+  } else state.candidate = await prepare(state);
   writeFileSync(saved, JSON.stringify(state), { mode: 0o600 });
 }
 withPlanningSession(run).catch((error) => {

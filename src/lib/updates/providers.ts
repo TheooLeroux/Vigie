@@ -12,8 +12,11 @@ import { sourceRoot } from "./targets";
 import { runCommand } from "./process";
 import type { UpdateTarget } from "./types";
 
-export async function vercelUpdateRequest(target: UpdateTarget, path: string, method = "GET", input?: unknown, transport: typeof fetch = fetch) {
-  return withVercelCredentials(target.connectionId, async (token, teamId) => {
+export function vercelUpdateRequest(target: UpdateTarget, path: string, method = "GET", input?: unknown, transport: typeof fetch = fetch) {
+  return vercelConnectionRequest(target.connectionId, path, method, input, transport);
+}
+export async function vercelConnectionRequest(connectionId: string, path: string, method = "GET", input?: unknown, transport: typeof fetch = fetch) {
+  return withVercelCredentials(connectionId, async (token, teamId) => {
     const url = new URL(`https://api.vercel.com${path}`);
     url.searchParams.set("teamId", teamId);
     const response = await transport(url, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(input ? { body: JSON.stringify(input) } : {}), redirect: "error", signal: AbortSignal.timeout(30_000) });
@@ -52,7 +55,7 @@ export async function currentSourceDeployment(target: UpdateTarget): Promise<str
   return instance.activeDeployments?.[0]?.id || null;
 }
 export async function providerPreflight(target: UpdateTarget, nodeVersion: string, readers = { instance: readRailwayInstance, railway: railwayUpdateRequest, vercel: vercelUpdateRequest },
-  observeRailpack?: (evidence: ReturnType<typeof deploymentEvidence>) => void) {
+  observeRailpack?: (evidence: ReturnType<typeof deploymentEvidence>) => void, previousArchive?: string) {
   if (target.provider === "vercel") {
     const remote = await readers.vercel(target, `/v9/projects/${target.remoteId}`);
     if (remote.latestDeployments?.some((deployment: any) => deployment.target === "production" && ["QUEUED", "INITIALIZING", "BUILDING"].includes(deployment.readyState || deployment.state))) throw new ApiError("Vercel déploie déjà ce projet. Attendez la fin de son déploiement.");
@@ -66,7 +69,8 @@ export async function providerPreflight(target: UpdateTarget, nodeVersion: strin
   if (instance.latestDeployment && ["INITIALIZING", "QUEUED", "BUILDING", "DEPLOYING", "WAITING"].includes(instance.latestDeployment.status)) throw new ApiError("Railway déploie déjà ce service. Attendez la fin de son déploiement.");
   if (githubRepository(instance.source?.repo) !== target.repository || instance.source?.image || sourceRoot(instance.rootDirectory) !== target.root || !["RAILPACK", "DOCKERFILE"].includes(instance.builder)) throw new ApiError("La source Railway a changé. Synchronisez le projet avant de recommencer.");
   const evidence = deploymentEvidence(instance.activeDeployments?.[0]?.meta);
-  if (target.mode === "git" && evidence?.branch !== target.branch) throw new ApiError("La branche Railway n’est pas confirmée. Synchronisez le projet avant de recommencer.");
+  const archiveActive = !!previousArchive && instance.activeDeployments?.length === 1 && instance.activeDeployments[0].id === previousArchive;
+  if (target.mode === "git" && !archiveActive && evidence?.branch !== target.branch) throw new ApiError("La branche Railway n’est pas confirmée. Synchronisez le projet avant de recommencer.");
   const variables = await readers.railway(target, `query UpdateVariables($projectId:String!,$serviceId:String!,$environmentId:String!){variables(projectId:$projectId,serviceId:$serviceId,environmentId:$environmentId)}`, { projectId: data.service.projectId, serviceId: target.remoteId, environmentId: target.environmentId });
   if (Object.keys(variables.variables).some(name => /^(RAILPACK_.*COMMAND|NIXPACKS_|RAILPACK_PACKAGES)/.test(name))) throw new ApiError("Railway utilise une construction personnalisée qui doit être vérifiée.");
   if (variables.variables.RAILWAY_DOCKERFILE_PATH && variables.variables.RAILWAY_DOCKERFILE_PATH !== "Dockerfile") throw new ApiError("Le chemin Dockerfile personnalisé de Railway nécessite une validation dédiée.");
@@ -74,7 +78,7 @@ export async function providerPreflight(target: UpdateTarget, nodeVersion: strin
   if (instance.builder === "RAILPACK" && !Object.keys(variables.variables).some(name => /^RAILPACK_|^MISE_|^RAILWAY_DOCKERFILE_PATH$/.test(name) && name !== "RAILPACK_NODE_VERSION")) observeRailpack?.(evidence);
   return instance.activeDeployments?.[0]?.id as string | undefined;
 }
-export async function deployVercelArchive(target: UpdateTarget, folder: string, names: string[], nodeVersion: string, runId: string) {
+export async function deployVercelArchive(target: UpdateTarget, folder: string, names: string[], nodeVersion: string, runId: string, installCommand?: string) {
   const files = [];
   for (const name of names) {
     const data = await readFile(join(folder, name)), sha = createHash("sha1").update(data).digest("hex");
@@ -84,7 +88,7 @@ export async function deployVercelArchive(target: UpdateTarget, folder: string, 
     });
     files.push({ file: name, sha, size: data.length });
   }
-  const result = await vercelUpdateRequest(target, "/v13/deployments", "POST", { project: target.remoteId, name: target.name, files, target: "production", projectSettings: { nodeVersion: `${nodeVersion.split(".")[0]}.x`, rootDirectory: target.root || null }, meta: { vigieUpdate: runId } });
+  const result = await vercelUpdateRequest(target, "/v13/deployments", "POST", { project: target.remoteId, name: target.name, files, target: "production", projectSettings: { nodeVersion: `${nodeVersion.split(".")[0]}.x`, rootDirectory: target.root || null, ...(installCommand && { installCommand }) }, meta: { vigieUpdate: runId } });
   return result.id as string;
 }
 export async function deployRailwayArchive(target: UpdateTarget, folder: string, runId: string) {
@@ -96,6 +100,18 @@ export async function deployRailwayArchive(target: UpdateTarget, folder: string,
     return result.deploymentId as string;
   });
 }
+export class DeploymentFailed extends ApiError {}
+export async function findSubmittedArchive(target: UpdateTarget, runId: string): Promise<string | undefined> {
+  if (target.provider === "railway") {
+    const { serviceInstance } = await readRailwayInstance(target);
+    return [serviceInstance.latestDeployment, ...(serviceInstance.activeDeployments || [])]
+      .find(d => d?.meta?.cliMessage === "vigie-update-" + runId)?.id;
+  }
+  const data = await vercelUpdateRequest(target, "/v6/deployments?projectId=" + encodeURIComponent(target.remoteId) + "&limit=30");
+  const match = data.deployments.find((d: { target: string; meta?: { vigieUpdate?: string } }) =>
+    d.target === "production" && d.meta?.vigieUpdate === runId);
+  return match?.uid || match?.id;
+}
 export async function waitForDeployment(target: UpdateTarget, reference: { commit?: string; deploymentId?: string; runId: string; previousDeploymentId?: string }, update: (id: string) => Promise<void>, pause = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds))) {
   for (let attempt = 0; attempt < 80; attempt++) {
     if (target.provider === "vercel") {
@@ -104,7 +120,7 @@ export async function waitForDeployment(target: UpdateTarget, reference: { commi
       if (deployment) {
         const id = deployment.uid || deployment.id;
         await update(id);
-        if (["ERROR", "CANCELED"].includes(deployment.state)) throw new ApiError("La construction Vercel a échoué. Le précédent déploiement reste consultable.");
+        if (["ERROR", "CANCELED"].includes(deployment.state)) throw new DeploymentFailed("La construction Vercel a échoué. Le précédent déploiement reste consultable.");
         if (deployment.state === "READY") {
           const project = await vercelUpdateRequest(target, `/v9/projects/${target.remoteId}`);
           if (project.targets?.production?.id === id) return id as string;
@@ -116,7 +132,7 @@ export async function waitForDeployment(target: UpdateTarget, reference: { commi
       const deployment = candidates.find((item: any) => reference.deploymentId ? item.id === reference.deploymentId : reference.commit && deploymentEvidence(item.meta)?.commit === reference.commit);
       if (deployment) {
         await update(deployment.id);
-        if (["FAILED", "CRASHED", "REMOVED", "SKIPPED"].includes(deployment.status)) throw new ApiError("Le nouveau déploiement Railway n’est pas opérationnel.");
+        if (["FAILED", "CRASHED", "REMOVED", "SKIPPED"].includes(deployment.status)) throw new DeploymentFailed("Le nouveau déploiement Railway n’est pas opérationnel.");
         if (deployment.status === "SUCCESS" && instance.activeDeployments.length === 1 && instance.activeDeployments[0].id === deployment.id) return deployment.id as string;
       }
     }

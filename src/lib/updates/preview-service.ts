@@ -86,6 +86,16 @@ async function save(key: Key, before: PreviewRun, after: PreviewRun) {
 export async function previewStatus(key: Key) {
   return await current(key) ?? null;
 }
+export async function awaitProductionUpdate(key: Key, requestId: string) {
+  for (;;) {
+    const run = await current(key);
+    if (!run || run.requestId !== requestId) throw new ApiError("Le suivi correspond à une autre publication.", 409);
+    if (run.state === "ready" && run.lockDigest && run.deploymentId) return run;
+    if (run.state !== "building" && run.state !== "starting") throw new ApiError(run.message);
+    await inspectActive(key, run);
+    await new Promise(resolve => setTimeout(resolve, 10_000));
+  }
+}
 
 async function inspectActive(key: Key, run: PreviewRun) {
   const state = await vercelState({ includeDisplayLabels: false, projectIds: [key.projectId] });
@@ -135,7 +145,7 @@ export async function reconcileDependencyBuilds() {
   }));
 }
 
-export async function startProductionUpdate(key: Key, requestId: string) {
+export async function startProductionUpdate(key: Key, requestId: string, plan?: import("./hosted-npm-plan").HostedNpmPlan) {
   const project = await requireProject(key.projectId, "live");
   const projects = await list<Project>("projects", "live");
   const observation = (await readProjectObservationBatch([project], projects)).get(key.projectId);
@@ -153,7 +163,13 @@ export async function startProductionUpdate(key: Key, requestId: string) {
     const api = vercelPreviewApi(token, teamId);
     const [source, bundle] = await Promise.all([confirmedSource(scope, api), readFile(join(process.cwd(), "generated/vercel-worker.b64"), "utf8")]);
     if (!bundle.length || bundle.length > 60_000) throw new ApiError("Programme de qualification indisponible.", 503);
-    const run: PreviewRun = { requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
+    const active = existing?.state === "ready" && existing.deploymentId === scope.productionId && existing.commit === scope.commit && existing.lockDigest ? existing : undefined;
+    const baseline = !plan && active?.changes?.length ? {
+      commit: scope.commit, productionId: scope.productionId,
+      versions: Object.fromEntries(active.changes.map(p => [p.name, p.to])),
+      overrides: active.npmOverrides ?? {}, allowances: active.npmAllowances ?? [],
+    } : undefined;
+    const run: PreviewRun = { autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
     const db = await storage();
     const claimed = await db.prepare(`INSERT INTO vercel_preview_runs(connection_id,remote_id,project_id,request_id,active,data) VALUES(?,?,?,?,1,?)
       ON CONFLICT(connection_id,remote_id) DO UPDATE SET project_id=excluded.project_id,request_id=excluded.request_id,active=1,data=excluded.data
@@ -167,7 +183,7 @@ export async function startProductionUpdate(key: Key, requestId: string) {
     }
     await runtimeCache()?.delete(idleKey).catch(() => {});
     let id: string;
-    try { id = await submitProductionBuild(scope, source, bundle, requestId, api); }
+    try { id = await submitProductionBuild(scope, source, bundle, requestId, api, undefined, plan, baseline, true); }
     catch (error) {
       if (error instanceof ApiError && [400, 401, 403, 404, 422, 429].includes(error.status))
         return save(key, run, { ...run, state: "failed", message: error.message });

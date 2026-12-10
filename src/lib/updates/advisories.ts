@@ -11,13 +11,13 @@ const reportSchema = z.object({ results: z.array(z.looseObject({
 
 // Planning hints only: the resolved graph and the final sources still require
 // their own complete scans. Cache belongs to this update, never to another job.
-export async function checkPackageVersions(items: PackageIdentity[], transport: typeof fetch = fetch): Promise<Set<string>> {
+export async function packageAdvisories(items: PackageIdentity[], transport: typeof fetch = fetch) {
   const unique = [...new Map(items.map(item => [packageIdentity(item), item])).values()].sort((a, b) => packageIdentity(a).localeCompare(packageIdentity(b)));
   const batches: PackageIdentity[][] = [];
   for (let offset = 0; offset < unique.length; offset += 128) batches.push(unique.slice(offset, offset + 128));
   const results = await mapConcurrent(batches, 4, async batch => {
     const queries = batch.map(item => ({ package: { name: item.name, ecosystem: "npm" }, version: item.version }));
-    const safe = await planningCatalog(`osv:${JSON.stringify(queries)}`, transport, async () => {
+    const findings = await planningCatalog(`osv:${JSON.stringify(queries)}`, transport, async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         let response: Response;
         try {
@@ -48,13 +48,18 @@ export async function checkPackageVersions(items: PackageIdentity[], transport: 
         try { parsed = reportSchema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
         catch { throw new ApiError("La vérification OSV est incomplète ou inexploitable.", 502); }
         if (parsed.results.length !== batch.length || parsed.results.some(item => item.next_page_token || "error" in item)) throw new ApiError("La vérification OSV est incomplète.", 502);
-        return { value: batch.filter((_, index) => !parsed.results[index].vulns?.length).map(packageIdentity), bytes: size };
+        return { value: batch.map((item, index) => ({ ...item, ids: (parsed.results[index].vulns || []).map(v => v.id) })), bytes: size };
       }
       throw new ApiError("La vérification OSV a échoué.", 502);
     });
-    return safe;
+    return findings;
   });
-  return new Set(results.flat());
+  return results.flat();
+}
+
+export async function checkPackageVersions(items: PackageIdentity[], transport: typeof fetch = fetch): Promise<Set<string>> {
+  const findings = await packageAdvisories(items, transport);
+  return new Set(findings.filter(item => !item.ids.length).map(packageIdentity));
 }
 
 export async function safeVersions<T extends { version: string }>(name: string, items: T[], transport: typeof fetch = fetch) {

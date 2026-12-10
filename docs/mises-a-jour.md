@@ -1,6 +1,42 @@
 # Mises à jour depuis une fiche projet
 
+## Proposer une mise à jour Node/npm depuis une récolte
+
+Le moteur peut proposer des versions à partir du contrôle et du reçu de production déjà enregistrés pour une cible Vercel. Il vérifie le déploiement, le commit, la demande et l’empreinte du verrou avant de prendre les versions effectivement déployées comme point de départ.
+
+```sh
+npm run updates:propose -- --target ID --node 24.21.0
+```
+
+Pour utiliser deux fichiers exportés, fournir `--control controle.json --receipt recu.json`. Le moteur consulte npm et OSV pour les versions directes et leurs contraintes de pairs. Le rapport donne les versions actuelles et proposées, les alertes directes et le nombre de décisions recalculées ou réutilisées. Une proposition de moins de 24 h peut être reprise après vérification des catalogues et des avis sur toutes les versions examinées. La résolution du verrou et les tests applicatifs restent à valider. Lorsque le contrôle ne contient aucune version exacte de Node, `--node` indique l’hypothèse utilisée pour la proposition.
+
+Avec `--repo /chemin/vers/application`, une copie Git locale déjà fournie permet d’utiliser le parcours de validation décrit ci-dessous. Ce parcours demande Git, Python 3, Docker et un verrou npm autonome correspondant au déploiement.
+
+Le rapport JSON indique la révision, les alertes npm et OSV avant et après, les versions directes, les changements dans le verrou, les essais et les durées. Le moteur essaie les correctifs, puis les montées compatibles. Il valide chaque amélioration retenue par installation stricte, vérification de l’arbre et exécution des scripts applicatifs déclarés dans Docker. Une faille résiduelle déjà présente peut rester. Une nouvelle exposition ou l’échec d’une candidate conserve le meilleur résultat précédent. Les autres constats de la récolte figurent dans `observations`.
+
+Si une alerte persiste sur une version transitive imposée exactement par un parent, le moteur identifie ce parent dans le verrou. Il essaie un `override` limité au nom et à la version du parent, en commençant par la version stable corrigée la plus récente de la même majeure compatible avec Node. Le verrou doit conserver les versions directes, l’audit doit confirmer le gain et les contrôles du projet doivent réussir. En cas d’échec, le moteur essaie les candidates suivantes dans le budget restant. Le champ `overrides` du rapport donne les règles du manifeste retenu.
+
+Relancer la commande reprend le même journal local (`~/.vigie/npm-proposals.sqlite`, personnalisable avec `--journal`). Les preuves expirent après 24 h et dépendent du déploiement, des sources, du runtime et du code de validation. Les avis sont relus à chaque invocation. `--attempts` et `--minutes` limitent les nouveaux essais, et un contrôle déjà lancé peut terminer après cette échéance. Ce parcours prépare une proposition sans publication.
+
+## Publier le lot npm retenu
+
+`npm run updates:deploy -- --target ID --node X.Y.Z` qualifie la combinaison et lance le déploiement. La commande accepte aussi `--repo CHEMIN` pour lire le commit dans un checkout local. La commande `updates:propose` reste disponible pour un essai à blanc. Les migrations PostgreSQL 013 et 014 enregistrent les demandes d’envoi d’archives et le manifeste et le verrou chiffrés du dernier déploiement confirmé. Au passage suivant, Vigie vérifie que l’hébergeur sert toujours cet identifiant avant de reprendre ces fichiers. Un nouveau déploiement du développeur ramène le moteur aux sources de la nouvelle récolte.
+
+Sur Railway, Vigie envoie une copie du commit avec le manifeste et le verrou validés au seul service visé. Le build installe le verrou avec `npm ci`. Vigie attend ensuite que Railway désigne ce déploiement comme actif et contrôle l’URL de santé lorsqu’elle existe. Une reprise retrouve la publication par son identifiant ou son message Railway. Une construction définitivement refusée peut être retentée tant que la production de départ est encore active.
+
+Sur Vercel, Vigie peut envoyer l’archive qualifiée ou faire construire par Vercel le commit GitHub observé. Dans ce dernier cas, le build applique les versions retenues aux catégories du vrai manifeste, résout le verrou, l’audite et exécute les contrôles du projet. Les empreintes avant et après le build doivent concorder. Le reçu indique le verrou obtenu sur Vercel. Ces parcours écrivent chez l’hébergeur et ne créent pas de commit sur le dépôt applicatif.
+
 ## Parcours utilisateur
+
+### Reprise d’un lot npm
+
+Quand npm signale un conflit de pairs, ou que TypeScript cite un module ou une option du compilateur en erreur, le moteur indique les paquets concernés dans le champ `suspects` de l’essai. Il reprend le dernier verrou validé et teste ensemble les autres montées. Chaque lot retenu doit passer la résolution stricte, l’audit et les contrôles du projet. Les paquets cités sont ensuite réexaminés dans le budget restant. Une montée validée peut ainsi rouvrir, pendant le même passage, un paquet dont le pair vient de changer. Si le diagnostic ne permet pas de séparer le lot, le moteur essaie des groupes plus petits. Le journal conserve les indices avec le refus de la combinaison exacte.
+
+### Mémoire des refus Node/npm
+
+Le journal local du moteur conserve pendant 30 jours les échecs attribuables à une version et les conflits de pairs confirmés. Chaque entrée indique le paquet, le diagnostic, la date et sa provenance. La sélection réutilise ces entrées pour la même cible, révision, racine, identité de déploiement, version de Node et plateforme. Un nouveau commit ou un changement du verrou de production rouvre la recherche dès le passage suivant. Une erreur de réseau reste à retenter. Une erreur applicative ambiguë reste associée à la candidate exacte.
+
+Le parcours local enregistre automatiquement les conflits de pairs vérifiés et les échecs TypeScript isolés dont la référence repasse les contrôles. Pour reprendre des diagnostics de l’ancien moteur, ajouter `--failure-log export.json` à une proposition. L’export contient `target`, `commit`, `deploymentId`, `lockDigest` et `selected` (événements avec `time` en millisecondes Unix et `line`). Le moteur vérifie l’identité du reçu et les marqueurs du build. Réimporter les mêmes événements conserve leur date d’origine. Les relances ordinaires utilisent la mémoire sans cet argument.
 
 La priorité du moteur est **zéro vulnérabilité connue signalée dans le périmètre contrôlé**, puis les versions stables les plus récentes parmi les combinaisons admissibles et réellement validées. Une version plus récente vulnérable ne peut pas être retenue au détriment d’une version sûre compatible. Une recherche bornée épuisée signifie « aucune combinaison sans faille validée dans cette recherche », jamais « aucune solution n’existe ». Les limites de couverture, notamment les systèmes d’images gérées par l’hébergeur qui ne sont pas analysés, restent explicitement signalées ; aucun résultat ne garantit l’absence de faille inconnue.
 

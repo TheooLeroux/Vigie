@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { posix } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { ApiError } from "../http";
 import type { HostingConnection } from "../types";
@@ -47,8 +48,8 @@ export function cpanelAgentFiles(connection: Pick<HostingConnection, "id" | "end
   const allowedDirectory = `/home/${connection.username}/.vigie-agent/`;
   if (!directory.startsWith(allowedDirectory) || !/^[a-f0-9]{16}$/.test(directory.slice(allowedDirectory.length))) throw new ApiError("Dossier d’agent invalide.");
   const authorization = connection.authMode === "token" ? `cpanel ${connection.username}:${connection.secret}` : `Basic ${Buffer.from(`${connection.username}:${connection.secret}`).toString("base64")}`;
-  async function call(path: string) {
-    const response = await transport(connection.endpoint + path, { method: "GET", headers: { Authorization: authorization }, redirect: "error", signal: AbortSignal.timeout(30_000), cache: "no-store" });
+  async function call(path: string, body?: FormData) {
+    const response = await transport(connection.endpoint + path, { method: body ? "POST" : "GET", body, headers: { Authorization: authorization }, redirect: "error", signal: AbortSignal.timeout(30_000), cache: "no-store" });
     if (!response.ok) throw new ApiError("L’accès cPanel de l’agent local a échoué.", 502);
     const raw = await response.text();
     if (Buffer.byteLength(raw) > 2_000_000) throw new ApiError("Réponse cPanel trop volumineuse.", 502);
@@ -61,6 +62,14 @@ export function cpanelAgentFiles(connection: Pick<HostingConnection, "id" | "end
     return { dir: posix.dirname(directory + "/" + file), name: posix.basename(file) };
   }
   return {
+    async submit(id: string, signedJob: string) {
+      const { dir, name } = fileParts("jobs/" + z.string().uuid().parse(id) + ".json");
+      const form = new FormData();
+      form.set("dir", dir);
+      form.set("overwrite", "0");
+      form.set("file-1", new Blob([signedJob]), name);
+      await call("/execute/Fileman/upload_files", form);
+    },
     async read(file: string) {
       const { dir, name } = fileParts(file);
       const listing = await call("/execute/Fileman/list_files?" + new URLSearchParams({ dir, include_mime: "0", include_hash: "0", include_permissions: "0", show_hidden: "1" }));
@@ -80,6 +89,33 @@ export function agentRequestId(runId: string, operation: AgentOperation) {
   const bytes = createHash("sha256").update(`${runId}:${operation}`).digest().subarray(0, 16);
   bytes[6] = (bytes[6] & 0x0f) | 0x40; bytes[8] = (bytes[8] & 0x3f) | 0x80;
   return bytes.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+}
+export async function confirmedAgentOperation(files: ReturnType<typeof cpanelAgentFiles>, settings: LocalAgentSettings, root: string, runId: string,
+  operation: "inspect" | "backup" | "update", extra: { webPhp?: string; plan?: import("./wordpress-security").WordPressUpdatePlan } = {}) {
+  const id = agentRequestId(runId, operation);
+  const job = { id, runId, root, operation, ...extra };
+  const previous = await files.read(`jobs/${id}.json`);
+  if (previous) {
+    const { issuedAt: _, ...recorded } = openAgentPayload(JSON.parse(previous), settings.secret) as typeof job & { issuedAt: number };
+    if (!isDeepStrictEqual(recorded, job)) throw new ApiError("Une autre opération utilise cette référence.");
+  } else {
+    await files.submit(id, JSON.stringify(signAgentPayload({ ...job, issuedAt: Math.floor(Date.now()/1000) }, settings.secret)));
+  }
+  const until = Date.now() + 15 * 60_000;
+  while (Date.now() < until) {
+    const raw = await files.read(`results/${id}.json`).catch(error => {
+      if (error instanceof TypeError && error.message === "fetch failed" || error instanceof Error && error.name === "TimeoutError") return null;
+      throw error;
+    });
+    if (raw) {
+      const value = resultSchema.parse(openAgentPayload(JSON.parse(raw), settings.secret));
+      if (value.id !== id || value.runId !== runId || value.root !== root || value.operation !== operation) throw new ApiError("Résultat WordPress non concordant.");
+      if (value.stage === "failed") throw new ApiError("Échec du contrôle WordPress : " + value.error);
+      if (value.stage === "completed") return value.result || {};
+    }
+    await new Promise(resolve => setTimeout(resolve, 5000));
+  }
+  throw new ApiError("Réponse de l’agent WordPress en attente pour " + runId);
 }
 export async function assertAgentRunStopped(files: AgentFiles, settings: LocalAgentSettings, root: string, runId: string) {
   for (const operation of ["inspect", "backup", "update", "restore"] as const) {

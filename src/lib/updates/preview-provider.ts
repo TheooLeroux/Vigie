@@ -35,16 +35,19 @@ export async function confirmedSource(scope: PreviewScope, api: PreviewApi) {
   return { name: project.name, repoId: git.repoId };
 }
 
-export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>>, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string) {
+export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>>, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false) {
+  if (plan && (plan.commit !== scope.commit || plan.productionId !== scope.productionId)) throw new ApiError("La production a changé depuis la proposition.", 409);
   const deployment = await api("/v13/deployments?forceNew=1", "POST", {
     target: "production", project: scope.projectId, name: source.name, gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit },
     projectSettings: {
       installCommand: 'test "$VERCEL_ENV" = production && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs',
       buildCommand: 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build',
     },
-    ...(expectedLock ? { autoAssignCustomDomains: false } : {}),
+    ...(expectedLock || autoPromote ? { autoAssignCustomDomains: false } : {}),
     build: { env: { VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit,
-      ...(expectedLock ? { VIGIE_EXPECTED_NPM_LOCK: expectedLock } : {}) } },
+      ...(expectedLock ? { VIGIE_EXPECTED_NPM_LOCK: expectedLock } : {}),
+      ...(baseline ? { VIGIE_NPM_BASELINE: JSON.stringify(baseline) } : {}),
+      ...(plan ? { VIGIE_NPM_PLAN: JSON.stringify(plan) } : {}) } },
     meta: { vigieBaseline: scope.productionId, vigieDependencyMode: "npm", vigieRequest: requestId },
   });
   if (!deploymentId.test(deployment.id) || deployment.id === scope.productionId) throw new ApiError("Création à confirmer auprès de Vercel.", 502);
@@ -88,6 +91,21 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
     const evidence = verified ? { lockDigest, changes } : {};
     const currentId = project.targets?.production?.id;
     const promoted = detail.readySubstate === "PROMOTED" || (!detail.readySubstate && detail.aliasAssigned === true);
+    if (run.autoPromote && !verified) {
+      if (detail.readyStateAt && Date.now() - detail.readyStateAt < 120_000) return { ...next, state: "building", message: "Lecture du reçu de validation Vercel." };
+      return failed("Le build ne confirme pas le verrou npm validé.");
+    }
+    if (run.autoPromote && detail.readySubstate === "STAGED") {
+      if (currentId !== run.productionId || project.latestDeployments?.some((d: {id: string; target?: string; readyState?: string}) =>
+        d.id !== id && d.target === "production" && ["QUEUED", "INITIALIZING", "BUILDING"].includes(d.readyState ?? "")))
+        return failed("Un autre déploiement de production a pris la priorité.");
+      if (run.expectedVersions && (changes.length !== Object.keys(run.expectedVersions).length ||
+          new Set(changes.map(c => c.name)).size !== changes.length || changes.some(c => run.expectedVersions![c.name] !== c.to)))
+        return failed("Les versions du build diffèrent de la combinaison validée.");
+      if (!changes.length) return failed("Le build ne confirme aucune version directe.");
+      await api("/v10/projects/" + scope.projectId + "/promote/" + id, "POST", {});
+      return { ...next, ...evidence, state: "building", message: "Combinaison validée. Promotion demandée à Vercel." };
+    }
     if (currentId === id && promoted) return { ...next, ...evidence, url, state: "ready",
       message: verified ? "Mise à jour publiée par Vercel." : "Déploiement publié par Vercel. Mise à jour des dépendances non confirmée dans le journal." };
     if ((currentId === run.productionId || currentId === id) && detail.readySubstate !== "STAGED" && Date.now() - (detail.readyStateAt ?? Date.parse(run.startedAt)) < 300_000)

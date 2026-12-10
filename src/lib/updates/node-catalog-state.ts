@@ -1,4 +1,4 @@
-import { ApiError } from "../http";
+import { ApiError } from "../api-error";
 import { createHash } from "node:crypto";
 
 export type NodeCatalogEntry = { url: string; accept: string; etag?: string; modified?: string; hash?: string };

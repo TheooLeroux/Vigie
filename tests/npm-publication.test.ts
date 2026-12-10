@@ -1,0 +1,123 @@
+import "./auth-fixture";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { fingerprint, hash, ProposalJournal } from "../src/lib/updates/npm-proposal";
+import { publishNpmProposal } from "../src/lib/updates/npm-publication";
+import { pinHostedManifest } from "../src/lib/updates/hosted-npm-plan";
+import type { UpdateTarget } from "../src/lib/updates/types";
+
+for (const provider of ["railway", "vercel"] as const) {
+  test(provider + " publie uniquement les octets validés et reprend la même publication", async () => {
+    const source = await mkdtemp(join(tmpdir(), "vigie-envoi-"));
+    const journal = new ProposalJournal(":memory:", "test");
+    try {
+      const target: UpdateTarget = {
+        id: randomUUID(),
+        provider,
+        root: "app",
+        mode: "git",
+        projectId: "p",
+        name: "test",
+        connectionId: "c",
+        remoteId: "s",
+        environmentId: "production",
+        repository: "client/app",
+        branch: "main",
+        builder: "RAILPACK",
+        url: "https://example.test",
+        configured: true,
+        unavailable: null,
+      };
+      const initial = { manifest: '{"name":"test"}', lock: "{}" },
+        best = { manifest: '{"name":"test","version":"2.0.0"}', lock: '{"packages":{}}' };
+      const names = ["app/package.json", "app/package-lock.json"];
+      await mkdir(join(source, "app"));
+      await writeFile(join(source, names[0]), initial.manifest);
+      await writeFile(join(source, names[1]), initial.lock);
+      const input = {
+        target,
+        source,
+        names,
+        previousId: "previous",
+        node: "24.0.0",
+        commit: "a".repeat(40),
+        lockName: "package-lock.json" as const,
+        initial,
+        best,
+        journal,
+      };
+      let sent = 0,
+        checked = 0,
+        current = "another";
+      async function send() {
+        assert.equal(await readFile(join(source, names[0]), "utf8"), best.manifest);
+        assert.equal(await readFile(join(source, names[1]), "utf8"), best.lock);
+        sent++;
+        return "published";
+      }
+      const adapters = {
+        remember: async () => {},
+        find: async () => undefined,
+        preflight: async () => current,
+        health: async () => {
+          checked++;
+        },
+        wait: async () => "published",
+        vercel: async (
+          _target: UpdateTarget,
+          _source: string,
+          _files: string[],
+          _node: string,
+          _id: string,
+          install?: string
+        ) => {
+          assert.equal(provider, "vercel");
+          assert.ok(install?.includes(hash(best.lock)));
+          return send();
+        },
+        railway: async () => {
+          assert.equal(provider, "railway");
+          const config = JSON.parse(await readFile(join(source, "app/railpack.json"), "utf8"));
+          assert.ok(
+            config.steps.install.commands.some((c: unknown) => typeof c === "string" && c.startsWith("npm ci "))
+          );
+          return send();
+        },
+      };
+      await assert.rejects(publishNpmProposal(input, adapters), /contrôles/);
+      journal.save("build:" + fingerprint(best), { files: best });
+      await assert.rejects(publishNpmProposal(input, adapters), /changé/);
+      assert.equal(sent, 0);
+      current = "previous";
+      const expected = { status: "publiée", deploymentId: "published", lockHash: hash(best.lock) };
+      assert.deepEqual(await publishNpmProposal(input, adapters), expected);
+      assert.deepEqual(await publishNpmProposal(input, adapters), expected);
+      assert.equal(sent, 1);
+      assert.equal(checked, 2);
+    } finally {
+      journal.close();
+      await rm(source, { recursive: true, force: true });
+    }
+  });
+}
+test("Le build Vercel conserve les scripts et les catégories du vrai manifeste", () => {
+  const manifest = { scripts: { build: "next build" }, dependencies: { react: "^18" }, devDependencies: { tsc: "^1" } };
+  const plan = {
+    commit: "a",
+    productionId: "b",
+    versions: { react: "19.0.0", tsc: "1.1.0" },
+    overrides: {},
+    allowances: [],
+  };
+  pinHostedManifest(manifest, plan);
+  assert.deepEqual(manifest, {
+    scripts: { build: "next build" },
+    dependencies: { react: "19.0.0" },
+    devDependencies: { tsc: "1.1.0" },
+  });
+  assert.throws(() => pinHostedManifest(manifest, { ...plan, versions: { react: "19.0.0" } }));
+});

@@ -1,0 +1,176 @@
+import { randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { database } from "../storage";
+import { fingerprint, hash, type Files, type ProposalJournal } from "./npm-proposal";
+import {
+  checkPublicSite,
+  deployRailwayArchive,
+  deployVercelArchive,
+  DeploymentFailed,
+  findSubmittedArchive,
+  providerPreflight,
+  waitForDeployment,
+} from "./providers";
+import type { UpdateTarget } from "./types";
+import { saveNpmReleaseSource } from "./npm-release-source";
+
+type Publication = {
+  target: UpdateTarget;
+  source: string;
+  names: string[];
+  previousId: string;
+  node: string;
+  commit: string;
+  previousArchive?: boolean;
+  lockName: "package-lock.json" | "npm-shrinkwrap.json";
+  initial: Files;
+  best: Files;
+  journal: ProposalJournal;
+};
+
+const hosts = {
+  preflight: providerPreflight,
+  vercel: deployVercelArchive,
+  railway: deployRailwayArchive,
+  wait: waitForDeployment,
+  health: checkPublicSite,
+  find: findSubmittedArchive,
+  remember: saveNpmReleaseSource,
+};
+
+// source is the private directory extracted by update-archive.py. The app checkout is never writable here.
+export async function publishNpmProposal(input: Publication, provider = hosts) {
+  const { target, previousId, source, node, best, initial, lockName, journal } = input;
+  if (target.provider !== "vercel" && target.provider !== "railway")
+    throw new Error("Cette cible ne déploie pas de service npm.");
+  if (!previousId || !["package-lock.json", "npm-shrinkwrap.json"].includes(lockName))
+    throw new Error("Source de déploiement incomplète.");
+  const candidate = fingerprint(best);
+  if (candidate === fingerprint(initial)) return { status: "aucun changement" };
+  const proof = journal.read("build:" + candidate)?.files;
+  if (!proof || fingerprint(proof) !== candidate)
+    throw new Error("La combinaison doit avoir passé les contrôles du projet.");
+  const folder = join(source, target.root);
+  const prefix = target.root ? target.root + "/" : "";
+  const names = new Set(input.names);
+  if (!names.has(prefix + lockName) || !names.has(prefix + "package.json"))
+    throw new Error("Verrou absent des sources à publier.");
+  const db = database();
+  await db.initialize(
+    "CREATE TABLE IF NOT EXISTS npm_publications(target_id TEXT NOT NULL,baseline TEXT NOT NULL,candidate TEXT NOT NULL,request_id TEXT NOT NULL,deployment_id TEXT,PRIMARY KEY(target_id,baseline))"
+  );
+  const receipt = () =>
+    db
+      .prepare("SELECT candidate,request_id,deployment_id FROM npm_publications WHERE target_id=? AND baseline=?")
+      .get(target.id, previousId) as Promise<
+      { candidate: string; request_id: string; deployment_id: string | null } | undefined
+    >;
+  async function confirm(id: string, requestId: string) {
+    const active = await provider.wait(
+      target,
+      { deploymentId: id, previousDeploymentId: previousId, runId: requestId },
+      async () => {}
+    );
+    if (active !== id) throw new Error("Le déploiement actif diffère du déploiement envoyé.");
+    if (target.url) await provider.health(target.url);
+    await provider.remember(target, id, input.commit, lockName, node, best);
+    return { status: "publiée", deploymentId: id, lockHash: hash(best.lock) };
+  }
+  const existing = await receipt();
+  if (existing) {
+    if (existing.candidate !== candidate)
+      throw new Error("Une autre combinaison a déjà été envoyée pour cette production.");
+    if (!existing.deployment_id) {
+      const submitted = await provider.find(target, existing.request_id);
+      if (!submitted || submitted === previousId)
+        throw new Error("Envoi en cours ou résultat indéterminé chez l’hébergeur. Référence " + existing.request_id);
+      await db
+        .prepare(
+          "UPDATE npm_publications SET deployment_id=? WHERE target_id=? AND baseline=? AND request_id=? AND deployment_id IS NULL"
+        )
+        .run(submitted, target.id, previousId, existing.request_id);
+      existing.deployment_id = submitted;
+    }
+    try {
+      return await confirm(existing.deployment_id, existing.request_id);
+    } catch (error) {
+      if (!(error instanceof DeploymentFailed)) throw error;
+    }
+  }
+
+  const check = `printf '%s\\n' '${hash(best.manifest)}  package.json' '${hash(best.lock)}  ${lockName}' | sha256sum -c -`;
+  const install =
+    check +
+    " && npm ci --strict-peer-deps --legacy-peer-deps=false --engine-strict --include=dev --include=optional --include=peer --no-audit --no-fund && " +
+    check;
+  await writeFile(join(folder, "package.json"), best.manifest);
+  await writeFile(join(folder, lockName), best.lock);
+  if (target.provider === "railway") {
+    if (!target.environmentId || names.has(".railwayignore") || names.has(prefix + ".railwayignore"))
+      throw new Error("Le périmètre de l’envoi Railway doit être confirmé.");
+    if (names.has(prefix + "Dockerfile")) {
+      const path = join(folder, "Dockerfile");
+      const original = await readFile(path, "utf8");
+      const directCi = /^([ \t]*RUN[ \t]+)npm ci(?:[ \t]+--(?:no-audit|no-fund))*[ \t]*\r?$/gim;
+      if (!directCi.test(original)) throw new Error("Le Dockerfile doit installer les versions du verrou avec npm ci.");
+      await writeFile(
+        path,
+        original.replace(directCi, (_line, run) => run + install)
+      );
+    } else {
+      if (target.builder !== "RAILPACK") throw new Error("Configuration de construction Railway inconnue.");
+      const path = join(folder, "railpack.json");
+      const config = names.has(prefix + "railpack.json") ? JSON.parse(await readFile(path, "utf8")) : {};
+      config.steps ??= {};
+      if (config.steps.install) throw new Error("Étape d’installation Railpack personnalisée à qualifier.");
+      const checksumFile = ".vigie-npm.sha256";
+      if (names.has(prefix + checksumFile)) throw new Error("Fichier de contrôle Railway déjà présent.");
+      await writeFile(
+        join(folder, checksumFile),
+        hash(best.manifest) + "  package.json\n" + hash(best.lock) + "  " + lockName + "\n"
+      );
+      names.add(prefix + checksumFile);
+      config.steps.install = {
+        commands: [
+          { path: "/app/node_modules/.bin" },
+          { src: "package.json", dest: "package.json" },
+          { src: lockName, dest: lockName },
+          { src: checksumFile, dest: checksumFile },
+          "sha256sum -c " + checksumFile,
+          "npm ci --strict-peer-deps --legacy-peer-deps=false --engine-strict --include=dev --include=optional --include=peer --no-audit --no-fund",
+          "sha256sum -c " + checksumFile,
+        ],
+      };
+      await writeFile(path, JSON.stringify(config));
+      names.add(prefix + "railpack.json");
+    }
+  }
+  if (
+    (await provider.preflight(target, node, undefined, undefined, input.previousArchive ? previousId : undefined)) !==
+    previousId
+  )
+    throw new Error("La production a changé depuis la récolte.");
+  const requestId = randomUUID();
+  const claim = existing
+    ? await db
+        .prepare(
+          "UPDATE npm_publications SET deployment_id=NULL,request_id=? WHERE target_id=? AND baseline=? AND deployment_id=? AND candidate=?"
+        )
+        .run(requestId, target.id, previousId, existing.deployment_id, candidate)
+    : await db
+        .prepare(
+          "INSERT INTO npm_publications(target_id,baseline,candidate,request_id) VALUES(?,?,?,?) ON CONFLICT(target_id,baseline) DO NOTHING"
+        )
+        .run(target.id, previousId, candidate, requestId);
+  if (!claim.changes) throw new Error("Une publication a déjà démarré pour cette production.");
+  const id =
+    target.provider === "vercel"
+      ? await provider.vercel(target, source, [...names], node, requestId, install)
+      : await provider.railway(target, source, requestId);
+  if (!id || id === previousId) throw new Error("L’hébergeur n’a pas confirmé la création du déploiement " + requestId);
+  await db
+    .prepare("UPDATE npm_publications SET deployment_id=? WHERE target_id=? AND baseline=? AND request_id=?")
+    .run(id, target.id, previousId, requestId);
+  return confirm(id, requestId);
+}
