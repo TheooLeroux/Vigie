@@ -84,7 +84,15 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
       const active = r?.activeDeployments;
       const fromNpmArchive = !!active && active.length === 1 && receipts.get(target.id) === active[0].id && active[0].status === "SUCCESS";
       const evidence = active?.[0]?.evidence;
-      const workspace = shared.get(target.id);
+      const priorWorkspace = shared.previous.get(target.id);
+      const revision = v?.production?.commit || evidence?.commit;
+      const deployment = v?.production?.id || (active?.length === 1 && active[0].id);
+      const refreshWorkspace = priorWorkspace && priorWorkspace.repository === target.repository && priorWorkspace.serviceRoot === target.root && q?.sharedLock && deployment && q.repository === target.repository && q.root === target.root && q.commit === revision &&
+        q.lock === (priorWorkspace.manager === "npm" ? "package-lock.json" : "pnpm-lock.yaml") &&
+        (v ? v.rootDirectory === priorWorkspace.member && v.framework === "fastify" : r?.builder === "RAILPACK" && !target.root)
+        ? { member: priorWorkspace.member, manager: priorWorkspace.manager, deployment, commit: q.commit } : undefined;
+      const exact = shared.exact.get(target.id);
+      const workspace = exact && exact.repository === target.repository && exact.serviceRoot === target.root ? exact : refreshWorkspace;
       const capability = workspace ? {
         family: "node" as const, workload: "web" as const, adapter: "node-web" as const, status: "automatic" as const,
         label: "Application en workspace", reason: "Verrou commun et membres qualifiés sur la production active.",

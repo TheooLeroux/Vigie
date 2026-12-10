@@ -15,8 +15,8 @@ export async function maintainSharedLock(target: UpdateTarget, result: UpdateRes
   const work = await mkdtemp(join(tmpdir(),"vigie-shared-update-"));
   try {
     const { source, names, profile, initial, release } = await readSharedSource(target,expected.commit,work);
-    if (JSON.stringify(profile.members) !== JSON.stringify(expected.members) || profile.member !== expected.member ||
-        profile.deployment !== expected.deployment || profile.lockHash !== expected.lockHash || profile.manager !== expected.manager)
+    if (profile.member !== expected.member || profile.deployment !== expected.deployment ||
+        (expected.lockHash && profile.lockHash !== expected.lockHash) || profile.manager !== expected.manager)
       throw new Error("Les sources du workspace ont changé depuis le précontrôle.");
     const lockName = lockNameFor(profile.manager);
     const before = await scanNodeSources(source,[""],names);

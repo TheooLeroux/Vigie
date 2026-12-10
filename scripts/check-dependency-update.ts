@@ -32,15 +32,17 @@ async function main() {
       const projectId = z.string().uuid().parse(id.startsWith("wordpress:")
         ? (await hostingInstallation(id.slice(10)))?.project?.id : remote?.projectId ?? (control && JSON.parse(control.identity)[1]));
       const detail = await observedProjectDetail(projectId, "live");
-      const target = (await prepareUpdateTargets(detail)).targets.find(t => t.id === id);
+      const prepared = await prepareUpdateTargets(detail);
+      const target = prepared.targets.find(t => t.id === id);
+      const previous = prepared.qualify(controls).find(t => t.id === id)?.sharedLock;
       if (!target || target.unavailable || !target.configured || detail.project.lifecycle !== "active" ||
           productionTargetHeld(detail, target.provider, target.remoteId)) throw new Error(target?.unavailable || "Cible de production indisponible.");
       const q = control?.sourceQualification;
-      if (q?.sharedLock && ((target.provider === "railway" && q.lock === "pnpm-lock.yaml" && !target.root) ||
+      if (previous || q?.sharedLock && ((target.provider === "railway" && q.lock === "pnpm-lock.yaml" && !target.root) ||
           (target.provider === "vercel" && q.lock === "package-lock.json" && target.root))) {
         const work = await mkdtemp(join(tmpdir(),"vigie-shared-check-"));
         try {
-          const { profile, names } = await readSharedSource(target,q.commit,work);
+          const { profile, names } = await readSharedSource(target,previous?.commit ?? q!.commit,work);
           await saveSharedLock(target.id,profile);
           console.log(JSON.stringify({ project: detail.project.name, service: target.name, files: names.length, ...profile }));
         } finally { await rm(work,{recursive:true,force:true}); }

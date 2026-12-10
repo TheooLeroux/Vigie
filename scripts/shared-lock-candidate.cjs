@@ -4,12 +4,12 @@ const { readFileSync, writeFileSync, cpSync, mkdtempSync, rmSync } = require("no
 const { join } = require("node:path");
 const { isDeepStrictEqual } = require("node:util");
 
-function main(profile) {
+function main(profile, {source = "/source", output = "/out", spawn = spawnSync} = {}) {
   const { manager, member, name, members } = profile;
   const lock = manager === "npm" ? "package-lock.json" : "pnpm-lock.yaml";
   const manifest = member + "/package.json";
   const read = path => readFileSync(path, "utf8");
-  const source = "/source";
+  const temp = require("node:os").tmpdir();
   const initial = { manifest: read(join(source,manifest)), lock: read(join(source,lock)) };
   const declared = JSON.parse(initial.manifest);
   const local = new Set(members.map(m => JSON.parse(read(join(source,m,"package.json"))).name));
@@ -17,13 +17,13 @@ function main(profile) {
   const external = Object.keys(dependencies).filter(n => !local.has(n) && /^(?:@[\w.-]+\/)?[a-z0-9][\w.-]*$/.test(n) && /^[~^<>=*\d]/.test(dependencies[n]));
   function command(cwd,args) {
     const pnpm = manager === "pnpm";
-    const run = spawnSync(pnpm ? "npx" : "npm", pnpm ? ["--yes","--package=pnpm@" + profile.pnpm,"--","pnpm",...args] : args,
+    const run = spawn(pnpm ? "npx" : "npm", pnpm ? ["--yes","--package=pnpm@" + profile.pnpm,"--","pnpm",...args] : args,
       { cwd, stdio: "inherit", timeout: 420000, env: { ...process.env, CI: "true", HUSKY: "0", npm_config_engine_strict: "true" } });
     if (run.error || run.status !== 0) throw new Error("Échec du contrôle " + manager + " " + args[0]);
   }
   const lockfile = value => JSON.stringify([value.manifest,value.lock]);
   function attempt(base, selected) {
-    const dir = mkdtempSync("/tmp/workspace-");
+    const dir = mkdtempSync(join(temp,"workspace-"));
     try {
       cpSync(source,dir,{recursive:true});
       const pkgPath = join(dir,manifest), lockPath = join(dir,lock);
@@ -66,6 +66,7 @@ function main(profile) {
       if (best === initial) throw new Error("Aucune combinaison de mise à jour validée dans le workspace.");
     }
   }
-  writeFileSync("/out/package.json",best.manifest); writeFileSync("/out/" + lock,best.lock);
+  writeFileSync(join(output,"package.json"),best.manifest); writeFileSync(join(output,lock),best.lock);
 }
+module.exports = { main };
 if (require.main === module) main(JSON.parse(process.env.VIGIE_SHARED_LOCK));

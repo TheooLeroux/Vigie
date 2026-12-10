@@ -67,6 +67,6 @@ export async function readSharedSource(target: UpdateTarget, commit: string, wor
     await writeFile(join(source,lockName), initial.lock);
   }
   const profile: SharedLock = { ...(release ? await inspectSharedLock(source,names,host.manager,host.selector,host.manager === "pnpm") : original),
-    deployment: host.deployment, commit, node: host.node };
+    deployment: host.deployment, commit, repository: target.repository!, serviceRoot: target.root, node: host.node };
   return { profile, source, names, initial, release };
 }

@@ -7,7 +7,7 @@ import { hostingStorage, readCatalogReports } from "../hosting-storage";
 import { workspaceLockCovers } from "./workspace-monitor";
 
 export type SharedLock = {
-  deployment: string; commit: string; manager: "npm" | "pnpm"; member: string; name: string;
+  deployment: string; commit: string; repository: string; serviceRoot: string; manager: "npm" | "pnpm"; member: string; name: string;
   members: string[]; lockHash: string; node: string; pnpm?: string;
 };
 export const lockNameFor = (manager: SharedLock["manager"]) => manager === "npm" ? "package-lock.json" : "pnpm-lock.yaml";
@@ -24,6 +24,13 @@ export async function inspectSharedLock(dir: string, names: string[], manager: S
     throw new Error("Les déclarations de membres du workspace ne sont pas reconnues.");
   if (manager === "npm" ? ![2,3].includes(lock.lockfileVersion) || !lock.packages?.[""] : !lock.importers?.["."])
     throw new Error("Le verrou ne décrit pas la racine du workspace.");
+  function assertManifest(path: string, pkg: Record<string,any>) {
+    const rootKey = path || (manager === "pnpm" ? "." : "");
+    const entry = manager === "npm" ? lock.packages[rootKey] : lock.importers[rootKey];
+    if (!entry || !workspaceLockCovers(lockName,raw,rootKey,pkg,root) || ["dependencies","devDependencies","optionalDependencies"].some(section =>
+      Object.keys(entry[section] || {}).some(n => !Object.hasOwn(pkg[section] || {},n)))) throw new Error("Manifeste différent du verrou : " + (path || "."));
+  }
+  assertManifest("",root);
   const members = Object.keys(manager === "npm" ? lock.packages : lock.importers).filter(k => k && k !== "." && !k.split("/").includes("node_modules")).sort();
   const declared = names.filter(f => f.endsWith("/package.json")).map(f => f.slice(0,-13)).filter(p =>
     workspace.some(pattern => pattern.endsWith("/*") ? p.slice(0,p.lastIndexOf("/")) === pattern.slice(0,-2) : p === pattern)).sort();
@@ -33,7 +40,8 @@ export async function inspectSharedLock(dir: string, names: string[], manager: S
   const seen = new Set<string>();
   for (const path of members) {
     const pkg = JSON.parse(await readFile(join(dir, path, "package.json"), "utf8"));
-    if (!workspaceLockCovers(lockName, raw, path, pkg, root) || typeof pkg.name !== "string" || seen.has(pkg.name)) throw new Error("Manifeste non confirmé : " + path);
+    assertManifest(path,pkg);
+    if (typeof pkg.name !== "string" || seen.has(pkg.name)) throw new Error("Nom de membre absent ou dupliqué : " + path);
     seen.add(pkg.name);
     if ((byName ? pkg.name : path) !== selector) continue;
     if (!/^(?:@[\w.-]+\/)?[a-z0-9][\w.-]*$/.test(pkg.name) || !pkg.scripts?.[manager === "npm" ? "vercel-build" : "build"])
@@ -49,10 +57,11 @@ export async function inspectSharedLock(dir: string, names: string[], manager: S
 const key = (id: string, deployment: string) => "dependency:shared-lock:v1:" + id + ":" + deployment;
 export async function saveSharedLock(id: string, profile: SharedLock) {
   const db = await hostingStorage();
-  await db.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET data=excluded.data,expires_at=excluded.expires_at")
-    .run(key(id,profile.deployment), JSON.stringify(profile), "9999-12-31T23:59:59Z");
+  const data = JSON.stringify(profile), expiry = "9999-12-31T23:59:59Z";
+  await db.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?),(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET data=excluded.data,expires_at=excluded.expires_at")
+    .run(key(id,profile.deployment),data,expiry,key(id,"qualified"),data,expiry);
 }
 export async function sharedLocks(ids: { id: string; deployment: string }[]) {
-  const rows = await readCatalogReports<SharedLock>(ids.map(t => key(t.id,t.deployment)));
-  return new Map(ids.map(t => [t.id, rows.get(key(t.id,t.deployment))]));
+  const rows = await readCatalogReports<SharedLock>(ids.flatMap(t => [key(t.id,t.deployment),key(t.id,"qualified")]));
+  return { exact: new Map(ids.map(t => [t.id,rows.get(key(t.id,t.deployment))])), previous: new Map(ids.map(t => [t.id,rows.get(key(t.id,"qualified"))])) };
 }
