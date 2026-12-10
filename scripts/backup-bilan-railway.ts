@@ -10,6 +10,7 @@ import { railwayConnectionRequest } from "../src/lib/updates/providers";
 import { railwayPostgresCommand, transferRailwayArchive } from "./backup-railway-linked";
 import { assertPlatformBackupLink } from "./check-platform-backup-link";
 import { captureDatabase } from "./platform-backup";
+import { bilanRailway as link } from "./platform-backup-targets";
 import { platformBackupInventory } from "./platform-backup-inventory";
 
 const ids = {
@@ -17,7 +18,7 @@ const ids = {
   backend: "5de40fc8-627c-4fc4-8ee1-57bb0d784bf9",
   database: project.serviceId,
 };
-const link = { provider: "railway" as const, remoteId: project.railwayProjectId, projectId: project.projectId };
+
 
 function service(id: string, name: string) {
   return z.object({
@@ -69,7 +70,7 @@ async function inventory(connectionId: string) {
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.length && (args.length !== 1 || args[0] !== "--plan")) throw new Error("Mode inconnu.");
+  if (args.length && (args.length !== 1 || !["--plan", "--verify"].includes(args[0]))) throw new Error("Mode inconnu.");
   const known = process.env.VIGIE_BACKUP_RAILWAY_KNOWN_HOST?.trim();
   if (!known || !/^ssh\.railway\.com ssh-ed25519 [A-Za-z0-9+/=]+$/.test(known)) throw new Error("Clé d’hôte manquante.");
   const matches = (await platformBackupInventory()).filter(({ row, blocked, outOfScope }) =>
@@ -92,6 +93,7 @@ async function main() {
       return {};
     }, undefined, known);
   }
+  if (args[0] === "--verify") throw new Error("Copie hebdomadaire absente du stockage.");
   const saved = await runBackup(project.projectId, async (folder, zip) => {
     for (const role of ["frontend", "backend"] as const) {
       const current = initial[role];
@@ -125,7 +127,7 @@ async function main() {
 main().catch(error => {
   // Provider and connection errors can carry credentials or private data.
   const reason = error instanceof Error ? error.message : "";
-  const safe = /^(Rattachement Vigie|Liaison PostgreSQL|Cible PostgreSQL|Montages de production|Production modifiée|Créneau occupé|Le transfert de l’archive|Données attendues|L’étape (pg_restore|python3)|Clé d’hôte)/;
+  const safe = /^(Copie hebdomadaire|Rattachement Vigie|Liaison PostgreSQL|Cible PostgreSQL|Montages de production|Production modifiée|Créneau occupé|Le transfert de l’archive|Données attendues|L’étape (pg_restore|python3)|Clé d’hôte)/;
   console.error("Échec de la sauvegarde Mon bilan Prévention.", safe.test(reason) ? reason : "Vérifier l’inventaire et les accès du worker.");
   process.exitCode = 1;
 });

@@ -1,3 +1,4 @@
+import { nesRailway, vigieVercel } from "./platform-backup-targets";
 import { appendFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,8 +55,9 @@ async function main(args: string[]) {
   if (github) {
     const output = process.env.GITHUB_OUTPUT;
     if (!output) throw new Error("GITHUB_OUTPUT absent.");
-    const ready = (provider: string) => result.some(row => row.provider === provider && row.status === "capture-profile");
-    await appendFile(output, `railway=${ready("railway")}\nvercel=${ready("vercel")}\n`);
+    const ready = (target: typeof nesRailway | typeof vigieVercel) => result.some(row =>
+      row.provider === target.provider && row.remoteId === target.remoteId && row.status === "capture-profile");
+    await appendFile(output, `railway=${ready(nesRailway)}\nvercel=${ready(vigieVercel)}\n`);
     for (const status of ["capture-profile", "needs-qualification", "out-of-scope"]) {
       console.log(status + " " + result.filter(row => row.status === status).length);
     }

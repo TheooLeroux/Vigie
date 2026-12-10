@@ -1,3 +1,5 @@
+import { railwayPostgresTarget } from "../src/lib/railway-postgres-monitor";
+
 export const nesRailway = {
   provider: "railway",
   remoteId: "b318d717-ef03-44ca-8feb-f4e9eb6d6fe2",
@@ -12,5 +14,12 @@ export const vigieVercel = {
   entry: "scripts/backup-vigie-vercel.ts",
 } as const;
 
-export const platformBackupTargets = [nesRailway, vigieVercel];
+export const bilanRailway = {
+  provider: "railway",
+  remoteId: railwayPostgresTarget.railwayProjectId,
+  projectId: railwayPostgresTarget.projectId,
+  entry: "scripts/backup-bilan-railway.ts",
+} as const;
+
+export const platformBackupTargets = [nesRailway, vigieVercel, bilanRailway];
 export type PlatformBackupTarget = { provider: "railway" | "vercel"; remoteId: string; projectId: string };
