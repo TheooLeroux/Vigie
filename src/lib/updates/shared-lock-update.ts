@@ -60,6 +60,7 @@ export async function maintainSharedLock(target: UpdateTarget, result: UpdateRes
           commit:profile.commit,node:profile.node,initial,best,journal,lockName,pnpmVersion:profile.pnpm,workspace:profile});
         if (!("deploymentId" in receipt)) throw new Error("Déploiement du workspace non confirmé.");
         result.deploymentId = receipt.deploymentId;
+        if (receipt.databaseChecks) (result.checks ??= []).push(...receipt.databaseChecks);
       } finally { journal.close(); }
     }
     result.stage = "completed";

@@ -8,11 +8,12 @@ import { randomUUID } from "node:crypto";
 import { fingerprint, hash, ProposalJournal } from "../src/lib/updates/npm-proposal";
 import { publishNpmProposal } from "../src/lib/updates/npm-publication";
 import { pinHostedManifest } from "../src/lib/updates/hosted-npm-plan";
+import { projectDatabaseCheck } from "../src/lib/updates/database-check";
 import type { UpdateTarget } from "../src/lib/updates/types";
 
-for (const [provider, manager] of [["railway", "npm"], ["vercel", "npm"], ["railway", "pnpm"]] as const) {
+for (const [provider, manager, probe] of [["railway", "npm", true], ["railway", "npm", false], ["vercel", "npm", false], ["railway", "pnpm", false]] as const) {
   const lockName = manager === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json";
-  test(provider + " " + manager + " publie uniquement les octets validés et reprend la même publication", async () => {
+  test(probe ? "NESAPP bloque avant envoi et reprend le contrôle BDD après publication sans renvoyer" : provider + " " + manager + " publie uniquement les octets validés et reprend la même publication", async () => {
     const source = await mkdtemp(join(tmpdir(), "vigie-envoi-"));
     const journal = new ProposalJournal(":memory:", "test");
     try {
@@ -96,6 +97,31 @@ for (const [provider, manager] of [["railway", "npm"], ["vercel", "npm"], ["rail
       await assert.rejects(publishNpmProposal(input, adapters), /changé/);
       assert.equal(sent, 0);
       current = "previous";
+      if (probe) {
+        const { createProject } = await import("../src/lib/db");
+        const { createProjectSchema } = await import("../src/lib/validation");
+        target.projectId = (await createProject("live", createProjectSchema.parse({name: "NESAPP test", url: "https://example.test"}))).id;
+        const phases: string[] = [];
+        let failing = "before";
+        const check: typeof projectDatabaseCheck = (projectId, phase, id) => {
+          phases.push(phase);
+          assert.equal(projectId, target.projectId);
+          return projectDatabaseCheck("f458d781-18cd-48d3-b65b-42372755dd04", phase, id, async () => Response.json({
+            status: "healthy", success: true, db: failing === phase ? "down" : "up", timestamp: new Date().toISOString(),
+          }));
+        };
+        await assert.rejects(publishNpmProposal(input, adapters, check), /BDD avant publication/);
+        assert.equal(sent, 0);
+        failing = "after";
+        await assert.rejects(publishNpmProposal(input, adapters, check), /BDD après publication/);
+        assert.equal(sent, 1);
+        failing = "";
+        const resumed = await publishNpmProposal(input, adapters, check);
+        assert.equal(resumed.status, "publiée");
+        assert.equal(sent, 1);
+        assert.deepEqual(phases, ["before", "before", "after", "after"]);
+        return;
+      }
       const expected = { status: "publiée", deploymentId: "published", lockHash: hash(best.lock) };
       assert.deepEqual(await publishNpmProposal(input, adapters), expected);
       assert.deepEqual(await publishNpmProposal(input, adapters), expected);

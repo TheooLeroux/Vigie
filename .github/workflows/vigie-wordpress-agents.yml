@@ -230,6 +230,12 @@ jobs:
       - name: Vérifier les URL du parc et rapprocher les opérations Vercel
         run: node --import tsx scripts/fleet-surveillance-worker.ts
         env:
+          VIGIE_SUPABASE_TOKOIA_PASSWORD: ${{ secrets.VIGIE_SUPABASE_TOKOIA_PASSWORD }}
+          VIGIE_SUPABASE_LES_CABINES_PASSWORD: ${{ secrets.VIGIE_SUPABASE_LES_CABINES_PASSWORD }}
+          VIGIE_NES_SUPABASE_CA: ${{ vars.VIGIE_NES_SUPABASE_CA }}
+          VIGIE_NEON_VIGIE_PASSWORD: ${{ secrets.VIGIE_NEON_VIGIE_PASSWORD }}
+          VIGIE_NEON_REPORTING_REBORN_PASSWORD: ${{ secrets.VIGIE_NEON_REPORTING_REBORN_PASSWORD }}
+          VIGIE_NEON_RIVER_CLUB_POKER_PASSWORD: ${{ secrets.VIGIE_NEON_RIVER_CLUB_POKER_PASSWORD }}
           DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
           VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
       - name: Relever les bases Supabase du parc

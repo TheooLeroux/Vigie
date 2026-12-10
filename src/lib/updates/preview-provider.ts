@@ -2,9 +2,10 @@ import { hostedCraRoutes } from "./hosted-cra-output";
 import { archiveTree, inspectArchive } from "./vercel-archive-source";
 import { ApiError } from "../api-error";
 import type { PreviewRun } from "./preview-targets";
+import { projectDatabaseCheck } from "./database-check";
 
 export type PreviewApi = (path: string, method?: "GET" | "POST", body?: unknown) => Promise<any>;
-export type PreviewScope = { teamId: string; projectId: string; productionId: string; commit: string };
+export type PreviewScope = { teamId: string; projectId: string; productionId: string; commit: string; vigieProjectId?: string };
 const deploymentId = /^dpl_[\w-]+$/;
 
 export function vercelPreviewApi(token: string, teamId: string): PreviewApi {
@@ -149,11 +150,20 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
         await page.body?.cancel();
         if (!page.ok) return failed("Le déploiement statique candidat ne sert pas sa page d’accueil.");
       }
+      const before = run.databaseChecks?.find(c => c.phase === "before" && c.scope === currentId)
+        ?? (scope.vigieProjectId && await projectDatabaseCheck(scope.vigieProjectId, "before", currentId, http));
+      const checks = before ? { databaseChecks: [before] } : {};
+      if (before && before.status === "blocked") return { ...next, ...checks, state: "failed", message: before.message };
       await api("/v10/projects/" + scope.projectId + "/promote/" + id, "POST", {});
-      return { ...next, ...evidence, state: "building", message: "Combinaison validée. Promotion demandée à Vercel." };
+      return { ...next, ...evidence, ...checks, state: "building", message: "Combinaison validée. Promotion demandée à Vercel." };
     }
-    if (currentId === id && promoted) return { ...next, ...evidence, url, state: "ready",
-      message: verified ? "Mise à jour publiée par Vercel." : "Déploiement publié par Vercel. Mise à jour des dépendances non confirmée dans le journal." };
+    if (currentId === id && promoted) {
+      const after = scope.vigieProjectId && await projectDatabaseCheck(scope.vigieProjectId, "after", id, http);
+      const checks = after ? { databaseChecks: [...run.databaseChecks ?? [], after] } : {};
+      if (after && after.status === "blocked") return { ...next, ...evidence, ...checks, url, state: "failed", message: after.message };
+      return { ...next, ...evidence, ...checks, url, state: "ready",
+        message: verified ? "Mise à jour publiée par Vercel." : "Déploiement publié par Vercel. Mise à jour des dépendances non confirmée dans le journal." };
+    }
     if ((currentId === run.productionId || currentId === id) && detail.readySubstate !== "STAGED" && Date.now() - (detail.readyStateAt ?? Date.parse(run.startedAt)) < 300_000)
       return { ...next, state: "building", message: "Build réussi. Publication Vercel en cours de confirmation." };
     return { ...next, ...evidence, url, state: "built", message: "Build réussi. La publication de ce déploiement sur le domaine de production reste non confirmée." };

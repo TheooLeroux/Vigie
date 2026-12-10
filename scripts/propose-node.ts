@@ -13,6 +13,7 @@ import { nodePolicyHash } from "../src/lib/updates/node-current";
 import { hash, ProposalJournal, propose } from "../src/lib/updates/npm-proposal";
 import { command, inspectFiles, npmActions } from "./npm-proposal-runner";
 import { publishNpmProposal } from "../src/lib/updates/npm-publication";
+import { DatabaseCheckError } from "../src/lib/updates/database-check";
 import { activeNpmReleaseSource } from "../src/lib/updates/npm-release-source";
 import { randomUUID } from "node:crypto";
 import { awaitProductionUpdate, startProductionUpdate } from "../src/lib/updates/preview-service";
@@ -389,6 +390,11 @@ async function main() {
   }
 }
 main().catch((error) => {
+  if (error instanceof DatabaseCheckError) {
+    console.log(JSON.stringify({ blockedDatabaseCheck: error.check }));
+    process.exitCode = 2;
+    return;
+  }
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 });

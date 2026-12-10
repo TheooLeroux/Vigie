@@ -87,3 +87,46 @@ test("Promotion automatique du seul build validé tant que la même production e
   assert.equal((await inspect({...project, targets: {production: {id:"dpl_other"}}})).state, "failed");
   assert.equal(calls.length, 1);
 });
+
+test("3dquote contrôle Auth et Quote avant la promotion et après la bascule", async () => {
+  const projectScope = { ...scope, vigieProjectId: "084da146-2516-4842-a5a5-bb3a73330097" };
+  const operation: PreviewRun = { ...run, environment: "production", deploymentId: preview.id, autoPromote: true };
+  let promotions = 0;
+  let badAuth = true;
+  let badSql = false;
+  const origin = "https://diwdziaptxrnsxxmlbqt.supabase.co";
+  const http: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/login")) return new Response('<input type="password"><script src="/_next/static/login.js"></script>');
+    if (url.endsWith("/login.js")) return new Response(JSON.stringify([origin, "sb_publishable_test"]));
+    if (url === origin + "/auth/v1/token?grant_type=password") {
+      assert.equal(init?.method, "POST");
+      return Response.json({ error_code: badAuth ? "unexpected_failure" : "invalid_credentials" }, { status: 400 });
+    }
+    assert.equal(url, origin + "/rest/v1/Quote?select=id&limit=0");
+    return Response.json([], { status: badSql ? 503 : 200 });
+  };
+  function inspect(current: PreviewRun, promoted = false) {
+    const settings = { ...project, targets: { production: { id: promoted ? preview.id : base.id } } };
+    const read = api({ ...preview, target: "production", readySubstate: promoted ? "PROMOTED" : "STAGED" }, settings);
+    return inspectDependencyBuild(projectScope, current, async (path, method, body) => {
+      if (method === "POST") { promotions++; return {}; }
+      return read(path, method, body);
+    }, http);
+  }
+  assert.equal((await inspect(operation)).state, "failed");
+  assert.equal(promotions, 0);
+  badAuth = false;
+  const pending = await inspect(operation);
+  assert.equal(pending.state, "building");
+  assert.equal(promotions, 1);
+  badSql = true;
+  const failed = await inspect(pending, true);
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.databaseChecks?.at(-1)?.scope, preview.id);
+  badSql = false;
+  const confirmed = await inspect(pending, true);
+  assert.equal(confirmed.state, "ready");
+  assert.deepEqual(confirmed.databaseChecks?.map(c => [c.phase,c.status]), [["before","passed"],["after","passed"]]);
+  assert.equal(promotions, 1);
+});

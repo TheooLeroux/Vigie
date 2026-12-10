@@ -16,6 +16,7 @@ export type PreviewRun = {
   url?: string;
   lockDigest?: string;
   previousLockDigest?: string;
+  databaseChecks?: import("./types").UpdateCheck[];
   manager?: "npm" | "pnpm";
   autoPromote?: boolean;
   hostedRoutes?: number;
