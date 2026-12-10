@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { GET } from "../src/app/api/[...path]/route";
-import { dueBackupSlot, expiredBackupIds, runBackup } from "../src/lib/backups";
+import { dueBackupSlot, expiredBackupIds, hasVerifiedSiteBackup, runBackup } from "../src/lib/backups";
 import { createProject } from "../src/lib/db";
 import { sqliteDatabase } from "../src/lib/db-sqlite";
 import { runCommand } from "../src/lib/updates/process";
@@ -123,6 +123,9 @@ test("Le ZIP vérifié s’affiche une seule fois et se télécharge uniquement 
     ];
     const copy = (_folder: string, output: string) => writeFile(output, downloaded);
     assert.deepEqual(await Promise.all(sites.map(site => runBackup(site, copy, slot))), [true, true, true]);
+    assert.equal(await hasVerifiedSiteBackup(sites[0], slot), true);
+    assert.equal(await hasVerifiedSiteBackup({ ...sites[0], projectId: randomUUID() }, slot), false);
+    assert.equal(await hasVerifiedSiteBackup(sites[0], new Date("2026-11-16T02:13:00Z")), false);
     assert.deepEqual(await Promise.all(sites.map(site => runBackup(site, copy, slot))), [false, false, false]);
     const bySite = (await (await get(["backups"])).json()).filter((group: { id: string }) => group.id.startsWith("o2switch:"));
     assert.deepEqual(bySite.map((site: { projectName: string }) => site.projectName), sites.map(site => site.domain));
@@ -130,6 +133,9 @@ test("Le ZIP vérifié s’affiche une seule fois et se télécharge uniquement 
     const unlinked = await get(["backups", bySite[2].backups[0].id, "download"]);
     assert.equal(unlinked.status, 200);
     assert.equal((await unlinked.arrayBuffer()).byteLength, downloaded.length);
+    const stored = sqlite.prepare("SELECT owner FROM project_backups WHERE source_id=?").get("o2switch:one");
+    await unlink(join(directory, stored!.owner + ".zip"));
+    await assert.rejects(hasVerifiedSiteBackup(sites[0], slot), /indisponible/);
   } finally {
     delete process.env.VIGIE_BACKUP_DIRECTORY;
     for (const name of await readdir(directory)) await unlink(join(directory, name));

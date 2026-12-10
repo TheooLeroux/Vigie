@@ -278,6 +278,17 @@ export async function verifyBackupRoundtrip(collectVerifiedZip: (folder: string,
   }
 }
 
+export async function hasVerifiedSiteBackup(site: SiteBackup, now: Date) {
+  const row = await backupDatabase().prepare(`
+    SELECT owner, bytes, sha256, storage_id FROM project_backups
+    WHERE source_id=? AND project_id=? AND slot=? AND state='ready'
+  `).get("o2switch:" + site.installationId, site.projectId, dueBackupSlot(now)) as BackupRow | undefined;
+  if (!row) return false;
+  const store = backupStores().byId.get(row.storage_id);
+  if (!store || !await store.exists(row)) throw new Error("La copie du catalogue est indisponible dans le stockage.");
+  return true;
+}
+
 export async function runBackup(
   source: string | SiteBackup | LinkedPlatformBackup,
   collectVerifiedZip: (folder: string, zip: string) => Promise<void>,

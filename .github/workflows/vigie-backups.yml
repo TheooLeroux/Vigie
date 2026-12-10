@@ -1,6 +1,9 @@
 name: Vigie backups
 
 on:
+  schedule:
+    - cron: '13 3 * * *'
+      timezone: Europe/Paris
   workflow_call:
     inputs:
       mode:
@@ -17,7 +20,7 @@ on:
       mode:
         description: Vérifier le périmètre ou lancer une sauvegarde
         type: choice
-        options: [preflight, capture]
+        options: [preflight, capture, linked-wordpress]
         default: preflight
 
 permissions:
@@ -29,7 +32,7 @@ concurrency:
 
 jobs:
   backup:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (inputs.mode != '' || github.event_name != 'schedule' || vars.VIGIE_BACKUP_LINKED_WORDPRESS == '1')
     environment: vigie-backups
     runs-on: ubuntu-latest
     timeout-minutes: 150
@@ -56,7 +59,7 @@ jobs:
           SSH_GAZ: ${{ secrets.VIGIE_BACKUP_SSH_GAZ }}
           SSH_KNOWN_HOSTS: ${{ vars.VIGIE_BACKUP_KNOWN_HOSTS }}
           SITE: ${{ inputs.site }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ inputs.mode || 'linked-wordpress' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -87,6 +90,7 @@ jobs:
           export VIGIE_BACKUP_SCRATCH_DIRECTORY="$scratch"
           args=()
           case "$MODE" in
+            linked-wordpress) args+=(--linked-wordpress) ;;
             automatic) args+=(--linked) ;;
             preflight|capture|verify-r2)
               [[ -n "$SITE" ]]

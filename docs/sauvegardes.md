@@ -17,6 +17,8 @@ Les fichiers et la base sont lus à des instants différents. Un site qui reçoi
 
 ## Planification et rétention
 
+Le lot WordPress lié se lance avec le mode `linked-wordpress` du workflow `Vigie backups`. Lorsque la variable du dépôt `VIGIE_BACKUP_LINKED_WORDPRESS` vaut `1`, ce workflow vérifie chaque jour à 03 h 13 (Europe/Paris) les WordPress de production rattachés à un projet actif. Une première liaison ou un échec est repris au passage suivant. Le créneau de sauvegarde reste hebdomadaire. Une archive de ce créneau déjà inscrite pour cette installation et ce projet est contrôlée dans le stockage avant de passer au site suivant. Le lot lit les fichiers et les tables WordPress directement chez o2switch.
+
 Le workflow `Vigie · sauvegardes des projets liés` s’exécute le lundi à 3 h 13, heure de Paris, lorsque `VIGIE_BACKUP_AUTOMATIC=1`. Lancer le workflow GitHub Actions `Vigie backups` manuellement avec un domaine et le mode `preflight` pour contrôler le périmètre, ou `capture` pour reprendre le dernier créneau de ce site. Une copie valide termine le créneau. Un échec peut être repris après 15 minutes et la réservation d’un worker interrompu expire après quatre heures.
 
 GitHub Actions utilise les clés SSH dédiées et les clés d’hôte vérifiées pour Canary et Gaz. Le worker ajoute temporairement sa propre adresse IPv4 au pare-feu o2switch et retire l’exception à la fin du passage. Si le job s’arrête avant le nettoyage, le prochain passage retire les exceptions expirées qu’il a enregistrées. Les fichiers de travail restent en mémoire sans swap.

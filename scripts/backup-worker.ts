@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { backupHostingInstallations } from "../src/lib/hosting-discovery";
 import { hostingConnections } from "../src/lib/hosting-connections";
-import { claimBackupAccount, cleanupAbandonedBackupUploads, runBackup, verifyBackupRoundtrip } from "../src/lib/backups";
+import { claimBackupAccount, cleanupAbandonedBackupUploads, hasVerifiedSiteBackup, runBackup, verifyBackupRoundtrip } from "../src/lib/backups";
 import { runCommand } from "../src/lib/updates/process";
 import { shellQuote } from "../src/lib/shell-quote";
 import { allowBackupSsh } from "./backup-o2switch-firewall";
@@ -190,17 +190,18 @@ async function inspectSite(account: SshAccount, script: string) {
 async function main(args: string[]) {
   const { values } = parseArgs({ args, options: {
     preflight: { type: "boolean" }, plan: { type: "boolean" }, site: { type: "string" }, linked: { type: "boolean" },
-    "verify-r2": { type: "boolean" },
+    "verify-r2": { type: "boolean" }, "linked-wordpress": { type: "boolean" },
   } });
   const { preflight, plan } = values;
   const verifyR2 = values["verify-r2"];
-  const linked = values.linked || verifyR2;
+  const wordpressFleet = values["linked-wordpress"];
+  const linked = wordpressFleet || values.linked || verifyR2;
   if (preflight && plan) throw new Error("Choisissez --preflight ou --plan.");
   const requestedDomain = values.site === undefined ? null : z.hostname().parse(values.site).toLowerCase();
   if (verifyR2 && (!requestedDomain || preflight || plan)) throw new Error("La vérification R2 exige un seul domaine lié.");
   const [installations, connections] = await Promise.all([backupHostingInstallations(), hostingConnections()]);
   const accounts = new Map(connections.filter(account => account.configured).map(account => [account.id, account]));
-  const eligible = (site: typeof installations[number]) => accounts.has(site.connectionId) && !site.missingSince &&
+  const eligible = (site: typeof installations[number]) => (wordpressFleet ? site.kind === "wordpress" : accounts.has(site.connectionId)) && !site.missingSince &&
     !site.ignored && site.projectActive && site.suggestedEnvironment === "production" &&
     (!linked || site.projectId) &&
     !["empty", "technical"].includes(site.kind);
@@ -218,11 +219,12 @@ async function main(args: string[]) {
   const firewallLeases = new Map<string, Promise<() => Promise<void>>>();
   try {
     for (const site of targets) {
-      const account = accounts.get(site.connectionId)!;
+      const account = accounts.get(site.connectionId);
       const domain = site.domains.find(name => z.hostname().safeParse(name).success)?.toLowerCase();
       const label = domain || site.id;
       let release: (() => Promise<unknown>) | null = null;
       try {
+        if (!account) throw new Error("Compte o2switch sans connexion de sauvegarde.");
         const root = site.documentRoot;
         const host = new URL(account.endpoint).hostname;
         const base = "/home/" + account.username + "/";
@@ -245,6 +247,9 @@ async function main(args: string[]) {
           console.log(JSON.stringify({ site: domain, type: site.kind, projectLinked: Boolean(site.projectId) }));
           continue;
         }
+        const source = { installationId: site.id, projectId: site.projectId, domain };
+        const startedAt = new Date();
+        if (wordpressFleet && !preflight && !verifyR2 && await hasVerifiedSiteBackup(source, startedAt)) continue;
         if (process.env.VIGIE_BACKUP_MANAGE_FIREWALL === "1") {
           const lease = firewallLeases.get(account.id) ?? allowBackupSsh(account.id, host, account.username);
           firewallLeases.set(account.id, lease);
@@ -262,7 +267,7 @@ async function main(args: string[]) {
         }
         release = await claimBackupAccount(account.id);
         if (!release) {
-          if (verifyR2) throw new Error("Le compte est déjà utilisé par une autre sauvegarde.");
+          if (verifyR2 || wordpressFleet) throw new Error("Le compte est déjà utilisé par une autre sauvegarde.");
           continue;
         }
         const collect = async (folder: string, zip: string) => {
@@ -288,7 +293,10 @@ async function main(args: string[]) {
           console.log("Téléchargement R2 vérifié pour " + domain + " (" + await verifyBackupRoundtrip(collect) + " octets).");
           continue;
         }
-        const saved = await runBackup({ installationId: site.id, projectId: site.projectId, domain }, collect);
+        const saved = await runBackup(source, collect, startedAt);
+        if (wordpressFleet && !saved && !await hasVerifiedSiteBackup(source, startedAt)) {
+          throw new Error("Aucune copie vérifiée pour le projet et le créneau. Reprise au prochain passage.");
+        }
         if (saved) console.log("ZIP vérifié pour " + domain + ".");
       } catch (error) {
         console.error("Sauvegarde " + label + " en échec.", error instanceof Error ? error.message : "");
