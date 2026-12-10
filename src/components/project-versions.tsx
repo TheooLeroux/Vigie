@@ -128,9 +128,17 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
       {inventory?.workspaceLock && <LockList items={inventory.workspaceLock.packages}
         title={`Verrou du workspace ${inventory.workspaceLock.root} · ${inventory.workspaceLock.packages.length} couples paquet/version`}
         source={`Dépendances directes, facultatives, paires et transitives résolues dans le verrou du commit, hors dépendances de développement. ${inventory.workspaceLock.direct.length} directes.`} />}
-      {inventory?.functionPackages?.map(fn => <LockList key={fn.route} items={fn.packages}
+      {inventory?.functionAudit && <p>OSV · {inventory.functionAudit.versions} versions publiques du livrable analysées.
+        {" "}{inventory.functionAudit.sharedOnly} signalement(s) du verrou partagé portent sur des versions absentes de cet inventaire.</p>}
+      {inventory?.functionPackages?.map(fn => <div key={fn.route}><LockList items={fn.packages}
         title={`Fonction /${fn.route} · ${fn.packages.length} couples paquet/version`}
-        source={`Manifestes npm du livrable publié sur Vercel · ${fn.runtime}.`} />)}
+        source={`Manifestes npm du livrable publié sur Vercel · ${fn.runtime}.`} />
+        {fn.javascript && <details><summary>JavaScript de la fonction · {fn.javascript.files} fichiers</summary>
+          <p>{fn.javascript.identical} fichiers identiques aux dépendances installées, {fn.javascript.mapped} reliés aux sources par une carte vérifiée, {fn.javascript.unidentified} sans origine confirmée.</p>
+          {!!fn.javascript.bundled.length && <LockList items={fn.javascript.bundled} title="Paquets identifiés dans les cartes de sources" source="Contenu des sources recoupé avec le build et son verrou npm." />}
+          {!!fn.javascript.opaque.length && <><p>Fichiers susceptibles de regrouper plusieurs modules sans carte vérifiée</p><ul>{fn.javascript.opaque.map(path => <li key={path}>{path}</li>)}</ul></>}
+        </details>}
+      </div>)}
       {!bundle && !inventory?.nextSite && !!inventory?.lockVersions?.length && <LockList items={inventory.lockVersions}
         title={`Verrou du commit${report?.shared ? " partagé" : ""} · ${inventory.packages ?? inventory.lockVersions.length} paquets analysés`}
         source="Versions relevées dans le verrou Git au commit déployé." />}
