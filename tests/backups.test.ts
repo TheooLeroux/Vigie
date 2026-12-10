@@ -12,6 +12,10 @@ import { sqliteDatabase } from "../src/lib/db-sqlite";
 import { runCommand } from "../src/lib/updates/process";
 import { createProjectSchema } from "../src/lib/validation";
 
+test("Le miroir WordPress reprend un fichier modifié et refuse une racine instable", async () => {
+  await runCommand(process.platform === "win32" ? "python" : "python3", ["tests/staged-wordpress.py"]);
+});
+
 test("Le passage de 03 h 13 suit le calendrier de Paris en hiver et en été", () => {
   assert.equal(dueBackupSlot(new Date("2026-11-09T02:12:59Z")), "2026-11-02");
   assert.equal(dueBackupSlot(new Date("2026-11-09T02:13:00Z")), "2026-11-09");
