@@ -40,6 +40,7 @@ import { ProjectRealtime, ProjectRealtimeStatus, useProjectRealtime } from "./pr
 import { createRefreshQueue } from "@/lib/project-realtime";
 import type { HostedProjectSearch } from "@/lib/connection-types";
 import { projectHostingLabels, publicHosting, productionTargetHeld } from "@/lib/production-observation";
+import { DailySettingsPanel } from "./daily-settings-panel";
 import { BackupsPanel } from "./backups-panel";
 import { ActivityPanel } from "./activity-panel";
 import { SecurityWatchPanel, securityWatchCacheKey } from "./security-watch-panel";
@@ -80,7 +81,7 @@ import { ProjectListActions } from "./project-list-actions";
 import { compareProjectSeverity } from "@/lib/project-severity";
 import type { UpdateState } from "@/lib/updates/types";
 
-type View = "sites" | "security" | "clients" | "connections" | "backup" | "activity";
+type View = "sites" | "security" | "clients" | "connections" | "backup" | "activity" | "settings";
 type AdditionHistory = {
   projectAddition?: { search: HostedProjectSearch; clientFilter: string };
   connectionsFromAddition?: HostedProjectSearch;
@@ -109,6 +110,7 @@ const navigation = [
   { id: "connections", label: "Connexions", icon: Link2 },
   { id: "backup", label: "Backup", icon: Database },
   { id: "activity", label: "Activité", icon: ActivityIcon },
+  { id: "settings", label: "Paramètres", icon: SlidersHorizontal },
 ] as const;
 const titles: Record<
   View,
@@ -134,6 +136,7 @@ const titles: Record<
     description: "Les failles détectées sur votre parc et les derniers avis publics.",
     kicker: "SÉCURITÉ DU PARC",
   },
+  settings: { title: "Paramètres", description: "", kicker: "ESPACE DE TRAVAIL" },
   backup: { title: "Backup", description: "", kicker: "SAUVEGARDES" },
   activity: {
     title: "Activité",
@@ -1310,6 +1313,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                         </div>
                       </section>
                     )}
+                    {view === "settings" && <DailySettingsPanel request={api} />}
                     {view === "backup" && (
                       <BackupsPanel request={api} projects={data.projects} services={data.services} publicHosting={data.publicHosting} onProject={openProject} />
                     )}

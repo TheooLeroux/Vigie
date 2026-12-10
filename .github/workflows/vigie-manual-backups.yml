@@ -1,6 +1,16 @@
 name: Vigie · nouvelle sauvegarde
 run-name: Sauvegarde à la demande · ${{ inputs.scope }} · ${{ inputs.slot || github.run_id }}
 on:
+  workflow_call:
+    inputs:
+      scope:
+        type: string
+        required: true
+      site:
+        type: string
+      slot:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       scope:

@@ -1,0 +1,30 @@
+name: Vigie · maintenance quotidienne
+run-name: Maintenance quotidienne · ${{ inputs.slot }}
+on:
+  workflow_dispatch:
+    inputs:
+      slot:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
+      projects:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  site:
+    if: github.ref_name == github.event.repository.default_branch
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        project: ${{ fromJSON(inputs.projects) }}
+    uses: ./.github/workflows/vigie-daily-site.yml
+    with:
+      project: ${{ matrix.project }}
+      slot: ${{ inputs.slot }}
+      revision: ${{ inputs.revision }}
+    secrets: inherit
