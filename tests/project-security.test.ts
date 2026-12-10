@@ -460,6 +460,25 @@ test("Vue d’ensemble : les blocs avec faille, sans faille et en attente sont v
   assert.match(overview, /Frontend<\/strong><\/span><span[^>]*>Analyse attendue/);
 });
 
+test("Vue d’ensemble : les bases rattachées figurent avec les services, même si la base est le seul bloc", () => {
+  const { detail, state } = fixture();
+  detail.databaseBlocks = [
+    { id: "supabase:nes", name: "NES App", provider: "supabase", reference: "nes", monitored: true, report: null },
+    { id: "archives", name: "Archives", provider: "postgres", reference: null, monitored: false },
+  ];
+  const render = () => renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates: state }));
+  const html = render();
+  const list = html.split("security-current-findings")[1].split("Couverture et actions par service")[0];
+  assert.match(list, /Bloc : <strong>Backend/);
+  assert.match(list, /Base de données : <strong>NES App · Supabase/);
+  assert.match(list, /Premier relevé en attente/);
+  assert.match(list, /Base de données : <strong>Archives · PostgreSQL/);
+  assert.match(list, /Accès à configurer/);
+  detail.railway = [];
+  state.targets = [];
+  assert.match(render(), /Base de données : <strong>NES App · Supabase/);
+});
+
 test("Vue d’ensemble : un bloc reste visible avant, après et en cas d’échec du contrôle", () => {
   const { detail, state } = fixture([]);
   for (const [updates, label] of [[undefined, "Chargement du contrôle"], [state, "Couverture partielle"], [null, "Contrôle en erreur"]] as const) {

@@ -12,6 +12,18 @@ import { Modal } from "./ui";
 
 type Request = (path: string, method?: string, payload?: unknown) => Promise<any>;
 
+export function DatabaseOverviewBlock({ block }: { block: ProjectDatabaseBlock }) {
+  const provider = databaseProviderLabels[block.provider];
+  const status = !block.monitored ? "Accès à configurer" : block.report ? "Voir le relevé" : "Premier relevé en attente";
+  return <details className="security-findings-block">
+    <summary className="security-group-heading security-block-status">
+      <span className="security-group-name">Base de données : <strong>{block.name}{block.name !== provider && ` · ${provider}`}</strong></span>
+      <span className="badge neutral">{status}</span>
+    </summary>
+    <DatabaseCard block={block} />
+  </details>;
+}
+
 function DatabaseCard({ block }: { block: ProjectDatabaseBlock }) {
   const provider = databaseProviderLabels[block.provider];
   const title = block.name === provider ? block.name : `${block.name} · ${provider}`;

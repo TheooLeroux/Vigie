@@ -5,6 +5,7 @@ import { coverageLabels, projectSecurity, type ProjectVulnerability, type Servic
 import type { ProjectHealth } from "@/lib/project-health";
 import type { ProjectDetail } from "@/lib/types";
 import type { UpdateState } from "@/lib/updates/types";
+import { DatabaseOverviewBlock } from "./project-databases";
 
 const severityLabels = { critical: "Critique", high: "Élevée", moderate: "Modérée", low: "Faible", unknown: "Non classée" };
 const usageLabels = { runtime: "Dépendance de production", build: "Développement / construction", unknown: "Usage à qualifier" };
@@ -49,10 +50,11 @@ function FindingRows({ rows }: { rows: { item: ProjectVulnerability; reason?: Re
   </ul>;
 }
 
-function Findings({ items, explain, services = [], loading = false }: {
+function Findings({ items, explain, services = [], databases, loading = false }: {
   items: ProjectVulnerability[];
   explain?: ExplainRemediation;
   services?: ServiceCoverage[];
+  databases?: ProjectDetail["databaseBlocks"];
   loading?: boolean;
 }) {
   const blocks = new Map<string, ProjectVulnerability[]>();
@@ -102,6 +104,7 @@ function Findings({ items, explain, services = [], loading = false }: {
         </div>
       </details>
     )}
+    {databases?.map(block => <DatabaseOverviewBlock key={block.id} block={block} />)}
   </div>;
 }
 
@@ -158,7 +161,8 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
       {!!site.resourceWarnings.length && <ul className="security-coverage-note">{site.resourceWarnings.map(warning => <li key={warning}>{warning}</li>)}</ul>}
       <p className="security-coverage-note">Le code personnalisé et les scripts chargés dynamiquement restent à vérifier.</p>
     </section>)}
-    {(security.services.length > 0 || security.vulnerabilities.length > 0) && <Findings items={security.vulnerabilities} explain={explain} services={security.services} loading={loading && !unavailable} />}
+    {(security.services.length > 0 || security.vulnerabilities.length > 0 || !!detail.databaseBlocks?.length) &&
+      <Findings items={security.vulnerabilities} explain={explain} services={security.services} databases={detail.databaseBlocks} loading={loading && !unavailable} />}
     {historical && <div className="security-history"><p><strong>{historical.count} vulnérabilité(s)</strong> relevée(s) lors des derniers contrôles enregistrés.</p><small>Contrôles du {date(historical.checkedAt)}{historical.latestCheckedAt !== historical.checkedAt ? ` au ${date(historical.latestCheckedAt)}` : ""} · {historical.analyzedServices}/{historical.totalServices} service(s) analysé(s){historical.partial ? " · périmètre partiel" : ""}.</small><p>Ces résultats restent consultables, mais ne confirment pas l’état actuel.</p><details className="health-details"><summary>Voir le dernier rapport enregistré</summary>{historical.vulnerabilities.length > 0 ? <Findings items={historical.vulnerabilities} /> : <p>Aucune vulnérabilité n’avait été signalée dans le périmètre de ces contrôles.</p>}{historical.signals.length > 0 && <><h3>Signalements à confirmer dans ce rapport</h3><Findings items={historical.signals} /></>}</details></div>}
     {(security.signals.length > 0 || security.alerts.length > 0) && <details className="health-details security-secondary">
       <summary>{secondarySummary} · hors compteur de vulnérabilités</summary>
