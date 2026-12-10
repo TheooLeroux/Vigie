@@ -11,6 +11,8 @@ if (!id || process.env.VIGIE_UPDATES_ENABLED !== "1" || !process.env.DATABASE_UR
     const run = await readUpdateRun(id);
     const expected = process.env.VIGIE_UPDATE_EXPECT_PURPOSE || "update";
     if (!run || (run.purpose || "update") !== expected || !["update", "assessment"].includes(expected)) throw new Error("Le type du traitement ne correspond pas au workflow.");
+    const digest = process.env.VIGIE_EXPECTED_TAILSCALE_DIGEST;
+    if (digest && (!/^sha256:[a-f0-9]{64}$/.test(digest) || expected !== "update" || run.targets.length !== 1 || run.targets[0].mode !== "image")) throw new Error("L’empreinte attendue est réservée à une mise à jour d’image seule.");
     return executeUpdate(id);
   }).then(async claimed => {
     const run = await readUpdateRun(id);

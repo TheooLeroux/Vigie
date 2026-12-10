@@ -80,7 +80,7 @@ export type UpdateResult = {
   removedWordPressPlugins?: string[];
   wordpressNoChanges?: true;
   managedNode?: ManagedNode;
-  imageUpdate?: { channel: string; previous: string; candidate: string; digest: string; remainingFindings: number; state: "ephemeral-socks"; previousDevice?: string; verified?: { deploymentId: string; digest: string; version: string; device: string }; networkChecks?: import("./socks-health").SocksHealthProof[]; rollbackDeploymentId?: string };
+  imageUpdate?: { channel: string; previous: string; candidate: string; digest: string; remainingFindings: number; state: "ephemeral-socks"; previousDevice?: string; noChange?: true; verified?: { deploymentId: string; digest: string; version: string; device: string }; networkChecks?: import("./socks-health").SocksHealthProof[]; rollbackDeploymentId?: string };
 };
 
 export function remainingNpmFindings(result: UpdateResult) {
