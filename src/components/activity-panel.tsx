@@ -8,6 +8,7 @@ import {
   ChevronDown,
   CircleAlert,
   ClipboardList,
+  ListChecks,
   PackagePlus,
   Search,
   SlidersHorizontal,
@@ -16,7 +17,7 @@ import {
 import { useEffect, useId, useState } from "react";
 import { RecordLink } from "./record-link";
 import { useProjectRealtime } from "./project-realtime";
-import { EmptyState, formatDate } from "./ui";
+import { EmptyState, formatDate, Modal } from "./ui";
 
 import {
   activityCategory as category,
@@ -53,6 +54,25 @@ function ActivityTime({ date }: { date: string }) {
   );
 }
 
+function ActivityDetail({ item }: { item: Activity }) {
+  const counts = item.action === "updates.failed" && /^(\d+) service\(s\) terminé\(s\), (\d+) service\(s\) non confirmé\(s\)\./.exec(item.detail);
+  if (!counts) return <p>{item.detail}</p>;
+  const finished = Number(counts[1]), pending = Number(counts[2]);
+  const firstReason = item.detail.slice(counts[0].length).trim().split(/(?<=\.)\s+/, 1)[0]
+    .replace(/(\d+) alerte\(s\) bloquante\(s\)/g, (_, n: string) =>
+      Number(n) > 1 ? `${n} alertes bloquantes` : `${n} alerte bloquante`);
+  return <>
+    {firstReason && <p>{firstReason}</p>}
+    <details className="activity-report">
+      <summary>
+        <span>{finished} service{finished > 1 ? "s" : ""} terminé{finished > 1 ? "s" : ""} · {pending} à vérifier</span>
+        <span className="activity-report-link">Détails <ChevronDown size={14} aria-hidden="true" /></span>
+      </summary>
+      <p>{item.detail}</p>
+    </details>
+  </>;
+}
+
 function ActivityEvent({ item, onProject }: { item: Activity; onProject: (id: string) => void }) {
   const itemCategory = category(item.action);
   const outcome = activityOutcome(item);
@@ -67,6 +87,10 @@ function ActivityEvent({ item, onProject }: { item: Activity; onProject: (id: st
       <ActivityTime date={item.createdAt} />
       <span className="activity-event-icon" aria-hidden="true"><Icon size={16} /></span>
       <div className="activity-event-body">
+        <div className="activity-event-title">
+          {outcome && <span className="sr-only">{outcome === "failure" ? "Échec. " : "Changement détecté. "}</span>}
+          <strong>{title || item.detail || itemCategory}</strong>
+        </div>
         <div className="activity-event-meta">
           {item.projectId ? (
             <RecordLink
@@ -78,11 +102,7 @@ function ActivityEvent({ item, onProject }: { item: Activity; onProject: (id: st
           ) : item.projectName && item.projectName !== "Espace de travail" ? <span>{item.projectName}</span> : null}
           {item.actorName && <span>{item.actorName}</span>}
         </div>
-        <div className="activity-event-title">
-          {outcome && <span className="sr-only">{outcome === "failure" ? "Échec. " : "Changement détecté. "}</span>}
-          <strong>{title || item.detail || itemCategory}</strong>
-        </div>
-        {title && item.detail && <p>{item.detail}</p>}
+        {title && item.detail && <ActivityDetail item={item} />}
       </div>
     </article>
   );
@@ -148,6 +168,7 @@ export function ActivityPanel({
   const [since, setSince] = useState("");
   const [page, setPage] = useState(0);
   const [clearing, setClearing] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ seenAt: string; total: number } | null>(null);
   const [clearError, setClearError] = useState("");
   const projects = (allProjects ? allProjects.map(item => [item.id, item.name]) : [
     ...new Map(
@@ -210,15 +231,14 @@ export function ActivityPanel({
   const filterCount = [project, kind, since].filter(Boolean).length;
   const hasFilters = !!(query || filterCount);
   async function clearFocus() {
-    if (!request || !remote?.seenAt || clearing) return;
-    const scope = hasFilters || projectId ? "dans cette sélection" : "dans tout l’espace";
-    if (!window.confirm(`Vider « À suivre » pour toute l’équipe ?\n\n${total} ${resultLabel} ${scope}. Le journal complet conservera ces événements.`)) return;
+    if (!request || !confirmation || clearing) return;
     setClearing(true);
     setClearError("");
     try {
       await request("activity/clear-focus", "POST", {
-        seenAt: remote.seenAt, projectId: projectId || project || undefined, query, kind: kind || undefined, since: since || undefined,
+        seenAt: confirmation.seenAt, projectId: projectId || project || undefined, query, kind: kind || undefined, since: since || undefined,
       });
+      setConfirmation(null);
       setResult(null);
       setPage(0);
       setAttempt(value => value + 1);
@@ -338,16 +358,26 @@ export function ActivityPanel({
           </button>
         )}
       </div>
-      <div className="activity-results" role="status">
-        {pending && !remote ? "Recherche dans l’historique…" : !error || remote ? `${countFormat.format(total)} ${resultLabel}` : null}
-        {loading && remote && <span className="activity-limit">Actualisation…</span>}
+      <div className="activity-results">
+        <span role="status" className="activity-count">
+          {pending && !remote ? "Recherche dans l’historique…" : !error || remote ? <><b>{countFormat.format(total)}</b> {resultLabel}{view === "focus" ? " à suivre" : ""}</> : null}
+          {loading && remote && <span className="activity-limit">Actualisation…</span>}
+        </span>
         {view === "focus" && remote?.seenAt && total > 0 && (
-          <button type="button" className="text-button" disabled={clearing || pending} onClick={clearFocus}>
-            {clearing ? "Remise à zéro…" : "Vider « À suivre »"}
+          <button type="button" className="activity-clear" disabled={clearing || pending} onClick={() => {
+            setClearError("");
+            setConfirmation({ seenAt: remote.seenAt, total });
+          }}>
+            <ListChecks size={16} aria-hidden="true" /> Vider À suivre
           </button>
         )}
       </div>
-      {view === "focus" && clearError && <p className="activity-error" role="alert">{clearError}</p>}
+      {confirmation && <Modal title="Vider la vue « À suivre » ?" onClose={() => { if (!clearing) setConfirmation(null); }}
+        description={`${countFormat.format(confirmation.total)} ${confirmation.total === 1 ? "entrée" : "entrées"} ${hasFilters || projectId ? "dans cette sélection" : "dans tout l’espace"}. Le journal complet conserve ces événements pour toute l’équipe.`}>
+        {clearError && <p className="form-error" role="alert">{clearError}</p>}
+        <div className="modal-actions"><button type="button" className="button secondary" disabled={clearing} onClick={() => setConfirmation(null)}>Annuler</button>
+          <button type="button" className="button primary" disabled={clearing} onClick={clearFocus}>{clearing ? "En cours…" : "Vider pour l’équipe"}</button></div>
+      </Modal>}
       {error && <p className="activity-error" role="alert">{error} <button className="text-button" onClick={() => setAttempt(value => value + 1)}>Réessayer</button></p>}
       {(pending || error) && !remote ? null : !visible.length ? (
         <EmptyState
