@@ -259,6 +259,22 @@ test("Compteur : le nouveau scan est lié au digest actif ; aucune preuve réuti
   assert.equal(completedImageControl(target, h.result, detail), null);
 });
 
+test("À jour au mieux : le compteur reprend le scan de l’instance active, jamais celui de l’image écartée", async () => {
+  const h = harness({ candidateFindings: [finding({ id: "CVE-new" })] });
+  await h.execute();
+  const detail = healthFixture(), service = detail.railway![0].services[0];
+  detail.railway![0].observedAt = new Date().toISOString();
+  Object.assign(service, { id: target.remoteId, environmentId: target.environmentId, image: oldReference, repository: null });
+  service.activeDeployments[0].id = oldDeployment;
+  service.activeDeployments[0].evidence!.imageDigest = oldDigest;
+  const control = completedImageControl(target, h.result, detail);
+  assert.ok(control);
+  assert.equal(control.checks[0].phase, "before");
+  assert.deepEqual(control.checks[0].findings.map(item => item.id), ["CVE-old", "CVE-fixed"]);
+  service.activeDeployments[0].id = newDeployment;
+  assert.equal(completedImageControl(target, h.result, detail), null);
+});
+
 test("Intégration : image sans Git/URL/ZIP sélectionnée et verrouillée indépendamment, puis exécutée par son adaptateur", async () => {
   process.env.VIGIE_CONNECTOR_ENCRYPTION_KEY = randomBytes(32).toString("hex");
   process.env.VIGIE_UPDATES_ENABLED = "1"; process.env.VIGIE_UPDATES_RUNNER_REPOSITORY = "qa/runner";
