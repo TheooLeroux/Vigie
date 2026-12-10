@@ -1,0 +1,54 @@
+name: Vigie backups · Mon bilan Prévention
+
+on:
+  schedule:
+    - cron: '13 4 * * *'
+      timezone: Europe/Paris
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vigie-bilan-backups
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name != 'schedule' || vars.VIGIE_BACKUP_LINKED_BILAN == '1')
+    environment: vigie-nes-backups
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Préparer le client PostgreSQL 18
+        shell: bash
+        run: bash scripts/prepare-backup-postgres.sh 18
+      - name: Sauvegarder le frontend, le backend et leur base Railway
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_LINKED_BACKUP_DATABASE_URL }}
+          VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_LINKED_BACKUP_CONNECTOR_KEY }}
+          VIGIE_BACKUP_RAILWAY_KNOWN_HOST: ${{ vars.VIGIE_BACKUP_RAILWAY_KNOWN_HOST }}
+          VIGIE_BACKUP_S3_BUCKET: ${{ secrets.VIGIE_BACKUP_S3_BUCKET }}
+          VIGIE_BACKUP_S3_ENDPOINT: ${{ secrets.VIGIE_BACKUP_S3_ENDPOINT }}
+          VIGIE_BACKUP_S3_KEY_ID: ${{ secrets.VIGIE_BACKUP_S3_KEY_ID }}
+          VIGIE_BACKUP_S3_REGION: ${{ secrets.VIGIE_BACKUP_S3_REGION }}
+          VIGIE_BACKUP_S3_SECRET: ${{ secrets.VIGIE_BACKUP_S3_SECRET }}
+          VIGIE_BACKUP_INVENTORY_DATABASE_URL: ${{ secrets.VIGIE_BACKUP_INVENTORY_DATABASE_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private=$(mktemp -d)
+          trap 'if mountpoint -q "$private"; then sudo umount "$private"; fi; rmdir "$private"' EXIT
+          sudo mount -t tmpfs -o "noswap,nodev,nosuid,noexec,mode=0700,uid=$(id -u),gid=$(id -g),size=6G" tmpfs "$private"
+          mkdir "$private/scratch"
+          export VIGIE_BACKUP_SCRATCH_DIRECTORY="$private/scratch"
+          node --import tsx scripts/backup-bilan-railway.ts

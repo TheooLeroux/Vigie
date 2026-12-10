@@ -39,6 +39,12 @@ Le ZIP contient les trois archives de fichiers, le dump PostgreSQL des schémas 
 
 Le mode manuel `capture` couvre le créneau hebdomadaire. Avec `VIGIE_BACKUP_LINKED_NES=1`, un passage quotidien à 3 h 43 (Paris) vérifie la copie du créneau et reprend les créneaux courants incomplets. La variable d’environnement GitHub `VIGIE_BACKUP_RAILWAY_KNOWN_HOST` contient la clé publique du relais Railway déjà approuvée par l’opérateur.
 
+## Mon bilan Prévention sur Railway
+
+Le workflow `Vigie backups · Mon bilan Prévention` récupère `/app` sur les deux déploiements de production et `/assets` sur le frontend, configuration Caddy comprise. Le backend compilé se trouve dans `/app/build`. Les archives contiennent les dépendances présentes dans ces répertoires. Les variables Railway injectées au démarrage sont à reconfigurer lors d’un redéploiement.
+
+Le worker vérifie que la variable `DATABASE_URL` du backend référence le service `Postgres` suivi par Vigie. Il exporte la base désignée par cette URL et inscrit ses identifiants Railway dans le manifeste. Le volume `Postgres-4DcU` est exclu. Le contrôle quotidien de la copie hebdomadaire s’exécute à 4 h 13 (Paris) lorsque `VIGIE_BACKUP_LINKED_BILAN=1`. Le même workflow permet une reprise manuelle.
+
 ## Vigie sur Vercel
 
 Le ZIP contient les sources du commit réellement servi en production et un export logique de la base PostgreSQL Neon. La sonde Vercel signée confirme le déploiement et l’identité de la base avant et après la collecte. Le worker lit le dump en entier sans connexion à une cible avant de publier le ZIP dans R2.
