@@ -248,7 +248,7 @@ export type WorkspaceData = {
   inventories: Inventory[];
   activity: Activity[];
 };
-export type ProjectObservationDetail = Pick<ProjectDetail, "project" | "hosting" | "vercel" | "railway" | "routing" | "unavailableProviders">;
+export type ProjectObservationDetail = Pick<ProjectDetail, "project" | "hosting" | "vercel" | "railway" | "routing" | "unavailableProviders" | "vercelInstalled">;
 
 export type ProjectDetail = {
   vercelInstalled?: import('./vercel-installed-packages').InstalledReport | null;

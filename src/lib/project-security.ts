@@ -7,6 +7,7 @@ import type { SecurityFinding, UpdateState, UpdateTarget } from "./updates/types
 import { descriptiveTitle } from "./advisory-title";
 import { groupVulnerabilityReferences, severityOrder } from "./vulnerability-references";
 import { activeRailpackImageReport, railpackImageIdentity } from "./updates/railpack-image-report";
+import { astroScopeLimitation, installedWorkspaceVersions, packageVersionKey, sharedWorkspaceCoverage, sharedWorkspaceFinding, unversionedGoogleFonts } from "./vercel-security-scope";
 
 export type CoverageStatus = "covered" | "partial" | "missing" | "pending" | "stale" | "error" | "unsupported";
 export const coverageLabels: Record<CoverageStatus, string> = {
@@ -89,7 +90,7 @@ function expectedTargets(detail: ProjectObservationDetail, state?: UpdateState |
   return targets.filter(target => !productionTargetHeld(detail, target.provider, target.remoteId));
 }
 
-function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail, state?: UpdateState | null): ServiceCoverage {
+function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail, state?: UpdateState | null, installed?: Set<string>): ServiceCoverage {
   const control = state?.automaticControls?.find(item => item.targetId === target.id);
   const service = detail.railway?.flatMap(item => item.connectionId === target.connectionId ? item.services : []).find(item => item.id === target.remoteId && item.environmentId === target.environmentId);
   const image = control?.securityCoverage?.scope === "image" || !!service?.image && !target.repository;
@@ -130,9 +131,25 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
   if (evidence?.npmAudit && !evidence.nextSite && !evidence.viteSite && !evidence.craSite) return outcome("partial", "Audit npm effectué à la publication.", "", {
     ...last, limitations: evidence.limitations,
   });
-  if (evidence?.staticSite) return outcome("partial", evidence.staticSite.packageStatus, "", { ...last, limitations: evidence.limitations, packages: evidence.packages });
+  if (evidence?.staticSite) {
+    const checkedFiles = !!evidence.files && evidence.filesRead?.length === evidence.files;
+    const checkedPackages = evidence.packages === 0 || control.checks.some(check => check.tool === "OSV" && check.status !== "blocked");
+    const covered = checkedFiles && checkedPackages && evidence.staticSite.resourceWarnings.length === 0;
+    return outcome(covered ? "covered" : "partial", evidence.staticSite.packageStatus, "", {
+      ...last, scope: "Fichiers servis et bibliothèques versionnées identifiées", limitations: evidence.limitations, packages: evidence.packages,
+    });
+  }
   if (!control.checks.some(check => securityTools.has(check.tool))) return outcome("pending", "Le contrôle n’a pas fourni de rapport de vulnérabilités exploitable.", "Relancer le contrôle automatique.", last);
-  const limitations = [...(control.securityCoverage?.limitations || [])];
+  const astro = evidence?.astroSite;
+  const checkedAstro = astro && !control.coverage && astro.pages > 0 && astro.scripts === 0 &&
+    astro.components.some(component => component.name === "astro") &&
+    astro.resources.every(resource => resource === unversionedGoogleFonts) &&
+    evidence.limitations.every(limit => limit === astroScopeLimitation) &&
+    control.checks.some(check => check.tool === "OSV" && check.status !== "blocked");
+  if (checkedAstro) return outcome("covered", "Pages servies, générateurs identifiés et verrou analysés.", "", {
+    ...last, limitations: [...evidence.limitations, ...astro.resources, "Les versions installées pendant le build restent à attester."], packages: evidence.packages,
+  });
+  const limitations = (evidence?.limitations ?? []).filter(limit => !installed || !sharedWorkspaceCoverage.some(prefix => limit.startsWith(prefix)));
   const imageScan = control.securityCoverage?.scope === "image" && control.checks.some(check => check.tool === "Trivy" && check.status !== "blocked");
   if (railpack && railpack.caddy !== "minimal-static" && !railpackReport && !imageScan) limitations.push("Le verrou applicatif est couvert. Le système et les bibliothèques de l’image Railpack attendent un scan lié à ce déploiement.");
   else if (target.mode === "git" && !railpackReport && !imageScan && (service?.builder === "DOCKERFILE" || service?.builder === "RAILPACK")) {
@@ -142,9 +159,15 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
   // Legacy reports have no structured coverage: retain concrete WordPress reservations.
   if (!control.securityCoverage && target.mode === "wordpress") limitations.push(...control.warnings);
   if (!control.securityCoverage && control.sourceQualification?.sharedLock) limitations.push("Le verrou est partagé avec d’autres services ; le périmètre exact reste à confirmer.");
-  if (control.checks.some(check => check.findings.some(finding => finding.kind === "unconfirmed"))) limitations.push("L’applicabilité de certains signalements au service reste à confirmer.");
+  if (control.checks.some(check => check.findings.some(finding =>
+    finding.kind === "unconfirmed" && (!installed || finding.explanation !== sharedWorkspaceFinding))))
+    limitations.push("L’applicabilité de certains signalements au service reste à confirmer.");
   if (control.coverage === "partial" && !limitations.length) limitations.push(...control.warnings, "Une partie du service n’est pas analysée.");
   const checkedAt = [control.checkedAt, imageCheckedAt].filter(Boolean).sort()[0];
+  if (installed && !limitations.length) return outcome("covered", "Toutes les versions relevées à l’installation ont été recoupées avec le scan OSV du verrou.", "", {
+    checkedAt, scope: "Paquets réellement installés lors du build et versions observées en production", packages: installed.size,
+    limitations: evidence?.nextSite?.limitations ?? [],
+  });
   return outcome(limitations.length ? "partial" : "covered", limitations.length ? "Certains composants restent à vérifier." : "Le périmètre déclaré a été analysé pour l’état actuel.", limitations.length ? "Compléter les composants ou preuves indiqués ci-dessous." : "", { checkedAt, limitations: [...new Set(limitations)], packages: control.securityCoverage?.functionAudit?.versions ?? control.securityCoverage?.packages });
 }
 
@@ -182,12 +205,19 @@ export function lastRecordedSecurity(projectId: string, targets: Pick<UpdateTarg
 }
 
 export function projectSecurity(detail: ProjectObservationDetail, state?: UpdateState | null, health = projectHealth(detail, state)) {
-  const entries = normalizedVulnerabilities(health.securityEvidence);
+  const targets = expectedTargets(detail, state);
+  const controls = new Map(state?.automaticControls?.map(control => [control.targetId, control]));
+  const installed = new Map(targets.map(target => [target.id, installedWorkspaceVersions(target, detail, controls.get(target.id))]));
+  const entries = normalizedVulnerabilities(health.securityEvidence.flatMap(entry => {
+    const versions = installed.get(entry.targetId);
+    if (!versions || entry.tool !== "OSV" || entry.finding.kind !== "unconfirmed" || entry.finding.explanation !== sharedWorkspaceFinding) return [entry];
+    if (!versions.has(packageVersionKey({ name: entry.finding.package, version: entry.finding.version }))) return [];
+    return [{ ...entry, finding: { ...entry.finding, kind: "vulnerability" as const, explanation: "Version confirmée dans les paquets installés pendant le build du déploiement." } }];
+  }));
   const vulnerabilities = entries.filter(item => item.kind === "vulnerability");
   const signals = entries.filter(item => item.kind !== "vulnerability" && !item.id.startsWith("EOL-"));
   const alerts = [...health.securityOtherAlerts, ...entries.filter(item => item.id.startsWith("EOL-")).map(item => `${item.service} · ${item.package} : système en fin de support.`)];
-  const targets = expectedTargets(detail, state);
-  const services = targets.map(target => serviceCoverage(target, detail, state));
+  const services = targets.map(target => serviceCoverage(target, detail, state, installed.get(target.id)));
   const coveredServices = services.filter(item => item.status === "covered").length;
   const analyzedServices = services.filter(item => item.status === "covered" || item.status === "partial").length;
   const known = !detail.unavailableProviders?.length && services.length > 0 && coveredServices === services.length;
@@ -198,6 +228,7 @@ export function projectSecurity(detail: ProjectObservationDetail, state?: Update
   const auditOnly = buildAudits.length > 0 && buildAudits.length === analyzedServices &&
     !services.some(service => service.evidence?.nextSite || service.evidence?.viteSite || service.evidence?.craSite);
   const lastKnown = !known && !partial ? lastRecordedSecurity(detail.project.id, targets, state) : undefined;
-  const label = !services.length && publicHosting(detail.routing)?.provider === "Shopify" ? "Sécurité Shopify non couverte" : coverageLabels[status];
+  const label = !services.length && publicHosting(detail.routing)?.provider === "Shopify" ? "Sécurité Shopify non couverte" :
+    known && services.every(service => service.evidence?.staticSite) ? "Fichiers servis vérifiés" : coverageLabels[status];
   return { ...vulnerabilityCounts(vulnerabilities), vulnerabilities, signals, alerts, buildAudits, auditOnly, services, known, partial, status, label, coveredServices, analyzedServices, totalServices: services.length, checkedAt, lastKnown };
 }

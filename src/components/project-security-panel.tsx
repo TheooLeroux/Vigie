@@ -94,7 +94,7 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
   const loading = updates === undefined;
   const staticSites = security.services.flatMap(service => {
     const evidence = service.evidence;
-    return service.status === "partial" && evidence?.staticSite ? [{ service, evidence, site: evidence.staticSite }] : [];
+    return (service.status === "covered" || service.status === "partial") && evidence?.staticSite ? [{ service, evidence, site: evidence.staticSite }] : [];
   });
   const staticOnly = staticSites.length > 0 && staticSites.length === security.totalServices && !detail.unavailableProviders?.length;
   const secondarySummary = [security.signals.length > 0 ? `${security.signals.length} signalement(s) à confirmer` : "", security.alerts.length > 0 ? `${security.alerts.length} autre(s) alerte(s)` : ""].filter(Boolean).join(" · ");

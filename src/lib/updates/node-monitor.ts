@@ -1,4 +1,5 @@
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { sharedWorkspaceFinding } from "../vercel-security-scope";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gt, valid } from "semver";
@@ -107,7 +108,7 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
         ? "Versions du workspace résolues dans le verrou. Les alertes restent calculées sur le verrou partagé et leur applicabilité au service doit être confirmée."
         : "Analyse du verrou partagé du dépôt, qui référence ce workspace. Les alertes couvrent aussi d’autres services ; leur applicabilité à ce service doit être confirmée. Les versions disponibles de ses dépendances ne sont pas isolées par ce contrôle.");
       const securityCoverage: SecurityCoverageDetails = { scope: "dependencies", packages: packages.length, limitations: [warnings[1]], lockVersions, workspaceLock };
-      return { sourceQualification, checks: [securityCheck("OSV", "before", "Verrou partagé du dépôt · " + target.root, findings.map(finding => ({ ...finding, scope: target.root, kind: "unconfirmed" as const, explanation: "Signalement dans le verrou partagé du dépôt ; applicabilité à ce service à confirmer." })))], updates: [], warnings, securityCoverage };
+      return { sourceQualification, checks: [securityCheck("OSV", "before", "Verrou partagé du dépôt · " + target.root, findings.map(finding => ({ ...finding, scope: target.root, kind: "unconfirmed" as const, explanation: sharedWorkspaceFinding })))], updates: [], warnings, securityCoverage };
     }
     const names = [...new Set(["dependencies", "devDependencies", "optionalDependencies"].flatMap(section => Object.keys(manifest[section] || {})))];
     if (names.length > 250) throw new ApiError("Trop de dépendances directes pour ce contrôle.");
