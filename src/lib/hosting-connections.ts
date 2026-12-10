@@ -16,6 +16,7 @@ import {
 import type { HostingConnection } from "./types";
 import { claimHostingObservation, hostingStorage } from "./hosting-storage";
 import { collectO2switchInstallations } from "./connectors/o2switch-discovery";
+import { readConnectionAccess, testConnectionAccess } from "./connection-access";
 import {
   applyDiscoverySnapshot,
   hostingDiscovery,
@@ -108,14 +109,14 @@ function publicConnection(
 ): HostingConnection {
   return { ...data, configured };
 }
-export async function hostingConnections(): Promise<HostingConnection[]> {
-  return (
-    (await (await store())
+export async function hostingConnections(includeAccess = false): Promise<HostingConnection[]> {
+  const rows = await (await store())
       .prepare(
-        "SELECT data,secret_cipher IS NOT NULL AS configured FROM hosting_connections WHERE workspace='live' ORDER BY json_extract(data,'$.name')",
+        "SELECT id,data,secret_cipher FROM hosting_connections WHERE workspace='live' ORDER BY json_extract(data,'$.name')",
       )
-      .all()) as { data: string; configured: number }[]
-  ).map((r) => publicConnection(JSON.parse(r.data), Boolean(r.configured)));
+      .all() as Stored[];
+  const checks = includeAccess ? await readConnectionAccess("o2switch", rows) : new Map();
+  return rows.map(r => ({ ...publicConnection(JSON.parse(r.data), Boolean(r.secret_cipher)), accessCheck: checks.get(r.id) }));
 }
 export async function saveHostingConnection(
   raw: unknown,
@@ -197,27 +198,13 @@ export async function testHostingConnection(
     throw new ApiError(
       "Renseignez d’abord un jeton API dans les paramètres de cette connexion.",
     );
-  if (running.has(id))
-    throw new ApiError(
-      "Une vérification est déjà en cours pour ce compte.",
-      409,
-    );
-  if (
-    connection.lastCheckedAt &&
-    Date.now() - new Date(connection.lastCheckedAt).getTime() < 10_000
-  )
-    throw new ApiError(
-      "Attendez quelques secondes avant de relancer la vérification.",
-      429,
-    );
   const secret = decrypt(stored.secret_cipher, connection);
-  running.add(id);
-  try {
+  const accessCheck = await testConnectionAccess("o2switch", stored, () => row(id), async () => {
     const result = await probeO2switch({ ...connection, secret }, transport);
-    return recordHostingProbe(id, result, stored);
-  } finally {
-    running.delete(id);
-  }
+    if (!result.ok) throw new ApiError(result.message, result.httpStatus ?? 502);
+  });
+  const current = await row(id);
+  return { ...publicConnection(JSON.parse(current.data), Boolean(current.secret_cipher)), accessCheck };
 }
 async function recordHostingProbe(
   id: string,

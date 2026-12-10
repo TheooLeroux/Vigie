@@ -6,6 +6,7 @@ import { addProjectDatabase, availableProjectDatabases, removeProjectDatabase } 
 import {
   vercelState,
   saveVercelConnection,
+  testVercelConnection,
   synchronizeVercel,
   createVercelProject,
   linkVercelProject,
@@ -14,6 +15,7 @@ import {
 import {
   railwayState,
   saveRailwayConnection,
+  testRailwayConnection,
   synchronizeRailway,
   linkRailwayProject,
   createRailwayProject,
@@ -173,9 +175,9 @@ async function handleRequest(request: Request, context: Context) {
       if (root === "updates" && path.length === 1)
         return Response.json(await projectUpdates(z.string().uuid().parse(url.searchParams.get("projectId"))));
       if (root === "vercel" && path.length === 1)
-        return Response.json((await vercelState()));
+        return Response.json((await vercelState({ includeAccess: true })));
       if (root === "railway" && path.length === 1)
-        return Response.json((await railwayState()));
+        return Response.json((await railwayState({ includeAccess: true })));
       if (
         root === "installations" &&
         id &&
@@ -184,7 +186,7 @@ async function handleRequest(request: Request, context: Context) {
       )
         return Response.json((await observerPlan(id)));
       if (root === "connections" && path.length === 1) {
-        const connections = (await hostingConnections());
+        const connections = (await hostingConnections(true));
         return Response.json({
           connections,
           discoveries: Object.fromEntries(
@@ -305,6 +307,8 @@ async function handleRequest(request: Request, context: Context) {
         return Response.json((await saveVercelConnection(raw)), { status: 201 });
       if (root === "vercel" && id && child === "sync" && path.length === 3)
         return Response.json(await synchronizeVercel(id));
+      if (root === "vercel" && id && child === "test" && path.length === 3)
+        return Response.json(await testVercelConnection(id));
       if (
         root === "vercel" &&
         id &&
@@ -334,6 +338,8 @@ async function handleRequest(request: Request, context: Context) {
         return Response.json((await saveRailwayConnection(raw)), { status: 201 });
       if (root === "railway" && id && child === "sync" && path.length === 3)
         return Response.json(await synchronizeRailway(id));
+      if (root === "railway" && id && child === "test" && path.length === 3)
+        return Response.json(await testRailwayConnection(id));
       if (
         root === "railway" &&
         id &&

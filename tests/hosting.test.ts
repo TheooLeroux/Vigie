@@ -58,17 +58,18 @@ async function call(
   );
 }
 async function expireCooldown(id: string) {
+  const key = "hosting:access:1:o2switch:" + id;
   const row = (await database()
-    .prepare("SELECT data FROM hosting_connections WHERE id=?")
-    .get(id)) as { data: string };
+    .prepare("SELECT data FROM wordpress_catalog WHERE cache_key=?")
+    .get(key)) as { data: string };
   (await database()
-    .prepare("UPDATE hosting_connections SET data=? WHERE id=?")
+    .prepare("UPDATE wordpress_catalog SET data=? WHERE cache_key=?")
     .run(
       JSON.stringify({
         ...JSON.parse(row.data),
-        lastCheckedAt: "2020-01-01T00:00:00.000Z",
+        checkedAt: "2020-01-01T00:00:00.000Z",
       }),
-      id,
+      key,
     ));
 }
 test("o2switch : adresses autorisées, fonction fixe, jeton et Basic sans redirection", async () => {
@@ -199,9 +200,10 @@ test("connexions : secrets chiffrés, API Google obligatoire, statuts réels et 
     connection.id,
     fake(Response.json(success)),
   );
-  assert.equal(connection.status, "connected");
-  assert.equal(connection.domains.length, 3);
-  const lastSuccess = connection.lastSuccessAt;
+  assert.equal(connection.status, "untested");
+  assert.equal(connection.domains.length, 0);
+  assert.equal(connection.lastSuccessAt, null);
+  assert.equal(connection.accessCheck.error, null);
   await assert.rejects(
     testHostingConnection(connection.id, fake(Response.json(success))),
     /Attendez/,
@@ -211,14 +213,10 @@ test("connexions : secrets chiffrés, API Google obligatoire, statuts réels et 
     connection.id,
     fake(new Response("secret-debug", { status: 401 })),
   );
-  assert.equal(connection.status, "error");
-  assert.equal(connection.error.code, "authentication");
-  assert.equal(connection.lastSuccessAt, lastSuccess);
-  assert.equal(
-    connection.domains.length,
-    3,
-    "dernier relevé réussi conservé avec sa date",
-  );
+  assert.equal(connection.status, "untested");
+  assert.equal(connection.error, null);
+  assert.match(connection.accessCheck.error, /Accès refusé/);
+  assert.equal(connection.domains.length, 0);
   let release!: (response: Response) => void;
   (await expireCooldown(connection.id));
   const pending = testHostingConnection(
@@ -233,16 +231,17 @@ test("connexions : secrets chiffrés, API Google obligatoire, statuts réels et 
     /déjà en cours/,
   );
   (await saveHostingConnection(
-    { ...input, name: "Renommé", secret: "" },
+    { ...input, name: "Renommé", secret: "concurrent-token" },
     connection.id,
   ));
   release(Response.json(success));
-  await assert.rejects(pending, /configuration a changé/);
+  await assert.rejects(pending, /accès a changé/);
   const rotated = (await saveHostingConnection(
     { ...input, secret: "replacement-token" },
     connection.id,
   ));
   assert.equal(rotated.status, "untested");
+  assert.equal((await hostingConnections(true))[0]?.accessCheck, undefined);
   stored = (await database()
     .prepare("SELECT * FROM hosting_connections WHERE id=?")
     .get(connection.id)) as Record<string, string>;

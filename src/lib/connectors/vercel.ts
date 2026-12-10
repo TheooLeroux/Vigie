@@ -273,6 +273,22 @@ export async function readVercelProductionPointers(
   }).sort((a, b) => a.projectId.localeCompare(b.projectId));
 }
 
+async function readVercelTeam(teamId: string, get: ReturnType<typeof vercelReader>) {
+  teamIdSchema.parse(teamId);
+  const team = z.object({
+    id: teamIdSchema,
+    slug: z.string().min(1).max(150).regex(/^[a-zA-Z0-9_-]+$/),
+    name: z.string().min(1).max(250),
+  }).safeParse(await get("/v2/teams/" + teamId));
+  if (!team.success || team.data.id !== teamId)
+    throw new ApiError("Équipe Vercel non confirmée.", 502);
+  return team.data;
+}
+
+export async function checkVercelAccess(teamId: string, token: string, transport: typeof fetch = fetch) {
+  await readVercelTeam(teamId, vercelReader(token, transport, AbortSignal.timeout(10_000)));
+}
+
 export async function collectVercel(
   teamId: string,
   token: string,
@@ -283,20 +299,7 @@ export async function collectVercel(
     signal = AbortSignal.any([AbortSignal.timeout(120_000), abort.signal]);
   const get = vercelReader(token, transport, signal);
   try {
-    const rawTeam = await get("/v2/teams/" + teamId),
-      team = z
-        .object({
-          id: teamIdSchema,
-          slug: z
-            .string()
-            .min(1)
-            .max(150)
-            .regex(/^[a-zA-Z0-9_-]+$/),
-          name: z.string().min(1).max(250),
-        })
-        .parse(rawTeam);
-    if (team.id !== teamId)
-      throw new ApiError("Équipe Vercel inattendue.", 502);
+    const team = await readVercelTeam(teamId, get);
     const rawProjects = await listVercelProjects(teamId, get);
     const baseProjects = rawProjects.map(project => projectBase(project, team));
     const results = new Array<VercelProject>(rawProjects.length);

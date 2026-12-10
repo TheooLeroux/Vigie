@@ -76,6 +76,7 @@ export type VercelConnection = {
   name: string;
   teamId: string;
   configured: boolean;
+  accessCheck?: import("./connection-types").ConnectionAccess;
   incident?: import("./watch-incident").WatchIncident;
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;

@@ -140,6 +140,21 @@ async function readJson(response: Response) {
     throw new ApiError("Réponse Railway illisible.", 502);
   }
 }
+export async function checkRailwayAccess(workspaceId: string, token: string, transport: typeof fetch = fetch) {
+  id.parse(workspaceId);
+  const response = await transport("https://backboard.railway.com/graphql/v2", {
+    method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000),
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json", "User-Agent": "Vigie/1.0" },
+    body: JSON.stringify({ query: "query VigieAccess($workspaceId: String!) { workspace(workspaceId: $workspaceId) { id } }", variables: { workspaceId } }),
+  });
+  if ([401, 403].includes(response.status)) throw new ApiError("Railway refuse le jeton ou l’accès à ce workspace.", 502);
+  if (response.status === 429) throw new ApiError("Limite API Railway atteinte. Réessayez dans quelques minutes.", 429);
+  if (!response.ok) throw new ApiError("Le service Railway n’a pas confirmé le test.", 502);
+  const decoded = z.object({ data: z.object({ workspace: z.object({ id }) }), errors: z.array(z.unknown()).optional() }).safeParse(await readJson(response));
+  if (!decoded.success || decoded.data.errors?.length || decoded.data.data.workspace.id !== workspaceId)
+    throw new ApiError("Railway ne confirme pas l’accès à ce workspace.", 502);
+}
+
 export async function collectRailway(
   workspaceId: string,
   token: string,

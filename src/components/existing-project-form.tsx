@@ -3,6 +3,7 @@
 import type { RailwayState } from "@/lib/railway-types";
 import type { HostingDiscovery } from "@/lib/types";
 import type { VercelState } from "@/lib/vercel-types";
+import { connectionProviders, type HostedProjectSearch } from "@/lib/connection-types";
 import { Link2, Loader2, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { EmptyState, Modal, ProviderBadge } from "./ui";
@@ -20,15 +21,17 @@ export function ExistingProjectForm({
   onAdded,
   onClose,
   onConnections,
+  initialSearch,
 }: {
   request: (path: string, method?: string, payload?: unknown) => Promise<any>;
   onAdded: (id: string, alreadyFollowed: boolean, collectionQueued: boolean) => Promise<void>;
   onClose: () => void;
-  onConnections: () => void;
+  onConnections: (search: HostedProjectSearch) => void;
+  initialSearch?: HostedProjectSearch;
 }) {
   const [items, setItems] = useState<Candidate[]>([]);
-  const [query, setQuery] = useState("");
-  const [provider, setProvider] = useState("");
+  const [query, setQuery] = useState(initialSearch?.query ?? "");
+  const [provider, setProvider] = useState<HostedProjectSearch["provider"]>(initialSearch?.provider ?? "");
   const [selected, setSelected] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -191,12 +194,12 @@ export function ExistingProjectForm({
             value={provider}
             disabled={busy || !!created}
             onChange={(e) => {
-              setProvider(e.target.value);
+              setProvider(connectionProviders.find(item => item === e.target.value) ?? "");
               setSelected("");
             }}
           >
             <option value="">Tous les hébergeurs</option>
-            {["o2switch", "Vercel", "Railway"].map((p) => (
+            {connectionProviders.map((p) => (
               <option key={p}>{p}</option>
             ))}
           </select>
@@ -251,7 +254,7 @@ export function ExistingProjectForm({
           <button
             className="text-button"
             disabled={busy}
-            onClick={onConnections}
+            onClick={() => onConnections({ provider, query })}
           >
             Ouvrir les connexions
           </button>

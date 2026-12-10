@@ -15,8 +15,9 @@ import { clearWatchAlert, queueWatchAlert } from "./watch-alerts";
 import { HostingObservationFailure, recordWatchFailure } from "./watch-incident";
 import { ApiError } from "./http";
 import { sealConnectorSecret, openConnectorSecret } from "./connector-secrets";
-import { collectVercel } from "./connectors/vercel";
+import { checkVercelAccess, collectVercel } from "./connectors/vercel";
 import { claimHostingObservation } from "./hosting-storage";
+import { readConnectionAccess, testConnectionAccess } from "./connection-access";
 import type { Access, Project, Service, Environment, Client } from "./types";
 import type {
   VercelConnection,
@@ -72,12 +73,19 @@ export async function withVercelCredentials<T>(id: string, run: (token: string, 
   return run(openConnectorSecret(stored.secret_cipher, context(stored)), stored.team_id);
 }
 const running = new Set<string>();
-export async function vercelState({ includeDisplayLabels = true, projectIds }: { includeDisplayLabels?: boolean; projectIds?: string[] } = {}): Promise<VercelState> {
-  const connections = (
-    (await (await storage())
+export async function testVercelConnection(id: string, transport: typeof fetch = fetch) {
+  const stored = await row(id);
+  const token = stored.secret_cipher ? openConnectorSecret(stored.secret_cipher, context(stored)) : "";
+  return testConnectionAccess("Vercel", stored, () => row(id), () => checkVercelAccess(stored.team_id, token, transport));
+}
+export async function vercelState({ includeDisplayLabels = true, projectIds, includeAccess = includeDisplayLabels }: {
+  includeDisplayLabels?: boolean; projectIds?: string[]; includeAccess?: boolean;
+} = {}): Promise<VercelState> {
+  const accounts = await (await storage())
       .prepare("SELECT * FROM vercel_connections ORDER BY rowid")
-      .all()) as ConnectionRow[]
-  ).map(connection);
+      .all() as ConnectionRow[];
+  const access = includeAccess ? await readConnectionAccess("Vercel", accounts) : new Map();
+  const connections = accounts.map(account => ({ ...connection(account), accessCheck: access.get(account.id) }));
   const projects = (await Promise.all((
     (await (await storage())
       .prepare("SELECT * FROM vercel_projects" +

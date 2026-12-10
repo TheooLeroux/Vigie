@@ -26,7 +26,7 @@ import {
 } from "@/lib/railway-status";
 import { RecordLink } from "./record-link";
 import { RailwayBuildDetails, railwayVersionPreview } from "./railway-build-details";
-import { ConnectionReading, ObservationDetails, useObservationTime } from "./observation-details";
+import { ConnectionChecks, ObservationDetails, useObservationTime } from "./observation-details";
 import { Modal, Field, formatDate, OutLink } from "./ui";
 type RequestApi = (
   path: string,
@@ -72,7 +72,8 @@ export function RailwayConnectionsPanel({
     setBusy(id);
     setError("");
     try {
-      setState(await request(`railway/${id}/sync`, "POST", {}));
+      await request(`railway/${id}/sync`, "POST", {});
+      setState(await request("railway"));
       await onRefresh();
     } catch (e) {
       setError((e as Error).message);
@@ -80,6 +81,13 @@ export function RailwayConnectionsPanel({
     } finally {
       setBusy("");
     }
+  }
+  async function testAccess(id: string) {
+    setBusy(`${id}:access`);
+    setError("");
+    try { await request(`railway/${id}/test`, "POST", {}); setState(await request("railway")); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(""); }
   }
   return (
     <section className="railway-section">
@@ -212,30 +220,16 @@ export function RailwayConnectionsPanel({
                     <h2>{c.name}</h2>
                     <p>{linked.length} dans le parc{needsAttention.length > 0 && ` · ${needsAttention.length} à traiter`}</p>
                   </div>
-                  <div className="connection-card-tools">
-                    <ConnectionReading configured={c.configured} error={c.error} lastSuccessAt={c.lastSuccessAt} />
-                    <button
-                      className="button primary"
-                      disabled={!!busy}
-                      onClick={() => c.configured ? void sync(c.id) : setEdit(c)}
-                    >
-                      {busy === c.id ? <Loader2 size={15} className="spin" />
-                        : c.configured ? <RefreshCw size={15} /> : <Pencil size={14} />}
-                      {busy === c.id ? "Synchronisation…" : c.configured ? "Synchroniser" : "Configurer l’accès"}
-                    </button>
-                  </div>
                 </div>
                 <div className="connection-body">
-                  {c.error && (
-                    <p className="connection-error" role="alert">
-                      {c.error}
-                    </p>
-                  )}
+                  <ConnectionChecks configured={c.configured} access={c.accessCheck} error={c.error} lastSuccessAt={c.lastSuccessAt}
+                    busy={!!busy} testing={busy === `${c.id}:access`} detecting={busy === c.id}
+                    onTest={() => void testAccess(c.id)} onDetect={() => void sync(c.id)} onConfigure={() => setEdit(c)} />
                   {c.configured && (
                     <details className="connection-settings">
-                      <summary>Accès au compte</summary>
+                      <summary>Paramètres du compte</summary>
                       {c.lastAttemptAt && c.lastAttemptAt !== c.lastSuccessAt && (
-                        <p className="subtle">Dernière tentative le {formatDate(c.lastAttemptAt)}</p>
+                        <p className="subtle">Dernière tentative de détection le {formatDate(c.lastAttemptAt)}</p>
                       )}
                       <div className="heading-actions">
                         <button className="button secondary" disabled={!!busy} onClick={() => setEdit(c)}>
@@ -264,14 +258,13 @@ export function RailwayConnectionsPanel({
           connection={edit === "new" ? undefined : edit}
           onClose={() => setEdit(null)}
           onSubmit={async (input) => {
-            const c = await request(
+            await request(
               edit === "new" ? "railway" : `railway/${edit.id}`,
               edit === "new" ? "POST" : "PATCH",
               input,
             );
             setState(await request("railway"));
             setEdit(null);
-            await sync(c.id);
           }}
         />
       )}
@@ -429,7 +422,7 @@ function RailwayForm({
             Annuler
           </button>
           <button className="button primary" disabled={busy}>
-            {busy ? "Connexion…" : "Enregistrer et synchroniser"}
+            {busy ? "Enregistrement…" : "Enregistrer l’accès"}
           </button>
         </div>
       </form>
