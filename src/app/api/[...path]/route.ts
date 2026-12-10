@@ -32,7 +32,7 @@ import { readProjectRoutings } from "@/lib/production-routing";
 import { publicHosting } from "@/lib/production-observation";
 import { invalidateMaintenanceCache } from "@/lib/scheduled-maintenance-cache";
 import { loadSecurityWatchSnapshot } from "@/lib/security-watch-cache";
-import { activityPage } from "@/lib/activity";
+import { activityPage, clearActivityFocus } from "@/lib/activity";
 import { downloadBackup, listBackups } from "@/lib/backups";
 import { backupSiteOptions, requestBackup } from "@/lib/manual-backup";
 import {
@@ -115,6 +115,8 @@ async function handleRequest(request: Request, context: Context) {
     const { path } = await context.params;
     const [root, id, child] = path;
     const method = request.method;
+    if (method === "POST" && root === "activity" && id === "clear-focus" && path.length === 2)
+      return Response.json(await clearActivityFocus(await body(request), workspace));
     if (method === "POST" && root === "backups" && path.length === 1) {
       return Response.json(await requestBackup(await body(request)), { status: 202 });
     }
