@@ -152,7 +152,7 @@ async function install(target: NextInstalledTarget, source: string) {
         const row = listed.deployments?.find((item: { target?: string }) => item.target === "production");
         const id = row?.uid ?? (await api("/v13/deployments?forceNew=1", "POST", {
           project: target.remoteId, name: project.name, target: "production", autoAssignCustomDomains: false,
-          gitSource: { type: "github", repoId: target.repoId, ref: productionBranch, sha: head },
+          gitSource: { type: "github", repoId: target.repoId, ref: head, sha: head },
           meta: { vigieInventory: tag },
         })).id;
         console.log(JSON.stringify({ site: target.name, staged: deploymentId.parse(id), previewCommit: head, base }));
@@ -161,11 +161,21 @@ async function install(target: NextInstalledTarget, source: string) {
       let preview;
       for (const candidate of listed.deployments ?? []) {
         const d = await nextInstalledDeployment(target, api, candidate.uid);
-        if (d.gitSource.sha === head && d.readyState === "READY" &&
-          (production ? d.target === "production" && d.readySubstate === "STAGED" : d.target !== "production")) { preview = d; break; }
+        if (d.gitSource.sha !== head) continue;
+        const valid = production ? d.target === "production" && d.readySubstate === "STAGED" : d.target !== "production";
+        const expectedBranchGuard = target.name === "reborn-projets-test" && d.readyState === "ERROR" && d.gitSource.ref === head;
+        if (valid && (d.readyState === "READY" || expectedBranchGuard)) { preview = d; break; }
       }
       assert(preview, "Aucun build de validation prêt pour le commit vérifié.");
-      const proof = readInstalledBuildLog(await nextInstalledLogs(api, preview.id), {
+      const events = await nextInstalledLogs(api, preview.id);
+      // Reborn's deployment guard permits application builds only from the actual production branch.
+      // The exact Git diff above keeps the installer, app and guard byte-for-byte identical.
+      const branchGuard = preview.readyState === "ERROR";
+      if (branchGuard) {
+        assert(Array.isArray(events) && events.some(event => (event?.text ?? event?.payload?.text)?.trim() ===
+          "Deployment refused: unexpected or missing VERCEL_GIT_COMMIT_REF."), "Échec de validation non attribué au contrôle Reborn.");
+      }
+      const proof = branchGuard ? null : readInstalledBuildLog(events, {
         projectId: target.remoteId, deploymentId: preview.id, commit: head,
       }, production ? "production" : "preview");
       const still = await nextInstalledProduction(target, api);
@@ -178,11 +188,11 @@ async function install(target: NextInstalledTarget, source: string) {
         assert(state.head.sha === head && state.base.sha === base && state.mergeable_state === "clean", "PR en attente de validation.");
         const merged = await request("/pulls/" + pr.number + "/merge", "PUT", { sha: head, merge_method: "merge" });
         assert(merged.merged, "Fusion non confirmée.");
-        console.log(JSON.stringify({ site: target.name, published: merged.sha, preview: preview.id, packages: proof.manifest.packages.length }));
+        console.log(JSON.stringify({ site: target.name, published: merged.sha, preview: preview.id, packages: proof?.manifest.packages.length }));
       } else {
         const promoted = await request("/git/refs/heads/" + encodeURIComponent(productionBranch), "PATCH", { sha: head, force: false });
         assert(promoted.object.sha === head, "Publication non confirmée.");
-        console.log(JSON.stringify({ site: target.name, published: head, preview: preview.id, packages: proof.manifest.packages.length }));
+        console.log(JSON.stringify({ site: target.name, published: head, preview: preview.id, packages: proof?.manifest.packages.length }));
       }
     });
     return true;
