@@ -26,10 +26,12 @@ test("Analyser les versions livrées et fusionnées et conserver le verrou en ca
   const shared = securityCheck("OSV","before","Verrou partagé du dépôt · apps/api",[{id:"GHSA-test",aliases:[],package:pkg.name,version:"2.0.0",severity:"moderate",kind:"unconfirmed"}]);
   const site = {checks:[shared],warnings:[],updates:[],securityCoverage:{scope:"dependencies" as const, limitations:[]}};
   const result = await auditCabinesFunction(site,[fn],"dpl_1","apps/api",async packages=>{
-    assert.deepEqual(packages.map(p=>p.name),[pkg.name,embedded.name]);return [];
+    assert.deepEqual(packages.map(p=>p.name),[pkg.name,embedded.name]);return [{id:"OSV-test",aliases:[],package:pkg.name,version:pkg.version,severity:"low",scope:packages[0].origin,usage:"runtime"}];
   });
   assert.deepEqual(result.securityCoverage?.functionAudit,{versions:2,sharedOnly:1});
   assert.equal(result.checks.length,1);assert.equal(result.checks[0].scope,"Paquets des fonctions Vercel publiées");
+  assert.equal(result.checks[0].findings[0].scope,"apps/api");
+  assert.match(result.checks[0].findings[0].explanation!,/Fonction \/index/);
   assert.match(result.securityCoverage!.limitations[0],/sans carte/);
   const failed = await auditCabinesFunction(site,[fn],"dpl_1","apps/api",async()=>{throw Error("OSV");});
   assert.deepEqual(failed.checks,[shared]);assert.equal(failed.securityCoverage?.functionAudit,undefined);

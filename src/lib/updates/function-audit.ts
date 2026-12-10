@@ -35,7 +35,10 @@ export async function auditCabinesFunction(site: Observation, functions: Functio
   }
   const sharedLimit = (s: string) => !!shared && (s.startsWith("Versions du workspace résolues dans le verrou.") || s.startsWith("Analyse du verrou partagé du dépôt,"));
   const limitations = [...coverage.limitations.filter(s => !sharedLimit(s)), ...limits];
-  const check = securityCheck("OSV", "before", "Paquets des fonctions Vercel publiées", findings);
+  // Project summaries select evidence by the deployment root. Keep the route
+  // as the provenance and the application root as the finding's scope.
+  const check = securityCheck("OSV", "before", "Paquets des fonctions Vercel publiées",
+    findings.map(finding => ({ ...finding, scope: root, explanation: "Version confirmée dans le livrable Vercel · " + finding.scope })));
   return { ...site, warnings: [...site.warnings.filter(s => !sharedLimit(s)), ...limits],
     checks: [...site.checks.filter(c => c !== shared), check],
     securityCoverage: { ...coverage, limitations, functionAudit: { versions: packages.length,
