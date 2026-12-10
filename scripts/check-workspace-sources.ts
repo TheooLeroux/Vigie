@@ -1,4 +1,8 @@
 import { parse } from "yaml";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { downloadGitArchive, extractArchive } from "../src/lib/updates/executor";
 import { standaloneWorkspace, recordStandalonePnpm } from "../src/lib/updates/standalone-pnpm";
 import { z } from "zod";
 import { readAutomaticControls } from "../src/lib/automatic-control-storage";
@@ -53,6 +57,23 @@ async function main() {
       const workspaceHash = raw && !target.root && target.provider === "vercel" && standaloneWorkspace(raw, manifest, lock);
       if (workspaceHash) await recordStandalonePnpm(id, { commit, workspaceHash });
       const rootManifest = files.has("package.json") ? JSON.parse(await content("package.json")) : {};
+      if (control.sourceQualification?.sharedLock && (workspace?.packages || rootManifest.workspaces)) {
+        const tmp = await mkdtemp(join(tmpdir(), "vigie-workspace-"));
+        try {
+          const zip = join(tmp, "source.zip"), dir = join(tmp, "source");
+          await downloadGitArchive(target.repository, commit, zip);
+          const names = await extractArchive(zip, dir, true);
+          const lockName = lock ? "pnpm-lock.yaml" : "package-lock.json";
+          const locked = lock || JSON.parse(await readFile(join(dir, lockName), "utf8"));
+          const roots = lock ? Object.keys(locked.importers) : Object.keys(locked.packages).filter(k => k && !k.split("/").includes("node_modules"));
+          const manifests = [];
+          for (const root of roots.filter(k => k !== ".")) {
+            const pkg = JSON.parse(await readFile(join(dir, root, "package.json"), "utf8"));
+            manifests.push({root, name:pkg.name, scripts:Object.keys(pkg.scripts || {}), local:Object.entries({...pkg.dependencies,...pkg.devDependencies}).filter(([,v])=>/^(workspace:|link:|file:)/.test(String(v))).map(([k])=>k)});
+          }
+          console.log(JSON.stringify({ project: detail.project.name, files: names.length, manifests, manager: rootManifest.packageManager, engines: rootManifest.engines, rootScripts:Object.keys(rootManifest.scripts || {}) }));
+        } finally { await rm(tmp, { recursive: true, force: true }); }
+      }
       const workspaceDetails = [];
       const members = lock?.importers ? Object.keys(lock.importers).filter(n => n !== ".") : rootManifest.workspaces && target.root ? [target.root] : [];
       for (const member of members.slice(0, 12)) {
