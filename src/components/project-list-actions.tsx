@@ -1,11 +1,12 @@
 "use client";
 
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useState } from "react";
 import type { Project } from "@/lib/types";
 import { useProjectSummary } from "./project-summaries";
 import { VercelPreviewAction } from "./vercel-preview-action";
 import { ProjectSecurityBadge } from "./project-security-badge";
+import { ProjectActionButton } from "./project-action-button";
 
 type Request = (path: string, method?: string, payload?: unknown) => Promise<any>;
 
@@ -18,7 +19,7 @@ export function ProjectListActions({ project, request, onOpen, layout = "list" }
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const { summary, loading } = useProjectSummary(project.id);
   const { active, attention, refreshNeeded, disabledReason } = summary || { active: false, attention: false, refreshNeeded: false, disabledReason: "État du projet indisponible." };
-  const action = active ? "Suivre la mise à jour" : attention ? "Vérifier le résultat" : refreshNeeded ? "Actualiser les relevés" : "Lancer la mise à jour";
+  const action = active ? "Suivre la mise à jour" : attention ? "Vérifier le résultat" : refreshNeeded ? "Actualiser les relevés" : undefined;
   const unavailable = !active && !attention && !refreshNeeded && disabledReason;
 
   async function performAction() {
@@ -40,18 +41,13 @@ export function ProjectListActions({ project, request, onOpen, layout = "list" }
   const security = loading ? <span className="subtle" role="status"><Loader2 size={14} className="spin" aria-label="Chargement des contrôles" /></span> :
     <ProjectSecurityBadge summary={summary} onOpen={onOpen} />;
   const maintenance = <>
-      {loading ? <span className="subtle">Chargement…</span> : unavailable ? summary?.previews?.length ? null : <span className="project-action-unavailable">{unavailable}</span> : <button
-        type="button"
-        className="button secondary small record-secondary"
-        disabled={busy}
-        aria-label={`${action} pour ${project.name}`}
-        onClick={() => void performAction()}
-      >
-        {busy || active ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <RefreshCw size={13} aria-hidden="true" />}
-        {busy ? refreshNeeded ? "Actualisation…" : "Lancement…" : action}
-      </button>}
+      {loading ? <span className="subtle">Chargement…</span> : unavailable ? summary?.previews?.length ? null : <span className="project-action-unavailable">{unavailable}</span> : <div className="record-secondary">
+        {!!summary?.previews?.length && <strong>Services du projet</strong>}
+        <ProjectActionButton label={busy ? refreshNeeded ? "Actualisation…" : "Mise à jour en cours…" : action}
+          target={`Services de ${project.name}`} disabled={busy} spinning={busy || active} onClick={performAction} />
+      </div>}
       {summary?.previews?.map(target => <VercelPreviewAction key={target.connectionId + target.remoteId}
-        projectId={project.id} target={target} request={request} multiple={summary.previews.length > 1} />)}
+        projectId={project.id} target={target} request={request} multiple={summary.previews.length > 1 || !unavailable} />)}
       {error && <p className="updates-error record-secondary" role="alert">{error}</p>}
   </>;
 
