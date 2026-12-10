@@ -262,6 +262,8 @@ test("Compteur : le nouveau scan est lié au digest actif ; aucune preuve réuti
 test("À jour au mieux : le compteur reprend le scan de l’instance active, jamais celui de l’image écartée", async () => {
   const h = harness({ candidateFindings: [finding({ id: "CVE-new" })] });
   await h.execute();
+  h.result.checks!.push({ tool: "BDD", phase: "after", scope: target.name, checkedAt: new Date().toISOString(), status: "passed", findings: [], message: "Témoin BDD vérifié." });
+  assert.doesNotThrow(() => requireZeroFinalFindings([h.result]));
   const detail = healthFixture(), service = detail.railway![0].services[0];
   detail.railway![0].observedAt = new Date().toISOString();
   Object.assign(service, { id: target.remoteId, environmentId: target.environmentId, image: oldReference, repository: null });

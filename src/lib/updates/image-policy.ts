@@ -51,7 +51,9 @@ export function verifiedImageNoChange(result: UpdateResult) {
     !image.verified && image.previous === image.candidate && tailscaleImage(image.previous) && image.previous.endsWith(`@${image.digest}`) &&
     !!result.checks?.some(check => check.tool === "Trivy" && check.phase === "before" && check.scope === image.previous && check.findings.length === image.remainingFindings) &&
     result.checks.some(check => check.tool === "Validation" && check.phase === "before" && check.status === "passed") &&
-    !result.checks.some(check => check.phase === "after" || check.phase !== "candidate" && check.status === "blocked");
+    !result.checks.some(check =>
+      check.tool === "Trivy" && check.phase === "after" ||
+      check.status === "blocked" && (check.tool !== "Trivy" || check.phase !== "candidate"));
 }
 // The generic zero-finding guard has one narrowly bound exception: a completed
 // image replacement with a fresh scan and runtime proof for that exact digest.
