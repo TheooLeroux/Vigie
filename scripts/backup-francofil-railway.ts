@@ -54,9 +54,8 @@ async function inventory(connectionId: string) {
 async function workerRunning(connectionId: string, deploymentId: string) {
   const raw = await railwayConnectionRequest(connectionId, "query($id:String!){deployment(id:$id){id status instances{status}}}", { id: deploymentId });
   const { deployment } = z.object({ deployment: z.object({ id: z.literal(deploymentId), status: z.literal("SUCCESS"), instances: z.array(z.object({ status: z.string() })) }) }).parse(raw);
-  if (deployment.instances.every(i => i.status === "EXITED")) return false;
-  if (deployment.instances.length === 1 && deployment.instances[0].status === "RUNNING") return true;
-  throw new Error("État du service de sauvegarde Railway à requalifier.");
+  if (deployment.instances.length > 1) throw new Error("État du service de sauvegarde Railway à requalifier.");
+  return deployment.instances[0]?.status === "RUNNING";
 }
 
 async function main(args: string[]) {
