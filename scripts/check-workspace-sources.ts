@@ -32,7 +32,14 @@ async function main() {
           if (e instanceof GitHubAccessError) return e.githubStatus;
           throw e;
         });
+        const owner = target.repository!.split("/")[0];
+        const user = await githubRequest("/user", token).catch(() => undefined);
+        const query = encodeURIComponent(commit + " user:" + owner);
+        const matches = await githubRequest("/search/commits?q=" + query + "&per_page=20", token).catch(() => undefined);
+        const visibleAtCommit = Array.isArray(matches?.items) ? [...new Set(matches.items.filter((item: any) =>
+          item.sha === commit && item.repository?.owner?.login?.toLowerCase() === owner.toLowerCase()).map((item: any) => item.repository.full_name))] : null;
         console.error(JSON.stringify({ project: detail.project.name, repository: target.repository, branch: target.branch, commit,
+          authenticatedAs: user?.login, visibleAtCommit,
           repositoryHttp: await status(""), commitHttp: await status("/commits/" + commit),
           branchHttp: target.branch ? await status("/branches/" + encodeURIComponent(target.branch)) : null, contentsHttp: error.githubStatus }));
         throw error;
