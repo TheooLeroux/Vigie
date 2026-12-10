@@ -3,6 +3,8 @@ name: Vigie backups · Vercel
 on:
   workflow_call:
     inputs:
+      manual_slot:
+        type: string
       mode:
         type: string
         required: true
@@ -48,6 +50,7 @@ jobs:
           VIGIE_BACKUP_GITHUB_APP_KEY: ${{ inputs.mode != 'database-only' && secrets.VIGIE_BACKUP_GITHUB_APP_KEY || '' }}
           VIGIE_RUNTIME_PROBE_KEY: ${{ secrets.VIGIE_RUNTIME_PROBE_KEY }}
           VIGIE_BACKUP_S3_BUCKET: ${{ secrets.VIGIE_BACKUP_S3_BUCKET }}
+          VIGIE_MANUAL_BACKUP_SLOT: ${{ inputs.manual_slot }}
           VIGIE_BACKUP_S3_ENDPOINT: ${{ secrets.VIGIE_BACKUP_S3_ENDPOINT }}
           VIGIE_BACKUP_S3_KEY_ID: ${{ secrets.VIGIE_BACKUP_S3_KEY_ID }}
           VIGIE_BACKUP_S3_REGION: ${{ secrets.VIGIE_BACKUP_S3_REGION }}

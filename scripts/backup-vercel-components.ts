@@ -21,10 +21,12 @@ async function main() {
   if (!["check","capture"].includes(mode) || mode === "capture" && !backupStores().remote) throw new Error("Mode ou stockage indisponible.");
   const report: string[] = [];
   let failed = 0;
+  let capturedTarget = false;
   for (const { row, blocked, outOfScope } of await platformBackupInventory()) {
     if (row.provider !== "vercel" || !row.projectId || blocked || outOfScope) continue;
     if (process.env.VIGIE_BACKUP_ONLY_PROJECT && row.remoteId !== process.env.VIGIE_BACKUP_ONLY_PROJECT) continue;
     const target = { provider:"vercel" as const, projectId:row.projectId, remoteId:row.remoteId, connectionId:row.connectionId };
+    if (mode === "capture" && process.env.VIGIE_BACKUP_ONLY_PROJECT) capturedTarget = await hasVerifiedBackup(target);
     const label = process.env.GITHUB_ACTIONS ? row.projectId : row.remote.name;
     const record = (part: string, reason: string) => {
       console.log(label, part, reason); report.push("| " + label + " | " + part + " | " + reason + " |");
@@ -75,6 +77,7 @@ async function main() {
             await recheck();
             const saved = await runBackup(source,pack);
             if (!saved && !await hasVerifiedBackup(source)) throw new Error("Créneau occupé.");
+            capturedTarget = true;
             record(part,saved ? "ZIP publié et relu dans R2" : "Copie du créneau vérifiée");
           } else {
             const folder = await mkdtemp(join(process.env.VIGIE_BACKUP_SCRATCH_DIRECTORY || tmpdir(),"component-"));
@@ -143,6 +146,6 @@ async function main() {
     }
   }
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,["## Composants conservés séparément","","| Projet | Composant | État |","| --- | --- | --- |",...report,""].join("\n"));
-  if (failed) process.exitCode = 1;
+  if (failed || (mode === "capture" && process.env.VIGIE_BACKUP_ONLY_PROJECT && !capturedTarget)) process.exitCode = 1;
 }
 main().catch(()=>{console.error("Échec du collecteur de composants.");process.exitCode=1;}).finally(()=>postgresPool().end());

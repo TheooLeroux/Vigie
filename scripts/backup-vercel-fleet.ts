@@ -107,6 +107,7 @@ async function main() {
   const counts = { eligible: 0, saved: 0, existing: 0, review: 0, errors: 0 };
   for (const { row, outOfScope, blocked } of await platformBackupInventory()) {
     if (row.provider !== "vercel" || outOfScope || !row.projectId) continue;
+    if (process.env.VIGIE_BACKUP_ONLY_PROJECT && row.remoteId !== process.env.VIGIE_BACKUP_ONLY_PROJECT) continue;
     const target: Target = { provider: "vercel", connectionId: row.connectionId, remoteId: row.remoteId, projectId: row.projectId };
     let status: string;
     try {
@@ -134,7 +135,9 @@ async function main() {
   console.log(JSON.stringify(counts));
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
     ["## Sauvegardes Vercel sans Git", "", JSON.stringify(counts), "", "| Projet Vigie | Résultat |", "| --- | --- |", ...report, ""].join("\n"));
-  if (counts.errors || !counts.eligible) process.exitCode = 1;
+  const targeted = Boolean(process.env.VIGIE_BACKUP_ONLY_PROJECT);
+  // A dynamic site is captured by the component collector in the next workflow step.
+  if (counts.errors || (targeted ? !report.length : !counts.eligible)) process.exitCode = 1;
 }
 main().catch(() => { console.error("Impossible de démarrer la collecte Vercel."); process.exitCode = 1; })
   .finally(() => postgresPool().end());

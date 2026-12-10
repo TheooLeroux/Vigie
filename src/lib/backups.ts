@@ -26,7 +26,7 @@ export type BackupGroup = {
   projectId: string | null;
   projectName: string;
   latestAttempt: { slot: string; state: "ready" | "failed" | "running" | "interrupted" | "unavailable" | "unverified" };
-  backups: { id: string; createdAt: string }[];
+  backups: { id: string; createdAt: string; slot: string }[];
 };
 type SiteBackup = { installationId: string; projectId: string | null; domain: string };
 export type BackupComponent = "sources" | "prebuilt" | "public-ui" | "postgres" | "objects" | "objects-partial";
@@ -128,17 +128,28 @@ export function dueBackupSlot(now: Date) {
   return date.toISOString().slice(0, 10);
 }
 
+function captureSlot(now: Date) {
+  const manual = process.env.VIGIE_MANUAL_BACKUP_SLOT;
+  if (!manual) return dueBackupSlot(now);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(manual) || new Date(manual).toISOString() !== manual)
+    throw new Error("Identifiant de sauvegarde à la demande invalide.");
+  return manual;
+}
+
 export function expiredBackupIds(rows: { id: string; created_at: string; slot: string }[], now: Date) {
   const { year, month } = parisParts(now);
   const cutoff = Number(year) * 12 + Number(month) - 11;
   const months = new Set<number>();
+  let manualCount = 0, scheduledCount = 0;
   return [...rows].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.slot.localeCompare(a.slot))
-    .flatMap((row, index) => {
+    .flatMap(row => {
+      if (row.slot.includes("T")) return ++manualCount <= 5 ? [] : [row.id];
+      scheduledCount++;
       const local = parisParts(new Date(row.created_at));
       const monthIndex = Number(local.year) * 12 + Number(local.month);
       const monthly = monthIndex >= cutoff && !months.has(monthIndex);
       if (monthly) months.add(monthIndex);
-      return index < 5 || monthly ? [] : [row.id];
+      return scheduledCount <= 5 || monthly ? [] : [row.id];
     });
 }
 
@@ -193,7 +204,7 @@ export async function listBackups(now = new Date()): Promise<BackupGroup[]> {
       groups.set(row.source_id, { id: row.source_id, projectId: row.project_id, projectName: row.project_name,
         latestAttempt: { slot: row.slot, state }, backups: [] });
     }
-    if (downloadable) groups.get(row.source_id)!.backups.push({ id: row.id, createdAt: row.created_at });
+    if (downloadable) groups.get(row.source_id)!.backups.push({ id: row.id, createdAt: row.created_at, slot: row.slot });
   }
   return [...groups.values()].sort((left, right) => left.projectName.localeCompare(right.projectName, "fr"));
 }
@@ -295,7 +306,7 @@ export async function hasVerifiedBackup(source: SiteBackup | LinkedPlatformBacku
   const row = await backupDatabase().prepare(`
     SELECT owner, bytes, sha256, storage_id FROM project_backups
     WHERE source_id=? AND project_id=? AND slot=? AND state='ready'
-  `).get(sourceId, projectId, dueBackupSlot(now)) as BackupRow | undefined;
+  `).get(sourceId, projectId, captureSlot(now)) as BackupRow | undefined;
   if (!row) return false;
   const store = backupStores().byId.get(row.storage_id);
   if (!store || !await store.exists(row)) throw new Error("La copie du catalogue est indisponible dans le stockage.");
@@ -324,7 +335,7 @@ export async function runBackup(
     throw new Error("Le dossier de sauvegardes doit être privé et appartenir à l’exécuteur.");
   }
   const db = backupDatabase();
-  const slot = dueBackupSlot(now);
+  const slot = captureSlot(now);
   const owner = randomUUID();
   const start = now.toISOString();
   const lease = new Date(now.getTime() + backupLeaseMs).toISOString();

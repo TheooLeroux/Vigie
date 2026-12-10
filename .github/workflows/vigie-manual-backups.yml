@@ -1,0 +1,86 @@
+name: Vigie · nouvelle sauvegarde
+run-name: Sauvegarde à la demande · ${{ inputs.scope }} · ${{ inputs.slot || github.run_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Périmètre
+        type: choice
+        options: [all, vercel, wordpress, nes, bilan, francofil]
+        default: all
+      site:
+        description: Projet Vercel ou domaine WordPress (facultatif)
+        type: string
+      slot:
+        description: Date de la demande Vigie (facultative)
+        type: string
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    outputs:
+      slot: ${{ steps.request.outputs.slot }}
+    steps:
+      - id: request
+        env:
+          REQUESTED: ${{ inputs.slot }}
+          SITE: ${{ inputs.site }}
+          SCOPE: ${{ inputs.scope }}
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const { REQUESTED, SITE, SCOPE, GITHUB_OUTPUT } = process.env;
+          const slot = REQUESTED || new Date().toISOString();
+          if (new Date(slot).toISOString() !== slot) throw new Error('Date invalide');
+          if (SITE && !(SCOPE === 'vercel' && /^prj_[\w-]+$/.test(SITE)) &&
+            !(SCOPE === 'wordpress' && /^[a-z0-9.-]+$/i.test(SITE))) throw new Error('Cible invalide');
+          fs.appendFileSync(GITHUB_OUTPUT, 'slot=' + slot + '\n');
+          JS
+
+  vercel:
+    needs: prepare
+    if: inputs.scope == 'all' || inputs.scope == 'vercel'
+    uses: ./.github/workflows/vigie-vercel-fleet-backups.yml
+    with:
+      manual_slot: ${{ needs.prepare.outputs.slot }}
+      mode: capture
+      site: ${{ inputs.site }}
+    secrets: inherit
+
+  wordpress:
+    needs: prepare
+    if: inputs.scope == 'all' || inputs.scope == 'wordpress'
+    uses: ./.github/workflows/vigie-backups.yml
+    with:
+      manual_slot: ${{ needs.prepare.outputs.slot }}
+      mode: linked-wordpress
+      site: ${{ inputs.site }}
+    secrets: inherit
+
+  nes:
+    needs: prepare
+    if: inputs.scope == 'all' || inputs.scope == 'nes'
+    uses: ./.github/workflows/vigie-nes-backups.yml
+    with:
+      manual_slot: ${{ needs.prepare.outputs.slot }}
+      mode: automatic
+    secrets: inherit
+
+  bilan:
+    needs: prepare
+    if: inputs.scope == 'all' || inputs.scope == 'bilan'
+    uses: ./.github/workflows/vigie-bilan-backups.yml
+    with:
+      manual_slot: ${{ needs.prepare.outputs.slot }}
+    secrets: inherit
+
+  francofil:
+    needs: prepare
+    if: inputs.scope == 'all' || inputs.scope == 'francofil'
+    uses: ./.github/workflows/vigie-francofil-backups.yml
+    with:
+      manual_slot: ${{ needs.prepare.outputs.slot }}
+    secrets: inherit

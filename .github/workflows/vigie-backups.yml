@@ -6,6 +6,8 @@ on:
       timezone: Europe/Paris
   workflow_call:
     inputs:
+      manual_slot:
+        type: string
       mode:
         type: string
         required: true
@@ -49,6 +51,7 @@ jobs:
           DATABASE_URL: ${{ secrets.VIGIE_BACKUP_DATABASE_URL }}
           VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_BACKUP_CONNECTOR_KEY }}
           VIGIE_BACKUP_S3_BUCKET: ${{ secrets.VIGIE_BACKUP_S3_BUCKET }}
+          VIGIE_MANUAL_BACKUP_SLOT: ${{ inputs.manual_slot }}
           VIGIE_BACKUP_S3_ENDPOINT: ${{ secrets.VIGIE_BACKUP_S3_ENDPOINT }}
           VIGIE_BACKUP_S3_KEY_ID: ${{ secrets.VIGIE_BACKUP_S3_KEY_ID }}
           VIGIE_BACKUP_S3_REGION: ${{ secrets.VIGIE_BACKUP_S3_REGION }}

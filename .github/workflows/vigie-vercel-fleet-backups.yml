@@ -1,5 +1,14 @@
 name: Vigie · sauvegardes Vercel sans Git
 on:
+  workflow_call:
+    inputs:
+      manual_slot:
+        type: string
+      mode:
+        type: string
+        required: true
+      site:
+        type: string
   workflow_dispatch:
     inputs:
       mode:
@@ -20,10 +29,11 @@ concurrency:
 
 jobs:
   catalogue-postgres:
-    if: github.ref_name == github.event.repository.default_branch && (github.event_name == 'schedule' || inputs.mode == 'capture')
+    if: github.ref_name == github.event.repository.default_branch && (github.event_name == 'schedule' || inputs.mode == 'capture') && (!inputs.site || inputs.site == 'prj_r43pgnpxl2UeE9yrz8l8Y6OuEdXo')
     uses: ./.github/workflows/vigie-self-backups.yml
     with:
       mode: database-only
+      manual_slot: ${{ inputs.manual_slot }}
     secrets: inherit
 
   collect:
@@ -48,6 +58,8 @@ jobs:
           VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_LINKED_BACKUP_CONNECTOR_KEY }}
           VIGIE_BACKUP_INVENTORY_DATABASE_URL: ${{ secrets.VIGIE_BACKUP_INVENTORY_DATABASE_URL }}
           VIGIE_BACKUP_S3_BUCKET: ${{ secrets.VIGIE_BACKUP_S3_BUCKET }}
+          VIGIE_MANUAL_BACKUP_SLOT: ${{ inputs.manual_slot }}
+          VIGIE_BACKUP_ONLY_PROJECT: ${{ inputs.site }}
           VIGIE_BACKUP_S3_ENDPOINT: ${{ secrets.VIGIE_BACKUP_S3_ENDPOINT }}
           VIGIE_BACKUP_S3_KEY_ID: ${{ secrets.VIGIE_BACKUP_S3_KEY_ID }}
           VIGIE_BACKUP_S3_REGION: ${{ secrets.VIGIE_BACKUP_S3_REGION }}

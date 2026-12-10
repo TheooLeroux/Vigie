@@ -34,6 +34,7 @@ import { invalidateMaintenanceCache } from "@/lib/scheduled-maintenance-cache";
 import { loadSecurityWatchSnapshot } from "@/lib/security-watch-cache";
 import { activityPage } from "@/lib/activity";
 import { downloadBackup, listBackups } from "@/lib/backups";
+import { backupSiteOptions, requestBackup } from "@/lib/manual-backup";
 import {
   hostingConnections,
   saveHostingConnection,
@@ -114,6 +115,9 @@ async function handleRequest(request: Request, context: Context) {
     const { path } = await context.params;
     const [root, id, child] = path;
     const method = request.method;
+    if (method === "POST" && root === "backups" && path.length === 1) {
+      return Response.json(await requestBackup(await body(request)), { status: 202 });
+    }
     if (method === "GET" && root === "projects" && id === "database-options" && path.length === 2)
       return Response.json(databaseOptions());
     if (root === "projects" && child === "databases") {
@@ -148,6 +152,9 @@ async function handleRequest(request: Request, context: Context) {
       return Response.json({ ...refresh, queued, state }, { headers: { "Cache-Control": "private, no-store" } });
     }
     if (method === "GET") {
+      if (root === "backups" && id === "targets" && path.length === 2) {
+        return Response.json(await backupSiteOptions(), { headers: { "Cache-Control": "private, no-store" } });
+      }
       if (root === "security-watch" && path.length === 1) {
         const revision = z.union([z.iso.datetime(), z.literal("missing")]).optional()
           .parse(url.searchParams.get("revision") ?? undefined);

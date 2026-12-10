@@ -5,7 +5,7 @@ import { mkdtemp, readFile, readdir, rmdir, unlink, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { GET } from "../src/app/api/[...path]/route";
+import { GET, POST } from "../src/app/api/[...path]/route";
 import { dueBackupSlot, expiredBackupIds, hasVerifiedBackup, runBackup } from "../src/lib/backups";
 import { createProject } from "../src/lib/db";
 import { sqliteDatabase } from "../src/lib/db-sqlite";
@@ -31,6 +31,11 @@ test("La rétention garde cinq semaines et la dernière copie de chaque mois gli
     return { id: String(index), slot: created_at.slice(0, 10), created_at };
   });
   const expired = new Set(expiredBackupIds(weeks, now));
+  const manual = Array.from({ length: 8 }, (_, index) => {
+    const time = new Date(now.getTime() - index * 60_000).toISOString();
+    return { id: "manual-" + index, created_at: time, slot: time };
+  });
+  assert.deepEqual(new Set(expiredBackupIds([...weeks, ...manual], now)), new Set([...expired, ...manual.slice(5).map(row => row.id)]));
   const kept = weeks.filter(week => !expired.has(week.id));
   assert.ok(kept.length <= 17);
   assert.deepEqual(kept.slice(0, 5), weeks.slice(0, 5));
@@ -94,6 +99,15 @@ test("Le ZIP vérifié s’affiche une seule fois et se télécharge uniquement 
     );
     const listing = await get(["backups"]);
     assert.equal(listing.status, 200);
+    const invalidRequest = (authenticated: boolean) => POST(new Request("http://127.0.0.1:3001/api/backups", {
+      method: "POST", headers: { "content-type": "application/json", ...(authenticated ? { cookie } : {}) },
+      body: JSON.stringify({ scope: "unknown" }),
+    }), { params: Promise.resolve({ path: ["backups"] }) });
+    assert.equal((await invalidRequest(false)).status, 401);
+    assert.equal((await invalidRequest(true)).status, 400);
+    const targets = await get(["backups", "targets"]);
+    assert.equal(targets.status, 200);
+    assert.deepEqual(await targets.json(), []);
     const groups = await listing.json();
     assert.equal(groups.length, 1);
     assert.equal(groups[0].projectName, project.name);
@@ -148,6 +162,15 @@ test("Le ZIP vérifié s’affiche une seule fois et se télécharge uniquement 
     assert.equal(await hasVerifiedBackup(linked,slot),false);
     const components = await (await get(["backups"])).json() as {id:string;projectName:string}[];
     assert.match(components.find(g=>g.id === "vercel:prj_test:postgres")!.projectName,/PostgreSQL/);
+    process.env.VIGIE_MANUAL_BACKUP_SLOT = "2026-11-09T12:15:00.000Z";
+    try {
+      assert.equal(await hasVerifiedBackup(component, slot), false);
+      assert.equal(await runBackup(component, copy, slot), true);
+      assert.equal(await runBackup(component, copy, slot), false);
+      const history = await (await get(["backups"])).json() as {id: string; backups: {slot: string}[]}[];
+      assert.deepEqual(history.find(group => group.id === "vercel:prj_test:postgres")?.backups.map(item => item.slot),
+        ["2026-11-09T12:15:00.000Z", "2026-11-09"]);
+    } finally { delete process.env.VIGIE_MANUAL_BACKUP_SLOT; }
   } finally {
     delete process.env.VIGIE_BACKUP_DIRECTORY;
     for (const name of await readdir(directory)) await unlink(join(directory, name));
