@@ -250,6 +250,7 @@ export type WorkspaceData = {
 export type ProjectObservationDetail = Pick<ProjectDetail, "project" | "hosting" | "vercel" | "railway" | "routing" | "unavailableProviders">;
 
 export type ProjectDetail = {
+  convex?: import('./convex-monitor').ConvexReport | null;
   railwayPostgres?: import('./railway-postgres-monitor').RailwayPostgresReport | null;
   neon?: import('./neon-monitor').ProjectNeonReport[];
   supabase?: import('./supabase-monitor').ProjectSupabaseReport[];
