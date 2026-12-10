@@ -14,6 +14,7 @@ import { ProjectSecurityBadge } from "../src/components/project-security-badge";
 import { ProjectHealthSummary } from "../src/components/project-health-summary";
 import { npmDependencyUsage } from "../src/lib/updates/dependency-usage";
 import { railpackImageIdentity, railpackImageReport } from "../src/lib/updates/railpack-image-report";
+import type { VercelDeployment } from "../src/lib/vercel-types";
 
 function fixture(findings = healthCheck().findings) {
   const detail = healthFixture(), target = healthUpdates().runs[0].targets[0], now = new Date().toISOString();
@@ -22,6 +23,49 @@ function fixture(findings = healthCheck().findings) {
   const state: UpdateState = { enabled: false, targets: [target], runs: [], automaticControls: [report] };
   return { detail, target, report, state };
 }
+
+test("Vue d’ensemble : le bloc HTML présente le contrôle de la production active et conserve les avis détectés", () => {
+  const { detail, target, report, state } = fixture([]);
+  detail.railway = [];
+  Object.assign(target, { id: "vercel:connection:static", provider: "vercel", mode: "archive", remoteId: "static",
+    root: "", repository: null, branch: null, environmentId: null, name: "Site exemple" });
+  const now = new Date().toISOString();
+  const deployment: VercelDeployment = { id: "dpl_static", url: detail.project.url, state: "READY", target: "production",
+    createdAt: now, framework: null, nodeBranch: null, repository: null, branch: null, commit: null, regions: [] };
+  detail.vercel = [{ id: target.remoteId, name: target.name, teamId: "team", teamSlug: "team", teamName: "Team",
+    framework: null, nodeBranch: null, rootDirectory: null, repository: null, productionBranch: null, domains: [],
+    production: deployment, latest: deployment, excluded: false, clientSuggestion: null,
+    connectionId: target.connectionId, connectionName: "Vercel", configured: true, connectionError: null,
+    observedAt: now, missingSince: null, projectId: target.projectId, projectName: detail.project.name, clientName: null, linkMethod: "created" }];
+  const staticSite = { languages: ["CSS", "HTML moderne (doctype HTML5)", "JavaScript"], resourceWarnings: [],
+    packageStatus: "Aucune bibliothèque tierce versionnée confirmée dans les fichiers contrôlés." };
+  const evidence: NonNullable<AutomaticControl["securityCoverage"]> = { scope: "sources", source: "vercel", deploymentId: deployment.id,
+    files: 2, filesRead: ["index.html", "mobile.html"], packages: 0, inventory: [],
+    limitations: ["Code personnalisé hors périmètre."], staticSite };
+  report.securityCoverage = evidence;
+  Object.assign(report, { targetId: target.id, identity: controlSource(target, detail)!.identity, checkedAt: now, coverage: "partial", checks: [] });
+  const render = () => renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates: state }));
+  const html = render();
+  assert.match(html, /<h2>Site HTML statique<\/h2>/);
+  assert.match(html, /Fichiers servis vérifiés/);
+  assert.match(html, /2 fichiers vérifiés/);
+  assert.match(html, /HTML moderne \(doctype HTML5\)/);
+  assert.match(html, /Aucune dépendance versionnée détectée/);
+  assert.doesNotMatch(html, /0\/1 service|Aucune vulnérabilité connue/);
+  assert.equal(projectSecurity(detail, state).status, "partial");
+
+  evidence.packages = 1;
+  evidence.inventory = [{ name: "library", version: "1.0.0", origin: "index.html" }];
+  staticSite.packageStatus = "1 avis connu sur les versions servies.";
+  report.checks = [healthCheck({ phase: "before", scope: "", checkedAt: now, findings: healthCheck().findings.map(finding => ({ ...finding, scope: "" })) })];
+  assert.match(render(), /1 faille connue/);
+  assert.match(render(), /library 1\.0\.0/);
+  assert.match(render(), /CVE-2026-12345/);
+
+  detail.vercel[0].production = { ...deployment, id: "dpl_other" };
+  assert.doesNotMatch(render(), /Fichiers servis vérifiés|security-static-site/);
+  assert.equal(projectSecurity(detail, state).status, "stale");
+});
 
 test("Railway : une première publication en cours laisse le contrôle en attente", () => {
   const { detail, state, report } = fixture([]);

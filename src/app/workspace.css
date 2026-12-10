@@ -111,6 +111,27 @@ html[data-theme="dark"] .project-health-card.danger .project-health-title > svg 
 .security-panel-heading .security-coverage-summary { margin: 0; justify-content: flex-end; }
 .project-security-card .security-severities { margin: 0; gap: 6px; }
 .project-security-card .security-coverage-note { color: var(--muted); font-size: 11px; }
+.security-static-site {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+}
+.security-static-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+.security-static-heading h3 { font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.security-static-site dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px 24px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.security-static-site dt { font-weight: 600; color: var(--ink); }
+.security-static-site dd { margin: 3px 0 0; overflow-wrap: anywhere; }
 .security-findings-group { width: 100%; min-width: 0; }
 .security-findings-block + .security-findings-block { margin-top: 14px; }
 .security-group-heading { display: flex; align-items: baseline; gap: 10px; padding: 9px 10px; border-radius: 5px; cursor: pointer; list-style: none; }
