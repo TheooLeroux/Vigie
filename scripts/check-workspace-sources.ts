@@ -26,7 +26,7 @@ async function main() {
       const token = githubUpdateToken(target.repository);
       const get = (path: string) => githubRequest("/repos/" + target.repository + "/contents/" + path + "?ref=" + commit, token);
       const root = await get("").catch(() => { throw new Error("Racine du dépôt illisible au commit de production."); });
-      const files = new Set(root.map((f: {name: string}) => f.name));
+      const files = new Set<string>(root.map((f: {name: string}) => f.name));
       const content = async (path: string) => {
         const f = await get(path);
         if (f.type !== "file" || f.encoding !== "base64") throw new Error("Fichier illisible.");
