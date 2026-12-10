@@ -12,7 +12,7 @@ import { runCommand } from "./process";
 import { scanDeployedImage } from "./image-monitor";
 import { resolveTailscaleImage, type ResolvedImage } from "./image-registry";
 import { imageSecurityCheck, requireImageTarget, tailscaleImage } from "./image-policy";
-import { readTailscale } from "./tailscale-probe";
+import { readTailscale, tailscaleProbePending } from "./tailscale-probe";
 import { verifyTailscaleAuthorization } from "./tailscale-auth";
 import { prepareSocksHealth, verifySocksHealth } from "./socks-health";
 import { saveUpdateSnapshot } from "./storage";
@@ -67,13 +67,23 @@ export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, 
   const ids = { serviceId: target.remoteId, environmentId: target.environmentId };
   result.checks ||= [];
   async function record(check: ReturnType<typeof imageSecurityCheck>) { result.checks!.push(check); await progress(check.phase === "after" ? "verifying" : "checking", check.message); if (check.status === "blocked") throw new ApiError(check.message, 422); }
+  async function ready(deploymentId: string, port: number, peer?: string) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await dependencies.probe(target, deploymentId, port, peer); }
+      catch (error) {
+        if (attempt >= (peer ? 7 : 2) || !tailscaleProbePending(error)) throw error;
+        await progress(peer ? "verifying" : "checking", "Attente du proxy SOCKS et de la connexion Tailscale.");
+        await dependencies.pause(5_000);
+      }
+    }
+  }
   try {
     const before = await readConfiguration(target, dependencies.request), current = before.serviceInstance;
     if (current.source.image !== target.image || current.activeDeployments.length !== 1 || current.activeDeployments[0].status !== "SUCCESS" || current.latestDeployment?.id !== current.activeDeployments[0].id || current.latestDeployment.status !== "SUCCESS") throw new ApiError("L’image ou le déploiement Railway a changé. Attendez un seul déploiement stable avant de réessayer.", 409);
     const previousDeployment = current.activeDeployments[0], previousDigest = normalizeImageDigest(deploymentEvidence(previousDeployment.meta)?.imageDigest);
     const previous = deployedImageReference(current.source.image, previousDigest);
     if (!previous || !previousDigest) throw new ApiError("L’image active ne possède pas d’empreinte vérifiable.", 422);
-    const oldRuntime = await dependencies.probe(target, previousDeployment.id, before.port);
+    const oldRuntime = await ready(previousDeployment.id, before.port);
     if (!oldRuntime.onlinePeers.length) throw new ApiError("Aucun pair Tailscale en ligne ne permet de contrôler la connexion après remplacement.", 422);
     const peer = oldRuntime.onlinePeers[0];
     const networkPlan = await dependencies.networkPlan(target, before.service.projectId, before.variables, before.port);
@@ -116,16 +126,6 @@ export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, 
       throw new ApiError("Le remplacement de l’image n’a pas été confirmé dans le délai prévu.", 504);
     }
     let published = false;
-    async function ready(deploymentId: string) {
-      for (let attempt = 0; ; attempt++) {
-        try { return await dependencies.probe(target, deploymentId, before.port, peer); }
-        catch (error) {
-          if (attempt >= 7 || !(error instanceof ApiError) || !/n’est pas connecté|L’étape ssh a échoué/.test(error.message)) throw error;
-          await progress("verifying", "Attente bornée de la connexion Tailscale et du proxy SOCKS après démarrage.");
-          await dependencies.pause(5_000);
-        }
-      }
-    }
     try {
       let deploymentId = previousDeployment.id;
       if (!same) {
@@ -139,7 +139,7 @@ export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, 
         deploymentId = await waitFor(candidate.reference, candidate.digest, deployed.serviceInstanceDeployV2);
       }
       if (!same) result.deploymentId = deploymentId;
-      const runtime = await ready(deploymentId);
+      const runtime = await ready(deploymentId, before.port, peer);
       if (runtime.version !== version) throw new ApiError("La version Tailscale active ne correspond pas à l’image testée.", 422);
       const finalScan = imageSecurityCheck("after", candidate.reference, await dependencies.scan(candidate.reference), baseline);
       await record(finalScan);
@@ -168,7 +168,7 @@ export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, 
             const restoredDeployment = await dependencies.request(target, deploy, ids);
             if (!z.uuid().safeParse(restoredDeployment.serviceInstanceDeployV2).success) throw new ApiError("Déploiement de récupération non identifié.", 502);
             const rollback = await waitFor(previous, previousDigest, restoredDeployment.serviceInstanceDeployV2);
-            if ((await ready(rollback)).version !== oldRuntime.version) throw new ApiError("La version récupérée n’est pas celle de l’image précédente.", 422);
+            if ((await ready(rollback, before.port, peer)).version !== oldRuntime.version) throw new ApiError("La version récupérée n’est pas celle de l’image précédente.", 422);
             if (!(await dependencies.network(networkPlan)).length) throw new ApiError("Le témoin HTTP de récupération n’est pas confirmé.", 422);
             result.imageUpdate.rollbackDeploymentId = rollback;
             result.warnings.push("Retour à l’ancienne image et connexion réseau vérifiés après refus du nouveau déploiement. Le résultat de maintenance reste à vérifier.");

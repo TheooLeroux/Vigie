@@ -1,6 +1,6 @@
 import type { ProjectObservationDetail } from "./types";
 import type { UpdateCheck, UpdateTarget, UpdateState } from "./updates/types";
-import { railwayPublicationPending, railwayRuntimeDeployments } from "./railway-status";
+import { railwayPublicationHandoff, railwayPublicationPending, railwayRuntimeDeployments } from "./railway-status";
 import { wordpressSecurityVersions } from "./updates/wordpress-security-key";
 import { deployedImageReference, normalizeImageDigest } from "./image-reference";
 import type { VercelDeployment } from "./vercel-types";
@@ -81,7 +81,10 @@ export function deploymentSecurityPending(target: UpdateTarget, detail: ProjectO
   if (target.provider === "vercel") return vercelProductionPending(observedVercelProject(target, detail, now)?.production);
   if (target.provider === "railway") {
     const service = observedRailwayService(target, detail, now);
-    return !!service && railwayPublicationPending(service);
+    if (!service) return false;
+    if (railwayPublicationPending(service)) return true;
+    // Platform observations and the publication receipt are saved independently.
+    return target.mode === "git" && railwayPublicationHandoff(service, now) && !controlSource(target, detail, now);
   }
   return false;
 }

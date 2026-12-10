@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
-import { dockerNodeProbe, parseDockerNodeProbe, readDockerNode } from "../src/lib/updates/docker-node";
+import { dockerNodeProbe, parseDockerNodeProbe, readDockerNode, readRailwayProbe } from "../src/lib/updates/docker-node";
 import { verifyDeployedNode, verifyNodeServices } from "../src/lib/updates/node-deployment";
 import { ApiError } from "../src/lib/http";
 import type { UpdateTarget } from "../src/lib/updates/types";
@@ -66,6 +66,35 @@ test("Docker déployé : un défaut transitoire de révocation est réessayé ; 
   const failure = harness({ cleanupFailures: 2 });
   await assert.rejects(readDockerNode(target, deploymentId, digest, failure.dependencies), /Révocation/);
   await assert.rejects(readFile(failure.identity()), { code: "ENOENT" });
+});
+
+test("Railway : une coupure SSH est réessayée, un changement de clé hôte bloque", async () => {
+  for (const [diagnostic, expected, delays] of [
+    ["Connection reset by peer", "Connexion SSH Railway temporairement indisponible.", [2_000]],
+    ["Host key verification failed.", "L’identité de l’hôte SSH Railway n’est pas confirmée.", []],
+  ] as const) {
+    const h = harness(), waited: number[] = [];
+    let first = true;
+    const probe = readRailwayProbe(target, deploymentId, {
+      command: nonce => "env -u NODE_OPTIONS -u NODE_PATH node -e " + nonce,
+      parse: (output, nonce) => parseDockerNodeProbe(output, nonce, target, deploymentId),
+    }, {
+      request: h.dependencies.request, pause: async ms => { waited.push(ms); },
+      execute: async (command, args, options) => {
+        if (command === "ssh" && first) {
+          first = false;
+          const error = options?.errorPatterns?.find(item => item.pattern.test(diagnostic));
+          assert.equal(error?.message, expected);
+          throw new ApiError(error!.message, 502);
+        }
+        return h.dependencies.execute(command, args, options);
+      },
+    });
+    if (delays.length) assert.equal((await probe).length, 1);
+    else await assert.rejects(probe, { message: expected });
+    assert.deepEqual(waited, delays);
+    assert.deepEqual(h.calls, ["register", "revoke"]);
+  }
 });
 
 test("Sonde Node : sortie bornée, challenge, identités et vrai processus applicatif obligatoires", () => {

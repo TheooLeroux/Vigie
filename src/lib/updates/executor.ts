@@ -837,6 +837,10 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
               { cwd: process.cwd(), timeout: 90 * 60_000, acceptedExitCodes: [2] });
             const report = JSON.parse(output);
             if (report.blockedDatabaseCheck) throw new DatabaseCheckError(report.blockedDatabaseCheck, report.blockedDatabaseCheck.scope);
+            if (report.publicationFailed === true) {
+              const host = targets[0].provider === "railway" ? "Railway" : "Vercel";
+              throw new ApiError(`${host} a marqué le nouveau déploiement en échec. Le journal de publication contient le détail.`, 422);
+            }
             if (!report.publication || (!report.publication.deploymentId && report.publication.status !== "aucun changement"))
               throw new ApiError("Le moteur npm n’a pas confirmé le déploiement.");
             results[0].deploymentId = report.publication.deploymentId;
