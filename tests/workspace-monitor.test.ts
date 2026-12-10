@@ -2,6 +2,7 @@ import "./auth-fixture";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { npmWorkspaceVersions } from "../src/lib/updates/npm-workspace-versions";
 import { workspaceLockCovers } from "../src/lib/updates/workspace-monitor";
 import { scanCurrentNode } from "../src/lib/updates/node-monitor";
 import { healthUpdates } from "./project-health-fixture";
@@ -47,4 +48,22 @@ test("Sonde : remonter au verrou parent vérifié du même commit sans attribuer
   assert.ok(result.warnings.some(warning=>warning.includes("d’autres services")));
   assert.deepEqual(result.updates,[]);
   assert.ok(calls.some(path=>path.includes("/contents/?ref=")));
+});
+
+test("Résoudre les versions du workspace, les liens locaux et les dépendances imbriquées au commit déployé", () => {
+  const entries = {
+    "apps/api": { dependencies: { lib: "^1", domain: "*" }, devDependencies: { test: "^3" } },
+    "node_modules/lib": { version: "2.0.0" },
+    "apps/api/node_modules/lib": { version: "1.1.0", peerDependencies: { peer: "^1" } },
+    "node_modules/domain": { link: true, resolved: "packages/domain" },
+    "packages/domain": { name: "domain", version: "0.0.0", dependencies: { lib: "^2" }, optionalDependencies: { absent: "*" } },
+    "node_modules/peer": { version: "1.2.0" }, "node_modules/test": { version: "3.0.0" },
+    "node_modules/sibling": { version: "4.0.0" },
+  };
+  const graph = () => npmWorkspaceVersions(JSON.stringify({ lockfileVersion: 3, packages: entries }), "apps/api");
+  const report = graph()!;
+  assert.deepEqual(report.direct.map(p => p.name + "@" + p.version), ["domain@0.0.0", "lib@1.1.0"]);
+  assert.deepEqual(report.packages.map(p => p.name + "@" + p.version), ["domain@0.0.0", "lib@1.1.0", "lib@2.0.0", "peer@1.2.0"]);
+  entries["node_modules/peer"].version = "2.0.0";
+  assert.equal(graph(), undefined);
 });

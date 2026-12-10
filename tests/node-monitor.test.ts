@@ -9,7 +9,7 @@ import { repositoryAllowed } from "../src/lib/updates/github";
 test("Sonde Node : analyse en lecture seule du commit déployé, sans exécuter ses scripts", async () => {
   process.env.VIGIE_UPDATES_GITHUB_TOKENS = '{"example":"unit-test-token"}';
   process.env.VIGIE_UPDATES_REPOSITORIES = "example/app";
-  const target = healthUpdates().runs[0].targets[0], commit = "b".repeat(40);
+  const target = { ...healthUpdates().runs[0].targets[0], provider: "vercel" as const }, commit = "b".repeat(40);
   const calls: string[] = [], scanned: string[] = [];
   const manifest = JSON.stringify({ dependencies: { library: "^1.0.0" }, scripts: { postinstall: "must never run" } });
   const lock = JSON.stringify({ lockfileVersion: 3 });
@@ -26,12 +26,18 @@ test("Sonde Node : analyse en lecture seule du commit déployé, sans exécuter 
       folder = directory; scanned.push(directory);
       assert.deepEqual(roots, [""]); assert.deepEqual(names, ["package.json", "package-lock.json"]);
       assert.equal(await readFile(directory + "/package.json", "utf8"), manifest);
-      await inventory?.(["library"], [{ name: "library", version: "1.0.0" }]);
+      await inventory?.(["library", "transitive"], [
+        { name: "library", version: "1.0.0" }, { name: "transitive", version: "1.1.0" },
+        { name: "transitive", version: "2.0.0" }, { name: "transitive", version: "1.1.0" },
+      ]);
       return [{ id: "CVE-fixture", aliases: [], package: "library", version: "1.0.0", severity: "high" as const, scope: "" }];
     }) as NonNullable<Parameters<typeof scanCurrentNode>[2]>["scan"],
     latest: async () => "2.0.0",
   };
   const result = await scanCurrentNode(target, commit, dependencies);
+  assert.deepEqual(result.securityCoverage.lockVersions, [
+    { name: "library", version: "1.0.0" }, { name: "transitive", version: "1.1.0" }, { name: "transitive", version: "2.0.0" },
+  ]);
   assert.equal(calls.length, 3); assert.equal(scanned.length, 1);
   assert.equal(result.checks[0].findings[0].scope, "backend");
   assert.match(result.updates[0], /1.0.0 → 2.0.0/);

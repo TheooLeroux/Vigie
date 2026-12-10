@@ -1,3 +1,5 @@
+import { valid } from "semver";
+
 export type VercelNpmAudit = {
   checkedAt: string;
   lockDigest: string;
@@ -18,4 +20,14 @@ export function vercelNpmAudit(events: unknown, readyAt: unknown): VercelNpmAudi
     if (Object.values(counts).some(n => !Number.isSafeInteger(n) || n < 0) || total !== critical + high + moderate + low + info) return;
     return { checkedAt: new Date(readyAt).toISOString(), lockDigest: locks[0].split(" ")[1], counts };
   } catch { return; }
+}
+
+export function publishedNpmVersions(changes: { name: string; to: string }[]) {
+  const versions = new Map<string, string>();
+  for (const { name, to } of changes) {
+    if (name.length > 214 || !/^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(name) ||
+        valid(to) !== to || versions.has(name) && versions.get(name) !== to) return [];
+    versions.set(name, to);
+  }
+  return [...versions].map(([name, version]) => ({ name, version, origin: "Dépendance directe · publication Vercel" }));
 }

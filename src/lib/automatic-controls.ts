@@ -1,3 +1,4 @@
+import { publishedNpmVersions } from "./vercel-npm-audit";
 import { createHash } from "node:crypto";
 import { get, list, log, requireProject } from "./db";
 import { recordWatchFailure } from "./watch-incident";
@@ -158,6 +159,9 @@ async function scanVercelBuildAudit(target: UpdateTarget, source: NonNullable<Re
     updates: [], warnings: [],
     securityCoverage: {
       scope: "dependencies", source: "vercel", deploymentId: source.deploymentId, npmAudit: audit,
+      ...(receipt.state === "ready" && receipt.lockDigest === audit.lockDigest && receipt.changes?.length && {
+        inventory: publishedNpmVersions(receipt.changes),
+      }),
       limitations: ["Résultat au moment de la publication. Les avis publiés depuis nécessitent un nouvel audit des dépendances."],
     },
   };
@@ -325,7 +329,7 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
                 lockPackages: observation.securityCoverage?.packages, lockSource: observation.securityCoverage?.source ?? "github" }));
             if (nextSite && process.env.GITHUB_ACTIONS === "true")
               console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId, nextSite, lock: {
-                packages: observation.securityCoverage?.packages, versions: observation.securityCoverage?.lockVersions, shared: observation.sourceQualification?.sharedLock,
+                packages: observation.securityCoverage?.packages, versions: observation.securityCoverage?.lockVersions?.filter(item => ["next", "react", "react-dom", "typescript"].includes(item.name)), shared: observation.sourceQualification?.sharedLock,
               } }));
             if (astroSite && process.env.GITHUB_ACTIONS === "true")
               console.info(JSON.stringify({ project: target.remoteId, deployment: source.deploymentId, ...astroSite }));

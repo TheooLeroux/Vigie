@@ -38,6 +38,9 @@ export type SecurityCoverageDetails = {
     host: string; files: string[]; limitations: string[]; unverified: string[];
     components: { name: string; version: string; origin: "browser" | "css"; asset: string; proof: "marker" | "lock-and-map"; advisories: number | null }[];
   };
+  workspaceLock?: {
+    root: string; sha256: string; direct: { name: string; version: string }[]; packages: { name: string; version: string }[];
+  };
   lockVersions?: { name: string; version: string }[];
   observations?: string[];
   npmAudit?: import("./vercel-npm-audit").VercelNpmAudit;
