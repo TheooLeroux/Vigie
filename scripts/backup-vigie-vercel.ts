@@ -1,5 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { runPlatformBackup } from "./platform-backup";
+import { captureDatabase, runPlatformBackup } from "./platform-backup";
+import { hasVerifiedBackup, runBackup } from "../src/lib/backups";
+import { runCommand } from "../src/lib/updates/process";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { vigieVercel } from "./platform-backup-targets";
 import { assertPlatformBackupLink } from "./check-platform-backup-link";
 import {
@@ -66,7 +70,23 @@ function postgresEnvironment() {
   return env;
 }
 
-runPlatformBackup({
+async function databaseOnly() {
+  const source = { ...vigieVercel, component:"postgres" as const };
+  await assertPlatformBackupLink(source);
+  const current = (await productionDeployment()).deploymentId;
+  const saved = await runBackup(source,async (folder,zip) => {
+    const root=join(folder,"component"); await mkdir(root,{mode:0o700});
+    const dump = await captureDatabase(root,{file:"database.dump",windowsClient:18,requiredTables:["public projects","public project_backups","public vercel_connections"],
+      environment:postgresEnvironment,dumpOptions:["--no-owner","--no-acl"]},postgresEnvironment());
+    await runCommand("python3",["scripts/pack-backup-component.py",root,zip],{ input:JSON.stringify({version:1,component:"postgres",deployment:current,details:dump}),timeout:600_000 });
+    await assertPlatformBackupLink(source);
+    if ((await productionDeployment()).deploymentId !== current) throw new Error("Production modifiée pendant la collecte.");
+  });
+  if (!saved && !await hasVerifiedBackup(source)) throw new Error("Créneau occupé.");
+  console.log(saved ? "Base de Vigie publiée et relue dans R2." : "Base de Vigie déjà vérifiée pour le créneau.");
+}
+
+(process.argv[2] === "--database-only" ? databaseOnly() : runPlatformBackup({
   projectId: vigieProjectId,
   name: "Vigie",
   inventory: async () => [await productionDeployment()],
@@ -84,7 +104,7 @@ runPlatformBackup({
     capturedAt: new Date().toISOString(), services, sources,
     database: { provider: "neon", format: "pg_dump custom", tableDataEntries },
   }),
-}, process.argv.slice(2)).catch(error => {
+}, process.argv.slice(2))).catch(error => {
   console.error("Sauvegarde Vigie en échec.", error instanceof Error ? error.message : "");
   process.exitCode = 1;
 });

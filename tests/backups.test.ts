@@ -141,6 +141,13 @@ test("Le ZIP vérifié s’affiche une seule fois et se télécharge uniquement 
     const stored = sqlite.prepare("SELECT owner FROM project_backups WHERE source_id=?").get("o2switch:one");
     await unlink(join(directory, stored!.owner + ".zip"));
     await assert.rejects(hasVerifiedBackup(sites[0], slot), /indisponible/);
+    const linked = { provider:"vercel" as const, remoteId:"prj_test", projectId:project.id };
+    const component = { ...linked, component:"postgres" as const };
+    assert.equal(await runBackup(component,capture("valid"),slot),true);
+    assert.equal(await hasVerifiedBackup(component,slot),true);
+    assert.equal(await hasVerifiedBackup(linked,slot),false);
+    const components = await (await get(["backups"])).json() as {id:string;projectName:string}[];
+    assert.match(components.find(g=>g.id === "vercel:prj_test:postgres")!.projectName,/PostgreSQL/);
   } finally {
     delete process.env.VIGIE_BACKUP_DIRECTORY;
     for (const name of await readdir(directory)) await unlink(join(directory, name));

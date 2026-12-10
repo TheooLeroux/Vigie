@@ -29,7 +29,13 @@ export type BackupGroup = {
   backups: { id: string; createdAt: string }[];
 };
 type SiteBackup = { installationId: string; projectId: string | null; domain: string };
-export type LinkedPlatformBackup = { provider: "railway" | "vercel"; remoteId: string; projectId: string };
+export type BackupComponent = "sources" | "prebuilt" | "public-ui" | "postgres" | "objects" | "objects-partial";
+export type LinkedPlatformBackup = { provider: "railway" | "vercel"; remoteId: string; projectId: string; component?: BackupComponent };
+const componentNames: Record<BackupComponent, string> = {
+  sources: "fichiers du déploiement", prebuilt: "artefact de publication", postgres: "base PostgreSQL",
+  "public-ui": "pages et ressources publiques (copie partielle)",
+  objects: "objets du stockage", "objects-partial": "objets disponibles (stockage incomplet)",
+};
 
 const backupSchema = `CREATE TABLE IF NOT EXISTS project_backups (
   id TEXT PRIMARY KEY,
@@ -280,7 +286,7 @@ export async function verifyBackupRoundtrip(collectVerifiedZip: (folder: string,
 
 function backupSourceId(source: string | SiteBackup | LinkedPlatformBackup) {
   if (typeof source === "string") return "project:" + source;
-  return "provider" in source ? source.provider + ":" + source.remoteId : "o2switch:" + source.installationId;
+  return "provider" in source ? [source.provider, source.remoteId, source.component].filter(Boolean).join(":") : "o2switch:" + source.installationId;
 }
 
 export async function hasVerifiedBackup(source: SiteBackup | LinkedPlatformBackup | string, now = new Date()) {
@@ -306,8 +312,9 @@ export async function runBackup(
   const scratch = remote ? backupDirectory("VIGIE_BACKUP_SCRATCH_DIRECTORY") || join(tmpdir(), "vigie-backup-scratch") : directory!;
   const projectId = typeof source === "string" ? source : source.projectId;
   const sourceId = backupSourceId(source);
-  const sourceName = typeof source === "object" && "domain" in source ? source.domain : null;
   const project = projectId ? await get<Project>("projects", projectId, "live") : null;
+  const sourceName = typeof source === "object" && "domain" in source ? source.domain :
+    typeof source === "object" && source.component && project ? project.name + " · " + componentNames[source.component] : null;
   if (projectId && project?.lifecycle !== "active") {
     throw new Error("Projet actif introuvable.");
   }

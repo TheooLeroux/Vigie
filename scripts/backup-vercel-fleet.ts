@@ -12,6 +12,7 @@ import { readStaticFile } from "../src/lib/updates/vercel-static";
 import { platformBackupInventory } from "./platform-backup-inventory";
 import { assertPlatformBackupLink } from "./check-platform-backup-link";
 import { Capture, OutsideProfile, publishedStatic, sha, sourceFiles } from "./vercel-static-files";
+import { filesOnlyProjects } from "./vercel-backup-scope";
 
 type Target = { provider: "vercel"; connectionId: string; projectId: string; remoteId: string };
 async function qualify(target: Target, domains: { name: string; verified: boolean; redirect: string | null; environment: string }[]) {
@@ -32,6 +33,7 @@ async function qualify(target: Target, domains: { name: string; verified: boolea
   const method = listing === undefined ? "publication HTTP (API 404)" : "fichiers Vercel";
   const unsupported = (reason: string): never => { throw new OutsideProfile(method + " · " + reason); };
   const checkData = async () => {
+    if (filesOnlyProjects().has(target.remoteId)) return;
     const [links, env, stores] = await Promise.all([
       postgresPool().query("SELECT project_id FROM project_database_links WHERE project_id=$1 AND workspace='live' LIMIT 1", [target.projectId]),
       api(projectPath + "/env"), api("/v1/storage/stores"),
@@ -84,7 +86,8 @@ async function qualify(target: Target, domains: { name: string; verified: boolea
   await recheck();
   const entries = [...capture.files].map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: sha(bytes) }));
   const manifest = { version: 1, method, deployment: id, project: target.remoteId, host, capturedAt: new Date().toISOString(),
-    scope: "Fichiers du site. Extraire et déployer le dossier site/.", files: entries, databases: [],
+    scope: "Fichiers du site. Extraire et déployer le dossier site/.", files: entries,
+    dataScope: filesOnlyProjects().has(target.remoteId) ? "files-only" : "no-linked-database-detected",
     browserStorageDetected: capture.browserStorage, externalDomains: [...capture.dependencies].sort() };
   const pack = async (_scratch: string, zip: string) => {
     const files = [...capture.files].map(([path, bytes]) => ({ path, data: bytes.toString("base64") }));
