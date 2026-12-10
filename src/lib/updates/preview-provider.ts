@@ -1,4 +1,5 @@
 import { hostedCraRoutes } from "./hosted-cra-output";
+import { archiveTree, inspectArchive } from "./vercel-archive-source";
 import { ApiError } from "../api-error";
 import type { PreviewRun } from "./preview-targets";
 
@@ -24,9 +25,9 @@ function nodeFunctions(deployment: any) {
 }
 
 export async function confirmedSource(scope: PreviewScope, api: PreviewApi, staticFramework?: PreviewRun["staticFramework"],
-  web?: { framework: string; scripts: string[] }) {
+  web?: { framework: string; scripts: string[] }, archive?: string) {
   const { teamId, projectId, productionId, commit } = scope;
-  if (!/^team_[\w-]+$/.test(teamId) || !/^prj_[\w-]+$/.test(projectId) || !deploymentId.test(productionId) || !/^[a-f0-9]{40}$/.test(commit))
+  if (!/^team_[\w-]+$/.test(teamId) || !/^prj_[\w-]+$/.test(projectId) || !deploymentId.test(productionId) || !(archive ? /^[a-f0-9]{64}$/.test(commit) && archive === commit : /^[a-f0-9]{40}$/.test(commit)))
     throw new ApiError("Identité du déploiement incomplète.", 409);
   const [project, base] = await Promise.all([api("/v9/projects/" + projectId), api("/v13/deployments/" + productionId)]);
   if (project.id !== projectId || project.accountId !== teamId || project.targets?.production?.id !== productionId)
@@ -50,6 +51,11 @@ export async function confirmedSource(scope: PreviewScope, api: PreviewApi, stat
       [project.buildCommand, !historicalWorker && deployed.buildCommand].some(c => c && c !== "npm run " + script) ||
       [project.outputDirectory, deployed.outputDirectory].some(d => d && d !== (output || (staticFramework && (staticFramework === "create-react-app" ? "build" : "dist")))))
     throw new ApiError("Cette mise à jour nécessite un build standard du framework qualifié à la racine du projet.", 409);
+  if (archive) {
+    const profile = await inspectArchive(api, projectId, productionId);
+    if (profile.kind !== "vite" || profile.tree !== archive || !runtimeProfile) throw new ApiError("Les sources de la production Vercel ont changé.", 409);
+    return { name: project.name, staticFramework: undefined, repoId: undefined, archiveTree: archive, runtimeProfile, buildScript: script !== "build" ? script : undefined };
+  }
   const git = base.gitSource;
   if (base.id !== productionId || base.projectId !== projectId || base.target !== "production" || base.readyState !== "READY" ||
       git?.type !== "github" || !git.repoId || project.link?.type !== "github" || String(git.repoId) !== String(project.link.repoId) ||
@@ -60,18 +66,18 @@ export async function confirmedSource(scope: PreviewScope, api: PreviewApi, stat
 export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false) {
   if (plan && (plan.commit !== scope.commit || plan.productionId !== scope.productionId)) throw new ApiError("La production a changé depuis la proposition.", 409);
   const deployment = await api("/v13/deployments?forceNew=1", "POST", {
-    target: "production", project: scope.projectId, name: source.name, gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit },
+    target: "production", project: scope.projectId, name: source.name, ...(source.archiveTree ? { deploymentId: scope.productionId } : { gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit } }),
     projectSettings: {
       ...(source.staticFramework && { outputDirectory: source.staticFramework === "create-react-app" ? "build" : "dist" }),
       installCommand: 'test "$VERCEL_ENV" = production && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs',
       buildCommand: 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build',
     },
     ...(expectedLock || autoPromote ? { autoAssignCustomDomains: false } : {}),
-    build: { env: { ...(source.workspaceHash && { VIGIE_PNPM_WORKSPACE_HASH: source.workspaceHash }), VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit, ...(source.buildScript && { VIGIE_BUILD_SCRIPT: source.buildScript }),
+    build: { env: { ...(source.archiveTree && { VIGIE_ARCHIVE_TREE: source.archiveTree }), ...(source.workspaceHash && { VIGIE_PNPM_WORKSPACE_HASH: source.workspaceHash }), VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit, ...(source.buildScript && { VIGIE_BUILD_SCRIPT: source.buildScript }),
       ...(expectedLock ? { VIGIE_EXPECTED_NPM_LOCK: expectedLock } : {}),
       ...(baseline ? { VIGIE_NPM_BASELINE: JSON.stringify(baseline) } : {}),
       ...(plan ? { VIGIE_NPM_PLAN: JSON.stringify(plan) } : {}) } },
-    meta: { ...(source.buildScript && { vigieBuildScript: source.buildScript }), vigieBaseline: scope.productionId, vigieDependencyMode: "npm", vigieRequest: requestId },
+    meta: { ...(source.archiveTree && { vigieArchiveTree: source.archiveTree }), ...(source.buildScript && { vigieBuildScript: source.buildScript }), vigieBaseline: scope.productionId, vigieDependencyMode: "npm", vigieRequest: requestId },
   });
   if (!deploymentId.test(deployment.id) || deployment.id === scope.productionId) throw new ApiError("Création à confirmer auprès de Vercel.", 502);
   return String(deployment.id);
@@ -90,7 +96,7 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
   if (!deploymentId.test(id) || id === scope.productionId) return failed("Identité du déploiement refusée.");
   const detail = await api("/v13/deployments/" + id);
   if (detail.id !== id || detail.projectId !== scope.projectId || (production ? detail.target !== "production" : ![null, "preview"].includes(detail.target)) ||
-      detail.gitSource?.sha !== run.commit || detail.meta?.vigieBaseline !== run.productionId || detail.meta?.vigieRequest !== run.requestId ||
+      (run.archiveTree ? detail.gitSource || detail.meta?.vigieArchiveTree !== run.archiveTree : detail.gitSource?.sha !== run.commit) || detail.meta?.vigieBaseline !== run.productionId || detail.meta?.vigieRequest !== run.requestId ||
       detail.meta?.vigieDependencyMode !== "npm") return failed("Vercel ne confirme pas l’identité de ce déploiement.");
   const next = production ? { ...run, deploymentId: id } : { ...run, previewId: id };
   if (["CANCELED", "ERROR", "DELETED", "BLOCKED"].includes(detail.readyState)) return { ...next, state: "failed", message: `Construction Vercel arrêtée (${detail.readyState}).` };
@@ -129,6 +135,7 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
       const baseDigest = run.previousLockDigest ?? lines.find(line => /^VIGIE_BASE_LOCK [a-f0-9]{64}$/.test(line))?.split(" ")[1];
       if (baseDigest && lockDigest === baseDigest)
         return { ...next, ...evidence, state: "ready", deploymentId: run.productionId, message: "Verrou identique à la production. Aucune publication nécessaire." };
+      if (run.archiveTree && (await archiveTree(api, id)).tree !== run.archiveTree) return failed("Les sources de la construction diffèrent de l’archive de production.");
       if (run.runtimeProfile && nodeFunctions(detail) !== run.runtimeProfile) return failed("Les fonctions Node ou les tâches planifiées diffèrent de la production.");
       if (run.staticFramework) {
         const expectedRoutes = run.hostedRoutes;

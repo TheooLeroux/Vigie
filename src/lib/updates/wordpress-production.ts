@@ -26,7 +26,10 @@ export async function inspectProductionWordPress(target: UpdateTarget, runId: st
   return withHostingCredentials(site.connectionId, async connection => {
     if (agent.directory !== agentDirectory(site.documentRoot, connection.username)) throw new Error("Racine de l’agent WordPress différente.");
     const files = cpanelAgentFiles(connection, agent.directory);
-    const inspect = await confirmedAgentOperation(files, agent, site.documentRoot, runId, "inspect");
+    const inspect = await confirmedAgentOperation(files, agent, site.documentRoot, runId, "inspect").catch(error => {
+      if (!(error instanceof Error) || error.message !== "Échec du contrôle WordPress : command_failed") throw error;
+      return confirmedAgentOperation(files, agent, site.documentRoot, randomUUID(), "inspect");
+    });
     const eligibility = z.object({ home: z.string().url(), fileModsDisabled: z.literal(false), multisite: z.literal(false) }).parse(inspect.eligibility);
     const home = new URL(eligibility.home);
     const plan = wordpressPlanSchema.parse(inspect.plan);

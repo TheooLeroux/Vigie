@@ -6,6 +6,10 @@ on:
         description: Identifiants des services Vigie séparés par des espaces
         required: true
         type: string
+      fleet:
+        description: Relever la disponibilité des boutons sur les projets actifs
+        type: boolean
+        default: false
       inspect_sources:
         description: Lire la structure des sources au commit de production
         type: boolean
@@ -29,12 +33,16 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Vérifier les productions et lire les sources Railway
         run: |
-          if [ "$VIGIE_INSPECT_SOURCES" = true ]; then
+          if [ "$VIGIE_CHECK_FLEET" = true ]; then
+            node --import tsx scripts/check-update-buttons.ts
+          elif [ "$VIGIE_INSPECT_SOURCES" = true ]; then
             node --import tsx scripts/check-workspace-sources.ts
           else
             node --import tsx scripts/check-dependency-update.ts --read-railway-sources
           fi
         env:
+          VIGIE_CHECK_FLEET: ${{ inputs.fleet }}
+          VIGIE_UPDATES_RUNNER_REPOSITORY: ${{ github.repository }}
           VIGIE_INSPECT_SOURCES: ${{ inputs.inspect_sources }}
           VIGIE_PREFLIGHT_TARGETS: ${{ inputs.targets }}
           VIGIE_UPDATES_ENABLED: "1"

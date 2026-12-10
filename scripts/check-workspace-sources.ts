@@ -32,6 +32,8 @@ async function main() {
         if (f.type !== "file" || f.encoding !== "base64") throw new Error("Fichier illisible.");
         return Buffer.from(f.content, "base64").toString("utf8");
       };
+      const entries = (await get(target.root)).map((f: {name: string}) => f.name);
+      if (!entries.includes("package.json")) { console.log(JSON.stringify({ project: detail.project.name, service: target.name, commit, root: target.root, manifests: entries.filter((f: string) => /^(?:Dockerfile|requirements\.txt|pyproject\.toml|go\.mod|composer\.json)$/.test(f)), scripts: entries.filter((f: string) => /\.(?:sh|py|js|ts)$/.test(f)) })); continue; }
       const manifestPath = (target.root ? target.root + "/" : "") + "package.json";
       const manifest = JSON.parse(await content(manifestPath).catch(() => { throw new Error("Manifeste illisible au commit de production : " + manifestPath); }));
       const lock = files.has("pnpm-lock.yaml") ? parse(await content("pnpm-lock.yaml")) : null;
@@ -39,9 +41,18 @@ async function main() {
       const workspace = raw && parse(raw);
       const workspaceHash = raw && !target.root && target.provider === "vercel" && standaloneWorkspace(raw, manifest, lock);
       if (workspaceHash) await recordStandalonePnpm(id, { commit, workspaceHash });
+      const rootManifest = files.has("package.json") ? JSON.parse(await content("package.json")) : {};
+      const workspaceDetails = [];
+      const members = lock?.importers ? Object.keys(lock.importers).filter(n => n !== ".") : rootManifest.workspaces && target.root ? [target.root] : [];
+      for (const member of members.slice(0, 12)) {
+        if (!/^[\w.-]+(?:\/[\w.-]+)*$/.test(member) || member.split("/").includes("..")) continue;
+        const pkg = JSON.parse(await content(member + "/package.json"));
+        workspaceDetails.push({ member, name: pkg.name, scripts: Object.keys(pkg.scripts || {}), direct: Object.keys(pkg.dependencies || {}).length });
+      }
       console.log(JSON.stringify({ project: detail.project.name, service: target.name, commit, root: target.root, scripts: Object.keys(manifest.scripts || {}),
         manager: manifest.packageManager, manifests: (await get(target.root)).filter((f: {name: string}) => ["pnpm-lock.yaml", "package-lock.json","Dockerfile","railpack.json"].includes(f.name)).map((f: {name:string}) => f.name),
-        workspaces: manifest.workspaces, workspaceKeys: Object.keys(workspace || {}), members: workspace?.packages, importers: lock && Object.keys(lock.importers || {}) }));
+        workspaces: rootManifest.workspaces, workspaceKeys: Object.keys(workspace || {}), members: workspace?.packages, importers: lock && Object.keys(lock.importers || {}), workspaceDetails,
+        projectFiles: [...files].filter(n => ["railway.toml", "railway.json", "railpack.json", ".railwayignore", "Dockerfile", ".npmrc", "vercel.json", "package-lock.json"].includes(n)), builder: target.builder }));
     } catch (e) { console.error(id, e instanceof Error ? e.message : "Sources non confirmées."); process.exitCode = 1; }
   }
 }

@@ -20,6 +20,7 @@ export type PreviewRun = {
   autoPromote?: boolean;
   hostedRoutes?: number;
   runtimeProfile?: string;
+  archiveTree?: string;
   staticFramework?: "astro" | "vite" | "create-react-app";
   expectedVersions?: Record<string, string>;
   npmAllowances?: import("./hosted-npm-plan").HostedNpmPlan["allowances"];
@@ -30,7 +31,7 @@ export type PreviewTarget = {
   remoteId: string; connectionId: string; name: string; reason: string; run?: PreviewRun;
 };
 
-function reason(project: Project, remote: VercelProjectView, staticFramework?: string) {
+function reason(project: Project, remote: VercelProjectView, staticFramework?: string, archive = false) {
   if (project.lifecycle !== "active") return "Projet archivé.";
   if (!remote.configured || remote.missingSince || remote.connectionError) return "Connexion Vercel à actualiser.";
   const framework = remote.framework ?? remote.production?.framework;
@@ -39,8 +40,8 @@ function reason(project: Project, remote: VercelProjectView, staticFramework?: s
     ? `Framework ${remote.framework}. Le moteur prend en charge Next.js.`
     : "Framework du projet à confirmer dans Vercel.";
   if (remote.rootDirectory || remote.customBuildSettings && !mixed) return "Configuration de build personnalisée à qualifier.";
-  if (remote.production?.state !== "READY" || !remote.production.commit || !remote.repository ||
-      remote.repository.toLowerCase() !== remote.production.repository?.toLowerCase()) return "Source de la production à confirmer dans Vercel.";
+  if (remote.production?.state !== "READY" || (!archive && (!remote.production.commit || !remote.repository ||
+      remote.repository.toLowerCase() !== remote.production.repository?.toLowerCase()))) return "Source de la production à confirmer dans Vercel.";
   if (process.env.VIGIE_UPDATES_ENABLED !== "1") return "Mises à jour désactivées.";
   return "";
 }
@@ -51,5 +52,5 @@ export function previewTargets(project: Project, detail: ProjectObservationDetai
     t.remoteId === remote.id && t.connectionId === remote.connectionId && t.provider === "vercel" &&
     t.capability?.family === "node" && (t.capability.workload === "web" || staticTarget(remote.id, remote.connectionId))))
     .map(remote => ({ remoteId: remote.id, connectionId: remote.connectionId, name: remote.name,
-      reason: detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote, staticTarget(remote.id, remote.connectionId)) }));
+      reason: detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote, staticTarget(remote.id, remote.connectionId), updates?.targets.some(t => t.connectionId === remote.connectionId && t.remoteId === remote.id && t.vercelArchive?.kind === "vite")) }));
 }

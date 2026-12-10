@@ -156,7 +156,7 @@ function verifyBaseline(state: State) {
 
 async function build(state: State) {
   let candidate = state.candidate;
-  if (!candidate || state.sha !== process.env.VERCEL_GIT_COMMIT_SHA) throw new Error("État du build invalide.");
+  if (!candidate || state.sha !== (process.env.VIGIE_ARCHIVE_TREE || process.env.VERCEL_GIT_COMMIT_SHA)) throw new Error("État du build invalide.");
   state.limits = Object.assign(Object.create(null), state.limits);
   let suspect: string | undefined;
   for (;;) {
@@ -244,8 +244,8 @@ async function installPlan(state: State, plan: HostedNpmPlan) {
 async function run() {
   if (
     process.env.VERCEL_ENV !== (process.argv.includes("--preview") ? "preview" : "production") ||
-    !/^[a-f0-9]{40}$/.test(process.env.VIGIE_SOURCE_SHA || "") ||
-    process.env.VERCEL_GIT_COMMIT_SHA !== process.env.VIGIE_SOURCE_SHA
+    !(process.env.VIGIE_ARCHIVE_TREE ? !process.env.VERCEL_GIT_COMMIT_SHA && /^[a-f0-9]{64}$/.test(process.env.VIGIE_ARCHIVE_TREE) && process.env.VIGIE_SOURCE_SHA === process.env.VIGIE_ARCHIVE_TREE :
+      /^[a-f0-9]{40}$/.test(process.env.VIGIE_SOURCE_SHA || "") && process.env.VERCEL_GIT_COMMIT_SHA === process.env.VIGIE_SOURCE_SHA)
   )
     throw new Error("Identité du build Vercel non confirmée.");
   if (process.argv[2] === "build") return build(JSON.parse(readFileSync(saved, "utf8")));

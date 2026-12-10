@@ -2,6 +2,9 @@ import { parseArgs } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { inspectProductionWordPress } from "../src/lib/updates/wordpress-production";
 import { hostingInstallation } from "../src/lib/hosting-discovery";
+import { vercelState, withVercelCredentials } from "../src/lib/vercel";
+import { vercelPreviewApi } from "../src/lib/updates/preview-provider";
+import { inspectArchive, recordArchive } from "../src/lib/updates/vercel-archive-source";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,18 +26,27 @@ async function main() {
   for (const id of ids) {
     try {
       const control = controls.get(id);
+      const remote = id.startsWith("vercel:") ? (await vercelState({ includeDisplayLabels: false })).projects.find(v => id === `vercel:${v.connectionId}:${v.id}` && !v.excluded) : undefined;
       const projectId = z.string().uuid().parse(id.startsWith("wordpress:")
-        ? (await hostingInstallation(id.slice(10)))?.project?.id : control && JSON.parse(control.identity)[1]);
+        ? (await hostingInstallation(id.slice(10)))?.project?.id : remote?.projectId ?? (control && JSON.parse(control.identity)[1]));
       const detail = await observedProjectDetail(projectId, "live");
       const target = (await prepareUpdateTargets(detail)).targets.find(t => t.id === id);
       if (!target || target.unavailable || !target.configured || detail.project.lifecycle !== "active" ||
           productionTargetHeld(detail, target.provider, target.remoteId)) throw new Error(target?.unavailable || "Cible de production indisponible.");
+      if (remote?.production && !remote.production.commit) {
+        const deploymentId = remote.production.id;
+        const profile = await withVercelCredentials(remote.connectionId, (token, team) => inspectArchive(vercelPreviewApi(token, team), remote.id, deploymentId));
+        await recordArchive(id, profile);
+        console.log(JSON.stringify({ project: detail.project.name, deploymentId, archive: profile.kind, files: profile.count, tree: profile.tree }));
+        if (profile.kind === "empty" || profile.kind === "html") continue;
+        if (profile.kind !== "vite") throw new Error("Archive qualifiée, configuration de build à prendre en charge.");
+      }
       if (target.mode === "wordpress") {
         const { plan, home } = await inspectProductionWordPress(target, randomUUID());
         console.log(JSON.stringify({ project: detail.project.name, service: target.name, home, wordpress: plan.wordpress.current, php: plan.php, plugins: plan.plugins.length, themes: plan.themes.length }));
       } else if (target.provider === "vercel") {
         const { manager, framework, scope } = await hostedDependencyPreflight({ projectId, connectionId: target.connectionId, remoteId: target.remoteId });
-        console.log(JSON.stringify({ project: detail.project.name, service: target.name, manager, framework, commit: scope.commit, deploymentId: scope.productionId }));
+        console.log(JSON.stringify({ project: detail.project.name, service: target.name, manager, framework, ...(scope.commit.length === 64 ? { sourceTree: scope.commit } : { commit: scope.commit }), deploymentId: scope.productionId }));
       } else {
         if (!control) throw new Error("Récolte absente.");
         const { commit, deploymentId } = await railwayPnpmPreflight(target, control);

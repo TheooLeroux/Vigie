@@ -11,6 +11,7 @@ import { vercelState, withVercelCredentials } from "../vercel";
 import { confirmedSource, inspectDependencyBuild, submitProductionBuild, vercelPreviewApi } from "./preview-provider";
 import { readAutomaticControls } from "../automatic-control-storage";
 import { qualifiedDependencies } from "./qualified-dependencies";
+import { inspectArchive, recordArchive } from "./vercel-archive-source";
 import { staticPreflight } from "./vercel-static";
 import { previewTargets, type PreviewRun } from "./preview-targets";
 
@@ -111,6 +112,11 @@ async function inspectActive(key: Key, run: PreviewRun) {
         return { ...run, state: "failed" as const, message: "Vercel ne retrouve plus le déploiement ou son journal." };
       throw error;
     });
+    if (next.archiveTree && next.state === "ready" && next.deploymentId && next.deploymentId !== run.productionId) {
+      const profile = await inspectArchive(vercelPreviewApi(token, teamId), remote.id, next.deploymentId);
+      if (profile.tree !== next.archiveTree) throw new ApiError("Les sources de la production active diffèrent du reçu.", 409);
+      await recordArchive(`vercel:${key.connectionId}:${remote.id}`, profile);
+    }
     if (next.state !== "starting" && next.state !== "building") return save(key, run, next);
     if (Date.now() - Date.parse(run.startedAt) >= 24 * 60 * 60_000)
       return save(key, run, { ...next, state: "failed", message: "Vercel ne confirme pas la fin de la construction après 24 heures." });
@@ -158,13 +164,14 @@ export async function hostedDependencyPreflight(key: Key) {
   const remote = observation!.detail.vercel!.find(p => p.id === key.remoteId && p.connectionId === key.connectionId)!;
   const service = observation!.updates!.targets.find(t => t.connectionId === key.connectionId && t.remoteId === key.remoteId)!;
   const control = (await readAutomaticControls([service.id])).get(service.id);
-  const profile = qualifiedDependencies(service, control);
-  if (control?.sourceQualification && !profile) throw new ApiError("Le verrou ou les scripts du service nécessitent une qualification dédiée.", 409);
+  const archive = service.vercelArchive?.kind === "vite" ? service.vercelArchive : undefined;
+  const profile = archive ? undefined : qualifiedDependencies(service, control);
+  if (control?.sourceQualification && !profile && !archive) throw new ApiError("Le verrou ou les scripts du service nécessitent une qualification dédiée.", 409);
   const staticFramework = service.capability?.adapter === "node-static" ? profile?.framework : undefined;
   if (service.capability?.adapter === "node-static" && (!staticFramework || profile?.manager !== "npm"))
     throw new ApiError("Le framework et le verrou npm du site statique doivent être confirmés.", 409);
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
-    const scope = { teamId, projectId: key.remoteId, productionId: remote.production!.id, commit: remote.production!.commit! };
+    const scope = { teamId, projectId: key.remoteId, productionId: remote.production!.id, commit: archive?.tree ?? remote.production!.commit! };
     const api = vercelPreviewApi(token, teamId);
     const providerProject = await api("/v9/projects/" + key.remoteId);
     const live = providerProject.targets?.production;
@@ -174,9 +181,9 @@ export async function hostedDependencyPreflight(key: Key) {
     const staticSite = staticFramework && await staticPreflight(service, { deploymentId: scope.productionId, commit: scope.commit }, undefined, staticFramework === "create-react-app");
     const framework = remote.framework ?? remote.production?.framework;
     const mixed = framework === "vite" || framework === "create-react-app";
-    if (!staticFramework && mixed && profile?.framework !== framework) throw new ApiError("Le framework du verrou actif ne correspond pas au déploiement.", 409);
-    const web = !staticFramework && framework && profile ? { framework, scripts: control!.sourceQualification!.scripts } : undefined;
-    const source = { ...await confirmedSource(scope, api, staticFramework, web), workspaceHash: service.standalonePnpm?.workspaceHash };
+    if (!staticFramework && mixed && !archive && profile?.framework !== framework) throw new ApiError("Le framework du verrou actif ne correspond pas au déploiement.", 409);
+    const web = archive ? { framework: "vite", scripts: archive.scripts || [] } : !staticFramework && framework && profile ? { framework, scripts: control!.sourceQualification!.scripts } : undefined;
+    const source = { ...await confirmedSource(scope, api, staticFramework, web, archive?.tree), workspaceHash: service.standalonePnpm?.workspaceHash };
     const receipt = !profile && await current(key);
     const previousManager = receipt && receipt.state === "ready" && receipt.deploymentId === scope.productionId && receipt.commit === scope.commit ? receipt.manager : undefined;
     return { scope, source, framework: staticFramework || framework, manager: profile?.manager ?? previousManager ?? "npm", staticFramework, hostedRoutes: staticSite?.hostedRoutes };
@@ -207,7 +214,7 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
       versions: Object.fromEntries(active.changes.map(p => [p.name, p.to])),
       overrides: active.npmOverrides ?? {}, allowances: active.npmAllowances ?? [],
     } : undefined;
-    const run: PreviewRun = { manager, runtimeProfile: source.runtimeProfile, previousLockDigest: active?.lockDigest, staticFramework, hostedRoutes, autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
+    const run: PreviewRun = { manager, archiveTree: source.archiveTree, runtimeProfile: source.runtimeProfile, previousLockDigest: active?.lockDigest, staticFramework, hostedRoutes, autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
     const db = await storage();
     const claimed = await db.prepare(`INSERT INTO vercel_preview_runs(connection_id,remote_id,project_id,request_id,active,data) VALUES(?,?,?,?,1,?)
       ON CONFLICT(connection_id,remote_id) DO UPDATE SET project_id=excluded.project_id,request_id=excluded.request_id,active=1,data=excluded.data
