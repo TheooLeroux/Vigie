@@ -2,20 +2,19 @@
 
 import { Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import type { DatabaseOption, DatabaseProvider, ProjectDatabaseBlock } from "@/lib/project-database-catalog";
+import type { DatabaseOption, ProjectDatabaseBlock } from "@/lib/project-database-catalog";
+import { DatabaseAttachmentFields, databaseProviderLabels, readDatabaseAttachment } from "./database-attachment-fields";
 import { ProjectConvex } from "./project-convex";
 import { ProjectNeon } from "./project-neon";
 import { ProjectRailwayPostgres } from "./project-railway-postgres";
 import { ProjectSupabase } from "./project-supabase";
 import { Modal } from "./ui";
 
-const labels: Record<DatabaseProvider, string> = {
-  supabase: "Supabase", neon: "Neon", "railway-postgres": "PostgreSQL sur Railway", postgres: "PostgreSQL", convex: "Convex", other: "Autre",
-};
 type Request = (path: string, method?: string, payload?: unknown) => Promise<any>;
 
 function DatabaseCard({ block }: { block: ProjectDatabaseBlock }) {
-  const title = block.name === labels[block.provider] ? block.name : `${block.name} · ${labels[block.provider]}`;
+  const provider = databaseProviderLabels[block.provider];
+  const title = block.name === provider ? block.name : `${block.name} · ${provider}`;
   if (!block.monitored) return <section className="panel project-section">
     <div className="panel-heading"><h3>{title}</h3><span className="badge warning">Accès à configurer</span></div>
     {block.reference && <p>{block.reference}</p>}
@@ -55,9 +54,7 @@ export function ProjectDatabases({ projectId, blocks, active, request, onRefresh
     setBusy(true);
     setError("");
     try {
-      await request(path, "POST", selection === "new" ? {
-        kind: "new", provider: fields.get("provider"), name: fields.get("name"), reference: fields.get("reference"),
-      } : { kind: "monitored", targetId: selection });
+      await request(path, "POST", readDatabaseAttachment(fields, selection));
       setOptions(null);
       await onRefresh();
     } catch (e) { setError((e as Error).message); }
@@ -86,23 +83,9 @@ export function ProjectDatabases({ projectId, blocks, active, request, onRefresh
     {!options && error && <p className="form-error" role="alert">{error}</p>}
     {options && <Modal title="Ajouter une base de données" onClose={() => !busy && setOptions(null)}>
       <form onSubmit={submit}>
-        {options.length > 0 && <label className="field">
-          <span>Base de données</span>
-          <select required value={selection} disabled={busy} onChange={event => setSelection(event.target.value)} autoFocus>
-            <option value="">Choisir une base</option>
-            <option value="new">Déclarer une nouvelle base</option>
-            {options.map(option => <option key={option.id} value={option.id}>{option.name} · {labels[option.provider]}</option>)}
-          </select>
-        </label>}
-        {selection === "new" && <>
-          <label className="field"><span>Type de base</span><select name="provider" required>
-            {Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select></label>
-          <label className="field"><span>Nom de la base</span><input name="name" required maxLength={100} autoFocus={options.length === 0} /></label>
-          <label className="field"><span>Référence (facultative)</span><input name="reference" maxLength={100} pattern="[a-zA-Z0-9._\-]*" />
-            <small>Identifiant chez l’hébergeur, sans URL ni identifiants de connexion.</small>
-          </label>
-        </>}
+        <fieldset className="database-attachment-fields" disabled={busy}>
+          <DatabaseAttachmentFields options={options} selection={selection} onSelect={setSelection} />
+        </fieldset>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button type="button" className="button secondary" disabled={busy} onClick={() => setOptions(null)}>Annuler</button>

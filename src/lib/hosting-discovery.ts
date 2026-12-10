@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { hostingStorage } from "./hosting-storage";
-import { createProject, get, list, log, save, transaction } from "./db";
+import { createProject, get, list, log, requireProject, save, transaction } from "./db";
 import { createProjectSchema, accessSchema } from "./validation";
 import { recordWatchFailure, type WatchIncident } from "./watch-incident";
 import { ApiError } from "./http";
 import { isPostgres } from "./storage";
+import { attachProjectDatabase, type DatabaseAttachment } from "./project-databases";
 import {
   canonicalHostname,
   isAddableInstallation,
@@ -468,7 +469,7 @@ export async function resolveHostingInstallation(id: string) {
   });
 }
 
-export async function createProjectFromInstallation(id: string) {
+export async function createProjectFromInstallation(id: string, database?: DatabaseAttachment) {
   return (await transaction(async () => {
     const row = (await requireInstallation(id, true)),
       host = (await connection(row.connection_id)),
@@ -477,6 +478,7 @@ export async function createProjectFromInstallation(id: string) {
       return {
         projectId: row.project_id,
         created: false,
+        databaseAdded: !!database && await attachProjectDatabase(await requireProject(row.project_id, "live"), "live", database),
         discovery: (await hostingDiscovery(row.connection_id)),
       };
     if (
@@ -533,9 +535,11 @@ export async function createProjectFromInstallation(id: string) {
     ));
     if (item.ignored)
       (await saveRow((await requireInstallation(id)), { ...item, ignored: false }));
+    const databaseAdded = await attachProjectDatabase(project, "live", database);
     return {
       projectId: project.id,
       created: true,
+      databaseAdded,
       discovery: (await hostingDiscovery(row.connection_id)),
     };
   }));

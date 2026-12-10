@@ -8,6 +8,7 @@ import {
   transaction,
   log,
   createProject,
+  requireProject,
 } from "./db";
 import { createProjectSchema, accessSchema } from "./validation";
 import { resolveProjectClient } from "./db";
@@ -18,6 +19,8 @@ import { sealConnectorSecret, openConnectorSecret } from "./connector-secrets";
 import { checkVercelAccess, collectVercel } from "./connectors/vercel";
 import { claimHostingObservation } from "./hosting-storage";
 import { readConnectionAccess, testConnectionAccess } from "./connection-access";
+import { attachProjectDatabase, type DatabaseAttachment } from "./project-databases";
+import { isPostgres } from "./storage";
 import type { Access, Project, Service, Environment, Client } from "./types";
 import type {
   VercelConnection,
@@ -355,11 +358,11 @@ export async function synchronizeVercel(
     await release();
   }
 }
-async function remoteRow(connectionId: string, remoteId: string) {
+async function remoteRow(connectionId: string, remoteId: string, lock = false) {
   (await row(connectionId));
   const r = (await (await storage())
     .prepare(
-      "SELECT * FROM vercel_projects WHERE connection_id=? AND remote_id=?",
+      "SELECT * FROM vercel_projects WHERE connection_id=? AND remote_id=?" + (lock && isPostgres() ? " FOR UPDATE" : ""),
     )
     .get(connectionId, remoteId)) as ProjectRow | undefined;
   if (!r) throw new ApiError("Projet Vercel introuvable.", 404);
@@ -414,16 +417,20 @@ async function addHostingAccess(p: Project, remote: VercelProject) {
       p.id,
     ));
 }
-export async function createVercelProject(connectionId: string, remoteId: string) {
+export async function createVercelProject(connectionId: string, remoteId: string, database?: DatabaseAttachment) {
   return (await transaction(async () => {
-    const r = (await remoteRow(connectionId, remoteId)),
+    const r = (await remoteRow(connectionId, remoteId, true)),
       remote = JSON.parse(r.data) as VercelProject;
     if (remote.excluded)
       throw new ApiError(
         "Ce projet est exclu du suivi selon votre consigne.",
         409,
       );
-    if (r.project_id) return { projectId: r.project_id };
+    if (r.project_id) return {
+      projectId: r.project_id,
+      created: false,
+      databaseAdded: !!database && await attachProjectDatabase(await requireProject(r.project_id, "live"), "live", database),
+    };
     if (r.missing_since)
       throw new ApiError(
         "Ce projet n’est plus présent dans le dernier relevé.",
@@ -473,7 +480,8 @@ export async function createVercelProject(connectionId: string, remoteId: string
         remoteId,
       ));
     (await log("live", "Projet Vercel ajouté au parc", remote.name, p.id));
-    return { projectId: p.id };
+    const databaseAdded = await attachProjectDatabase(p, "live", database);
+    return { projectId: p.id, created: true, databaseAdded };
   }));
 }
 export async function linkVercelProject(

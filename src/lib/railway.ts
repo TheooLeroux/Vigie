@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { database, list, get, transaction, log, createProject } from "./db";
+import { database, list, get, transaction, log, createProject, requireProject } from "./db";
 import { clearWatchAlert, queueWatchAlert } from "./watch-alerts";
 import { HostingObservationFailure, recordWatchFailure } from "./watch-incident";
 import { ApiError } from "./http";
@@ -10,6 +10,8 @@ import { captureRailwayDepartures, readRailwayMoves, scopeRailwayProjects } from
 import { railwayProductionServices } from "./production-observation";
 import { claimHostingObservation } from "./hosting-storage";
 import { readConnectionAccess, testConnectionAccess } from "./connection-access";
+import { attachProjectDatabase, type DatabaseAttachment } from "./project-databases";
+import { isPostgres } from "./storage";
 import { createProjectSchema } from "./validation";
 import type { Access, Project, Service, Environment } from "./types";
 import type {
@@ -340,11 +342,11 @@ export async function synchronizeRailway(
     await release();
   }
 }
-async function remoteRow(connectionId: string, remoteId: string) {
+async function remoteRow(connectionId: string, remoteId: string, lock = false) {
   (await row(connectionId));
   const r = (await (await storage())
     .prepare(
-      "SELECT * FROM railway_projects WHERE connection_id=? AND remote_id=?",
+      "SELECT * FROM railway_projects WHERE connection_id=? AND remote_id=?" + (lock && isPostgres() ? " FOR UPDATE" : ""),
     )
     .get(connectionId, remoteId)) as ProjectRow | undefined;
   if (!r) throw new ApiError("Projet Railway introuvable.", 404);
@@ -369,10 +371,14 @@ export async function linkRailwayProject(
   }));
   return railwayState();
 }
-export async function createRailwayProject(connectionId: string, remoteId: string) {
+export async function createRailwayProject(connectionId: string, remoteId: string, database?: DatabaseAttachment) {
   return (await transaction(async () => {
-    const r = (await remoteRow(connectionId, remoteId));
-    if (r.project_id) return { projectId: r.project_id };
+    const r = (await remoteRow(connectionId, remoteId, true));
+    if (r.project_id) return {
+      projectId: r.project_id,
+      created: false,
+      databaseAdded: !!database && await attachProjectDatabase(await requireProject(r.project_id, "live"), "live", database),
+    };
     if (r.missing_since)
       throw new ApiError(
         "Ce projet n’est plus présent dans le dernier relevé.",
@@ -392,7 +398,8 @@ export async function createRailwayProject(connectionId: string, remoteId: strin
         "UPDATE railway_projects SET project_id=?,link_method='created' WHERE connection_id=? AND remote_id=?",
       )
       .run(p.id, connectionId, remoteId));
-    return { projectId: p.id };
+    const databaseAdded = await attachProjectDatabase(p, "live", database);
+    return { projectId: p.id, created: true, databaseAdded };
   }));
 }
 export async function disconnectRailway(id: string) {

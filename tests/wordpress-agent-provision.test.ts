@@ -12,7 +12,7 @@ import { readUpdateSource, writeUpdateSource } from "../src/lib/updates/storage"
 import { agentDirectory } from "../src/lib/updates/wordpress-agent";
 
 process.env.VIGIE_CONNECTOR_ENCRYPTION_KEY = randomBytes(32).toString("hex");
-test("Agent local : le retrait bloque aussi les anciennes demandes et les agents déjà prêts", async () => {
+test("Agent local : seul un agent prêt en production qualifie le site, la configuration par l’ancienne route reste suspendue", async () => {
   const domain = `${randomUUID()}.example.test`, root = `/home/agenttest/${domain}`;
   const host = await saveHostingConnection({ name: "Agent fixture", endpoint: "https://gaz.o2switch.net:2083", username: "agenttest", authMode: "token", secret: "fixture-no-real-secret" });
   const project = await transaction(async () => {
@@ -23,9 +23,17 @@ test("Agent local : le retrait bloque aussi les anciennes demandes et les agents
   const item = (await hostingDiscovery(host.id)).installations[0]; assert.equal(item.project?.id, project.id);
   const target = (await updateTargets(project.id))[0];
   assert.equal(target.configured, false);
-  assert.match(target.unavailable!, /suspendues/);
+  assert.equal(target.capability?.status, "qualify");
+  assert.match(target.unavailable!, /Agent de production WordPress à confirmer/);
   await assert.rejects(configureUpdateSource(project.id, { targetId: target.id, localAgent: true }), /suspendues/);
   assert.equal(await readUpdateSource(target.id), null);
-  await writeUpdateSource(target.id, project.id, { localAgent: { protocol: "vigie-local-v1", directory: agentDirectory(root, "agenttest"), secret: randomBytes(32).toString("hex"), phpBinary: "/php", wpBinary: "/wp", environment: "production", ready: true } });
-  assert.match((await updateTargets(project.id))[0].unavailable!, /suspendues/);
+  const agent = { protocol: "vigie-local-v1" as const, directory: agentDirectory(root, "agenttest"), secret: randomBytes(32).toString("hex"), phpBinary: "/php", wpBinary: "/wp", environment: "production" as const, ready: true };
+  await writeUpdateSource(target.id, project.id, { localAgent: { ...agent, ready: false } });
+  assert.equal((await updateTargets(project.id))[0].configured, false);
+  await writeUpdateSource(target.id, project.id, { localAgent: agent });
+  const [ready] = await updateTargets(project.id);
+  assert.equal(ready.configured, true);
+  assert.equal(ready.capability?.status, "automatic");
+  assert.equal(ready.unavailable, null);
+  await assert.rejects(configureUpdateSource(project.id, { targetId: target.id, localAgent: true }), /suspendues/);
 });

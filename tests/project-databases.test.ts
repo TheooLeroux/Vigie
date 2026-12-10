@@ -3,12 +3,13 @@ import { test } from "node:test";
 import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import { DELETE, GET, POST } from "../src/app/api/[...path]/route";
-import { createProject } from "../src/lib/db";
+import { createProject, list } from "../src/lib/db";
 import { hostingStorage } from "../src/lib/hosting-storage";
 import { activeDatabaseLinkTargets } from "../src/lib/project-databases";
 import { databaseTargets } from "../src/lib/project-database-catalog";
 import { createProjectSchema } from "../src/lib/validation";
 import { applyVercelSnapshot, saveVercelConnection } from "../src/lib/vercel";
+import type { Project } from "../src/lib/types";
 
 process.env.VIGIE_DB_PATH = ":memory:";
 
@@ -48,7 +49,7 @@ test("Une fiche affiche plusieurs bases, réutilise le relevé d’une base suiv
   assert.equal((await catalog.prepare("SELECT count(*) AS n FROM wordpress_catalog WHERE cache_key=?").get(target.cacheKey) as { n: number }).n, 1);
 });
 
-test("Ajouter un site détecté demande la première collecte et réutilise la fiche à la relance", async t => {
+test("L’ajout rattache la base avant de demander la première collecte et expose son relevé sur la fiche", async t => {
   const settings = { VIGIE_CONNECTOR_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
     VIGIE_UPDATES_RUNNER_REPOSITORY: "Example/Vigie", VIGIE_UPDATES_GITHUB_TOKEN_EXAMPLE: "test-only" };
   for (const [key, value] of Object.entries(settings)) {
@@ -64,16 +65,45 @@ test("Ajouter un site détecté demande la première collecte et réutilise la f
     rootDirectory: null, repository: null, productionBranch: "main", production: null, latest: null, excluded: false,
     clientSuggestion: null, domains: [{ name: "pending.example.test", verified: true, redirect: null, environment: "production" }],
   }]);
+  // Use a target without the cached report from the previous test.
+  const target = databaseTargets.filter(candidate => candidate.provider === "supabase")[1];
+  const options = await (await call("GET", "projects/database-options")).json();
+  assert.ok(options.some((option: { id: string }) => option.id === target.id));
+  const path = `vercel/${connection.id}/projects/${id}/create`;
+  const invalid = await call("POST", path, { database: { kind: "monitored", targetId: "unknown" } });
+  assert.equal(invalid.status, 404);
+  const detected = await (await call("GET", "vercel")).json();
+  assert.equal(detected.projects.find((project: { id: string }) => project.id === id).projectId, null);
+  assert.ok(!(await list<Project>("projects", "live")).some(project => project.name === "site-detecte"));
+
   const dispatch = t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
     assert.equal(url, "https://api.github.com/repos/Example/Vigie/actions/workflows/vigie-wordpress-agents.yml/dispatches");
     assert.deepEqual(JSON.parse(String(options.body)), { ref: "main", inputs: { security_only: true } });
+    assert.ok((await activeDatabaseLinkTargets()).has(target.id));
     return new Response(null, { status: 204 });
   });
-  const path = `vercel/${connection.id}/projects/${id}/create`;
-  const first = await (await call("POST", path, {})).json();
+  const input = { database: { kind: "monitored", targetId: target.id } };
+  const first = await (await call("POST", path, input)).json();
   assert.ok(first.projectId);
   assert.equal(first.collectionQueued, true);
-  const again = await (await call("POST", path, {})).json();
+  const projectPath = `projects/${first.projectId}`;
+  const before = (await (await call("GET", projectPath)).json()).databaseBlocks;
+  assert.equal(before.length, 1);
+  assert.equal(before[0].id, target.id);
+  assert.equal(before[0].report, null);
+
+  const checkedAt = new Date().toISOString();
+  const report = { checkedAt, runId: "42" };
+  await (await hostingStorage()).prepare("INSERT INTO wordpress_catalog VALUES (?,?,?)")
+    .run(target.cacheKey, JSON.stringify(report), "2099-01-01");
+  const after = (await (await call("GET", projectPath)).json()).databaseBlocks;
+  assert.equal(after.length, 1);
+  assert.equal(after[0].linkId, before[0].linkId);
+  assert.deepEqual(after[0].report, report);
+
+  const again = await (await call("POST", path, input)).json();
   assert.equal(again.projectId, first.projectId);
+  assert.equal(again.databaseAdded, false);
+  assert.equal(again.collectionQueued, false);
   assert.equal(dispatch.mock.callCount(), 1);
 });

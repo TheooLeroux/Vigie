@@ -5,7 +5,7 @@ import { readCatalogReports } from "./hosting-storage";
 import { ApiError } from "./http";
 import { databaseTargets, type DatabaseOption, type DatabaseProvider, type ProjectDatabaseBlock } from "./project-database-catalog";
 import { database } from "./storage";
-import type { Workspace } from "./types";
+import type { Project, Workspace } from "./types";
 
 const provider = z.enum(["supabase", "neon", "railway-postgres", "convex", "postgres", "other"]);
 const input = z.discriminatedUnion("kind", [
@@ -13,6 +13,8 @@ const input = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("new"), provider, name: z.string().trim().min(1).max(100),
     reference: z.string().trim().max(100).regex(/^[\w.-]*$/, "Utilisez une référence sans URL ni identifiants.").optional() }).strict(),
 ]);
+export type DatabaseAttachment = z.infer<typeof input>;
+export const projectOnboarding = z.object({ database: input.optional() });
 type Link = { id: string; provider: DatabaseProvider; label: string; reference: string | null; target_id: string | null };
 
 async function storage() {
@@ -56,38 +58,42 @@ export async function projectDatabaseBlocks(projectId: string, workspace: Worksp
   return blocks;
 }
 
+export function databaseOptions(projectId?: string, links: Link[] = []): DatabaseOption[] {
+  return databaseTargets.filter(target => !(projectId && target.owners.includes(projectId)) && !links.some(link => link.target_id === target.id))
+    .map(({ id, provider, name, reference }) => ({ id, provider, name, reference }));
+}
+
 export async function availableProjectDatabases(projectId: string, workspace: Workspace): Promise<DatabaseOption[]> {
   await requireProject(projectId, workspace);
-  if (workspace !== "live") return [];
-  const links = await projectLinks(projectId, workspace);
-  return databaseTargets.filter(target => !target.owners.includes(projectId) && !links.some(link => link.target_id === target.id))
-    .map(({ id, provider, name, reference }) => ({ id, provider, name, reference }));
+  return workspace === "live" ? databaseOptions(projectId, await projectLinks(projectId, workspace)) : [];
 }
 
 export async function addProjectDatabase(projectId: string, workspace: Workspace, data: unknown) {
   const request = input.parse(data);
-  return transaction(async () => {
-    const project = await requireProject(projectId, workspace);
-    if (project.lifecycle !== "active") throw new ApiError("Réactivez le projet avant d’ajouter une base.", 409);
-    const target = request.kind === "monitored" && workspace === "live"
-      ? databaseTargets.find(candidate => candidate.id === request.targetId)
-      : request.kind === "new" && request.reference && workspace === "live"
-        ? databaseTargets.find(candidate => candidate.provider === request.provider && candidate.reference === request.reference)
-        : undefined;
-    if (request.kind === "monitored" && !target) throw new ApiError("Cette base surveillée est introuvable.", 404);
-    if (target?.owners.includes(projectId)) return { added: false };
-    const details = target ?? (request.kind === "new" ? request : null);
-    if (!details) throw new ApiError("Base introuvable.", 404);
-    const reference = details.reference || null;
-    const identity = (reference || details.name).normalize("NFKC").toLowerCase();
-    const db = await storage();
-    const result = await db.prepare(`INSERT INTO project_database_links (id,project_id,workspace,provider,label,reference,identity,target_id)
-      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(project_id,workspace,provider,identity) DO UPDATE SET target_id=excluded.target_id
-      WHERE project_database_links.target_id IS NULL AND excluded.target_id IS NOT NULL`)
-      .run(randomUUID(), projectId, workspace, details.provider, details.name, reference, identity, target?.id ?? null);
-    if (result.changes) await log(workspace, "database.linked", `Base « ${details.name} » ajoutée.`, projectId);
-    return { added: result.changes > 0 };
-  });
+  return transaction(async () => ({
+    added: await attachProjectDatabase(await requireProject(projectId, workspace), workspace, request),
+  }));
+}
+
+// Called in the same transaction as the project creation or the link change.
+export async function attachProjectDatabase(project: Project, workspace: Workspace, request?: DatabaseAttachment) {
+  if (!request) return false;
+  if (project.lifecycle !== "active") throw new ApiError("Réactivez le projet avant d’ajouter une base.", 409);
+  const target = workspace === "live" ? databaseTargets.find(candidate => request.kind === "monitored"
+    ? candidate.id === request.targetId
+    : candidate.provider === request.provider && candidate.reference === request.reference) : undefined;
+  if (target?.owners.includes(project.id)) return false;
+  const details = target ?? (request.kind === "new" ? request : null);
+  if (!details) throw new ApiError("Cette base surveillée est introuvable.", 404);
+  const reference = details.reference || null;
+  const identity = (reference || details.name).normalize("NFKC").toLowerCase();
+  const db = await storage();
+  const result = await db.prepare(`INSERT INTO project_database_links (id,project_id,workspace,provider,label,reference,identity,target_id)
+    VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(project_id,workspace,provider,identity) DO UPDATE SET target_id=excluded.target_id
+    WHERE project_database_links.target_id IS NULL AND excluded.target_id IS NOT NULL`)
+    .run(randomUUID(), project.id, workspace, details.provider, details.name, reference, identity, target?.id ?? null);
+  if (result.changes) await log(workspace, "database.linked", `Base « ${details.name} » ajoutée.`, project.id);
+  return result.changes > 0;
 }
 
 export async function removeProjectDatabase(projectId: string, workspace: Workspace, id: string) {
