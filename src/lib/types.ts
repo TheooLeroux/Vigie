@@ -132,6 +132,7 @@ export type HostingConnection = {
   username: string;
   authMode: "token" | "password";
   configured: boolean;
+  accessCheck?: import("./connection-types").ConnectionAccess;
   status: "unconfigured" | "untested" | "connected" | "error";
   lastCheckedAt: string | null;
   lastSuccessAt: string | null;

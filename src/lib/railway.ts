@@ -5,10 +5,11 @@ import { clearWatchAlert, queueWatchAlert } from "./watch-alerts";
 import { HostingObservationFailure, recordWatchFailure } from "./watch-incident";
 import { ApiError } from "./http";
 import { sealConnectorSecret, openConnectorSecret } from "./connector-secrets";
-import { collectRailway } from "./connectors/railway";
+import { checkRailwayAccess, collectRailway } from "./connectors/railway";
 import { captureRailwayDepartures, readRailwayMoves, scopeRailwayProjects } from "./railway-service-links";
 import { railwayProductionServices } from "./production-observation";
 import { claimHostingObservation } from "./hosting-storage";
+import { readConnectionAccess, testConnectionAccess } from "./connection-access";
 import { createProjectSchema } from "./validation";
 import type { Access, Project, Service, Environment } from "./types";
 import type {
@@ -80,12 +81,19 @@ export async function withRailwayCredentials<T>(id: string, run: (token: string,
   return run(openConnectorSecret(stored.secret_cipher, context(stored)), stored.workspace_id);
 }
 const running = new Set<string>();
-export async function railwayState({ includeDisplayLabels = true, projectIds }: { includeDisplayLabels?: boolean; projectIds?: string[] } = {}): Promise<RailwayState> {
-  const connections = (
-    (await (await storage())
+export async function testRailwayConnection(id: string, transport: typeof fetch = fetch) {
+  const stored = await row(id);
+  const token = stored.secret_cipher ? openConnectorSecret(stored.secret_cipher, context(stored)) : "";
+  return testConnectionAccess("Railway", stored, () => row(id), () => checkRailwayAccess(stored.workspace_id, token, transport));
+}
+export async function railwayState({ includeDisplayLabels = true, projectIds, includeAccess = includeDisplayLabels }: {
+  includeDisplayLabels?: boolean; projectIds?: string[]; includeAccess?: boolean;
+} = {}): Promise<RailwayState> {
+  const accounts = await (await storage())
       .prepare("SELECT * FROM railway_connections ORDER BY rowid")
-      .all()) as ConnectionRow[]
-  ).map(publicConnection);
+      .all() as ConnectionRow[];
+  const access = includeAccess ? await readConnectionAccess("Railway", accounts) : new Map();
+  const connections = accounts.map(account => ({ ...publicConnection(account), accessCheck: access.get(account.id) }));
   const names = new Map(connections.map((c) => [c.id, c.name]));
   const projects = (await Promise.all((
     (await (await storage())

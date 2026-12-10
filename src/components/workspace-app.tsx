@@ -38,6 +38,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ProjectSummaries, useProjectSummary } from "./project-summaries";
 import { ProjectRealtime, ProjectRealtimeStatus, useProjectRealtime } from "./project-realtime";
 import { createRefreshQueue } from "@/lib/project-realtime";
+import type { HostedProjectSearch } from "@/lib/connection-types";
 import { projectHostingLabels, publicHosting, productionTargetHeld } from "@/lib/production-observation";
 import { BackupsPanel } from "./backups-panel";
 import { ActivityPanel } from "./activity-panel";
@@ -80,6 +81,10 @@ import { compareProjectSeverity } from "@/lib/project-severity";
 import type { UpdateState } from "@/lib/updates/types";
 
 type View = "sites" | "security" | "clients" | "connections" | "backup" | "activity";
+type AdditionHistory = {
+  projectAddition?: { search: HostedProjectSearch; clientFilter: string };
+  connectionsFromAddition?: HostedProjectSearch;
+};
 const defaultView = "security";
 const projectTabs = [
   { id: "overview", label: "Vue d’ensemble" },
@@ -234,6 +239,8 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
     [mobileNav, setMobileNav] = useState(false),
     [toast, setToast] = useState(""),
     [actionBusy, setActionBusy] = useState(false);
+  const [projectSearch, setProjectSearch] = useState<HostedProjectSearch>();
+  const [connectionSearch, setConnectionSearch] = useState<HostedProjectSearch>();
   const searchRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [projectUpdateState, setProjectUpdateState] = useState<{ projectId: string; state: UpdateState | null; unavailable: boolean } | null>(null);
@@ -246,6 +253,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
   useEffect(() => {
     const restoreLocation = () => {
       const params = new URLSearchParams(window.location.search);
+      const history = window.history.state as AdditionHistory | null;
       setSelected(params.get("project"));
       setSelectedClient(params.get("project") ? null : params.get("client"));
       setView(params.get("project") ? "sites" : params.get("client") ? "clients" : navigation.find(n => n.id === params.get("view"))?.id || defaultView);
@@ -261,7 +269,10 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
         setClientFilter(previous => previous === unassignedClientFilter ? "" : previous);
       }
       setProjectTab(projectTabs.find(tab => tab.id === params.get("tab"))?.id || "overview");
-      setDialog(null); setMobileNav(false); setError("");
+      if (history?.projectAddition) setClientFilter(history.projectAddition.clientFilter);
+      setProjectSearch(history?.projectAddition?.search);
+      setConnectionSearch(history?.connectionsFromAddition);
+      setDialog(history?.projectAddition ? "project" : null); setMobileNav(false); setError("");
     };
     localStorage.removeItem("vigie.workspace");
     restoreLocation(); setReady(true);
@@ -366,6 +377,8 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
     return () => window.removeEventListener("keydown", keyboard);
   }, []);
   function go(v: View, updateHistory = true) {
+    setProjectSearch(undefined);
+    setConnectionSearch(undefined);
     setView(v);
     if (v === "sites") setClientFilter(previous => previous === unassignedClientFilter ? "" : previous);
     setSelected(null);
@@ -375,6 +388,17 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
     setQuery("");
     setError("");
     if (updateHistory && window.location.search !== `?view=${v}`) window.history.pushState({}, "", `/?view=${v}`);
+  }
+  function openProjectConnections(search: HostedProjectSearch) {
+    window.history.replaceState({ ...window.history.state, projectAddition: { search, clientFilter } }, "");
+    go("connections");
+    window.history.replaceState({ ...window.history.state, connectionsFromAddition: search }, "");
+    setConnectionSearch(search);
+  }
+  function closeProjectAddition() {
+    window.history.replaceState({ ...window.history.state, projectAddition: undefined }, "");
+    setProjectSearch(undefined);
+    setDialog(null);
   }
   function openClient(id: string | null) {
     go("clients", false);
@@ -1314,6 +1338,8 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                         projects={data.projects}
                         onProject={openProject}
                         onRefresh={refresh}
+                        initialProvider={connectionSearch?.provider || undefined}
+                        onResumeAddition={connectionSearch ? () => window.history.back() : undefined}
                       />
                     )}
                   </>
@@ -1339,8 +1365,9 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
       {dialog === "project" && (
         <ExistingProjectForm
           request={api}
-          onClose={() => setDialog(null)}
-          onConnections={() => go("connections")}
+          initialSearch={projectSearch}
+          onClose={closeProjectAddition}
+          onConnections={openProjectConnections}
           onAdded={async (id, alreadyFollowed, collectionQueued) => {
             const clientId =
               view === "clients"
@@ -1351,7 +1378,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
             if (clientId && !alreadyFollowed)
               await api(`projects/${id}`, "PATCH", { clientId });
             await refresh();
-            setDialog(null);
+            closeProjectAddition();
             openProject(id);
             notify(alreadyFollowed ? "Projet ouvert dans votre parc." : collectionQueued
               ? "Projet ajouté. Première collecte demandée."

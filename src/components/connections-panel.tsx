@@ -13,7 +13,8 @@ import {
 import type { HostingConnection, Project, HostingDiscovery } from "@/lib/types";
 import { EmptyState, Field, formatDate, Modal, OutLink } from "./ui";
 import { HostingDiscoveryPanel } from "./hosting-discovery-panel";
-import { ConnectionReading } from "./observation-details";
+import { ConnectionChecks } from "./observation-details";
+import type { ConnectionProvider } from "@/lib/connection-types";
 import { RailwayConnectionsPanel } from "./railway-panel";
 import { VercelConnectionsPanel } from "./vercel-panel";
 import { useProjectRealtime } from "./project-realtime";
@@ -30,17 +31,21 @@ export function ConnectionsPanel({
   projects,
   onProject,
   onRefresh,
+  initialProvider,
+  onResumeAddition,
 }: {
   request: RequestApi;
   projects: Project[];
   onProject: (id: string) => void;
   onRefresh: () => Promise<void>;
+  initialProvider?: ConnectionProvider;
+  onResumeAddition?: () => void;
 }) {
   const [connections, setConnections] = useState<HostingConnection[]>([]),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
     [loadError, setLoadError] = useState("");
-  const [provider, setProvider] = useState("o2switch");
+  const [provider, setProvider] = useState<ConnectionProvider>(initialProvider ?? "o2switch");
   const [edit, setEdit] = useState<HostingConnection | "new" | null>(null),
     [discoveries, setDiscoveries] = useState<Record<string, HostingDiscovery>>(
       {},
@@ -90,7 +95,16 @@ export function ConnectionsPanel({
     };
   }, [provider, reload, subscribe]);
 
-  async function discoverAfterSetup(connection: HostingConnection) {
+  async function testAccess(connection: HostingConnection) {
+    setBusy(`${connection.id}:access`);
+    setError("");
+    try {
+      await request(`connections/${connection.id}/test`, "POST", {});
+      await reload();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(null); }
+  }
+  async function discover(connection: HostingConnection) {
     setBusy(connection.id);
     setError("");
     try {
@@ -100,25 +114,11 @@ export function ConnectionsPanel({
         {},
       );
       readRevision.current++;
-      setConnections((previous) =>
-        previous.map((c) =>
-          c.id === updated.connection.id ? updated.connection : c,
-        ),
-      );
       setDiscoveries((previous) => ({
         ...previous,
         [connection.id]: updated.discovery,
       }));
-      const inventory = await request(
-        `connections/${connection.id}/inventory`,
-        "POST",
-        {},
-      );
-      readRevision.current++;
-      setDiscoveries((previous) => ({
-        ...previous,
-        [connection.id]: inventory.discovery,
-      }));
+      await reload();
       await onRefresh();
     } catch (e) {
       setError((e as Error).message);
@@ -129,12 +129,15 @@ export function ConnectionsPanel({
   }
   return (
     <>
+      {onResumeAddition && <div className="connection-resume">
+        <button type="button" className="button secondary" onClick={onResumeAddition}>Reprendre l’ajout du projet</button>
+      </div>}
       <div
         className="connection-providers"
         role="group"
         aria-label="Choisir un hébergeur"
       >
-        {[
+        {([
           { name: "o2switch", description: "Sites & WordPress", mark: "o₂" },
           {
             name: "Vercel",
@@ -146,7 +149,7 @@ export function ConnectionsPanel({
             description: "Services & environnements",
             mark: "R",
           },
-        ].map((item) => (
+        ] as const).map((item) => (
           <button
             key={item.name}
             aria-pressed={provider === item.name}
@@ -216,7 +219,6 @@ export function ConnectionsPanel({
           <div className="connections-list">
             {connections.map((connection) => {
               const discovery = discoveries[connection.id];
-              const accountError = connection.error?.message || (connection.configured && connection.lastCheckedAt ? discovery?.error : null);
               return (
                 <section className="panel connection-card" key={connection.id}>
                   <div className="panel-heading">
@@ -232,35 +234,14 @@ export function ConnectionsPanel({
                         </p>
                       </div>
                     </div>
-                    <div className="connection-card-tools">
-                      <ConnectionReading
-                        configured={connection.configured}
-                        error={accountError}
-                        lastSuccessAt={connection.status === "untested" ? null : connection.lastSuccessAt}
-                      />
-                      {!connection.configured && (
-                        <button className="button primary" onClick={() => setEdit(connection)} disabled={busy !== null}>
-                          <Pencil size={14} /> Configurer l’accès
-                        </button>
-                      )}
-                    </div>
                   </div>
                   <div className="connection-body">
-                    {accountError && (
-                      <div className="connection-error" role="alert">
-                        <AlertCircle size={17} />
-                        <p>
-                          {accountError}
-                          {connection.error?.httpStatus && (
-                            <small>
-                              Réponse HTTP {connection.error.httpStatus}
-                            </small>
-                          )}
-                        </p>
-                      </div>
-                    )}
+                    <ConnectionChecks configured={connection.configured} access={connection.accessCheck}
+                      error={discovery?.error} lastSuccessAt={discovery?.lastSuccessAt}
+                      busy={busy !== null} testing={busy === `${connection.id}:access`} detecting={busy === connection.id}
+                      onTest={() => void testAccess(connection)} onDetect={() => void discover(connection)} onConfigure={() => setEdit(connection)} />
                     <details className="connection-settings">
-                      <summary>Accès au compte</summary>
+                      <summary>Paramètres du compte</summary>
                       {!connection.configured && (
                         <p className="subtle">
                           Renseignez un accès cPanel pour ce compte.
@@ -278,11 +259,11 @@ export function ConnectionsPanel({
                           </dd>
                         </div>
                         <div>
-                          <dt>Dernière tentative</dt>
+                          <dt>Dernière tentative de détection</dt>
                           <dd>
-                            {connection.lastCheckedAt
-                              ? formatDate(connection.lastCheckedAt)
-                              : "Pas encore testée"}
+                            {discovery?.lastAttemptAt
+                              ? formatDate(discovery.lastAttemptAt)
+                              : "Aucune tentative"}
                           </dd>
                         </div>
                       </dl>
@@ -332,14 +313,13 @@ export function ConnectionsPanel({
           connection={edit === "new" ? undefined : edit}
           onClose={() => setEdit(null)}
           onSubmit={async (input) => {
-            const saved = await request(
+            await request(
               edit === "new" ? "connections" : `connections/${edit.id}`,
               edit === "new" ? "POST" : "PATCH",
               input,
             );
             await reload();
             setEdit(null);
-            if (input.secret || edit === "new") await discoverAfterSetup(saved);
           }}
         />
       )}

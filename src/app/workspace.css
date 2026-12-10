@@ -1127,6 +1127,10 @@ html[data-theme="dark"] .security-severity.moderate { color: var(--warning); bac
 .connection-card-tools, .connection-settings-actions { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
 .connection-reading { display: grid; justify-items: start; gap: 6px; }
 .connection-reading small { color: var(--muted); }
+.connection-resume { margin-bottom: 16px; }
+.connection-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin-bottom: 16px; }
+.connection-checks > section { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
+.connection-checks > section > .button { margin-top: auto; }
 .connection-settings, .connection-project-group { border-top: 1px solid var(--line); margin-top: 12px; }
 .connection-settings > summary, .connection-project-group > summary { cursor: pointer; padding: 12px 0; font-size: 12px; font-weight: 600; }
 .connection-settings .heading-actions { margin: 8px 0 12px; gap: 8px; flex-wrap: wrap; }

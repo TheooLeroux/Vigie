@@ -25,6 +25,7 @@ import {
   saveVercelConnection,
   applyVercelSnapshot,
   synchronizeVercel,
+  testVercelConnection,
   createVercelProject,
   linkVercelProject,
   disconnectVercel,
@@ -92,6 +93,25 @@ async function expire(id: string) {
     .prepare("UPDATE vercel_connections SET data=? WHERE id=?")
     .run(JSON.stringify({ ...c, lastAttemptAt: "2026-01-01T00:00:00Z" }), id));
 }
+test("Vercel : le test valide seulement l’équipe et conserve le dernier inventaire", async () => {
+  const c = await connection();
+  const site = remote(c.teamId);
+  await applyVercelSnapshot(c.id, [site]);
+  const before = await vercelState();
+  const probe = await testVercelConnection(c.id, async (url, options) => {
+    assert.equal(url, "https://api.vercel.com/v2/teams/" + c.teamId);
+    assert.equal(options?.method, "GET");
+    return Response.json({ id: c.teamId, name: "Équipe", slug: "equipe-test" });
+  });
+  assert.equal(probe.error, null);
+  const after = await vercelState();
+  assert.deepEqual(after.projects, before.projects);
+  assert.equal(after.connections.find(item => item.id === c.id)?.lastSuccessAt, before.connections.find(item => item.id === c.id)?.lastSuccessAt);
+  assert.deepEqual(after.connections.find(item => item.id === c.id)?.accessCheck, probe);
+  await saveVercelConnection({ name: c.name, teamId: c.teamId, secret: "new-fixture-token" }, c.id);
+  const rotated = (await vercelState()).connections.find(item => item.id === c.id);
+  assert.equal(rotated?.accessCheck, undefined);
+});
 test("La sonde Vercel relève la cible de production, y compris après un rollback", async () => {
   const teamId = VERCEL_SOURCE_TEAM;
   let deploymentId = "dpl_New";
