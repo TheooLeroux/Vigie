@@ -15,6 +15,7 @@ import { ProjectHealthSummary } from "../src/components/project-health-summary";
 import { npmDependencyUsage } from "../src/lib/updates/dependency-usage";
 import { railpackImageIdentity, railpackImageReport } from "../src/lib/updates/railpack-image-report";
 import type { VercelDeployment } from "../src/lib/vercel-types";
+import { astroScopeLimitation, sharedWorkspaceCoverage, sharedWorkspaceFinding, unversionedGoogleFonts } from "../src/lib/vercel-security-scope";
 
 function fixture(findings = healthCheck().findings) {
   const detail = healthFixture(), target = healthUpdates().runs[0].targets[0], now = new Date().toISOString();
@@ -24,7 +25,7 @@ function fixture(findings = healthCheck().findings) {
   return { detail, target, report, state };
 }
 
-test("Vue d’ensemble : le bloc HTML présente le contrôle de la production active et conserve les avis détectés", () => {
+function vercelFixture() {
   const { detail, target, report, state } = fixture([]);
   detail.railway = [];
   Object.assign(target, { id: "vercel:connection:static", provider: "vercel", mode: "archive", remoteId: "static",
@@ -37,13 +38,19 @@ test("Vue d’ensemble : le bloc HTML présente le contrôle de la production ac
     production: deployment, latest: deployment, excluded: false, clientSuggestion: null,
     connectionId: target.connectionId, connectionName: "Vercel", configured: true, connectionError: null,
     observedAt: now, missingSince: null, projectId: target.projectId, projectName: detail.project.name, clientName: null, linkMethod: "created" }];
-  const staticSite = { languages: ["CSS", "HTML moderne (doctype HTML5)", "JavaScript"], resourceWarnings: [],
+  Object.assign(report, { targetId: target.id, identity: controlSource(target, detail)!.identity, checkedAt: now });
+  return { detail, target, report, state, deployment, now };
+}
+
+test("Vue d’ensemble : le bloc HTML valide le périmètre des fichiers de production et conserve les avis détectés", () => {
+  const { detail, report, state, deployment, now } = vercelFixture();
+  const staticSite = { languages: ["CSS", "HTML moderne (doctype HTML5)", "JavaScript"], resourceWarnings: [] as string[],
     packageStatus: "Aucune bibliothèque tierce versionnée confirmée dans les fichiers contrôlés." };
   const evidence: NonNullable<AutomaticControl["securityCoverage"]> = { scope: "sources", source: "vercel", deploymentId: deployment.id,
     files: 2, filesRead: ["index.html", "mobile.html"], packages: 0, inventory: [],
     limitations: ["Code personnalisé hors périmètre."], staticSite };
   report.securityCoverage = evidence;
-  Object.assign(report, { targetId: target.id, identity: controlSource(target, detail)!.identity, checkedAt: now, coverage: "partial", checks: [] });
+  Object.assign(report, { coverage: "partial", checks: [] });
   const render = () => renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates: state }));
   const html = render();
   assert.match(html, /<h2>Site HTML statique<\/h2>/);
@@ -52,7 +59,8 @@ test("Vue d’ensemble : le bloc HTML présente le contrôle de la production ac
   assert.match(html, /HTML moderne \(doctype HTML5\)/);
   assert.match(html, /Aucune dépendance versionnée détectée/);
   assert.doesNotMatch(html, /0\/1 service|Aucune vulnérabilité connue/);
-  assert.equal(projectSecurity(detail, state).status, "partial");
+  assert.equal(projectSecurity(detail, state).status, "covered");
+  assert.equal(projectSecurity(detail, state).label, "Fichiers servis vérifiés");
 
   evidence.packages = 1;
   evidence.inventory = [{ name: "library", version: "1.0.0", origin: "index.html" }];
@@ -61,10 +69,59 @@ test("Vue d’ensemble : le bloc HTML présente le contrôle de la production ac
   assert.match(render(), /1 faille connue/);
   assert.match(render(), /library 1\.0\.0/);
   assert.match(render(), /CVE-2026-12345/);
+  staticSite.resourceWarnings.push("Bibliothèque sans version confirmée.");
+  assert.equal(projectSecurity(detail, state).status, "partial");
 
-  detail.vercel[0].production = { ...deployment, id: "dpl_other" };
+  detail.vercel![0].production = { ...deployment, id: "dpl_other" };
   assert.doesNotMatch(render(), /Fichiers servis vérifiés|security-static-site/);
   assert.equal(projectSecurity(detail, state).status, "stale");
+});
+
+test("Astro : Google Fonts seul laisse le périmètre des pages et du verrou couvert", () => {
+  const { detail, report, state, deployment } = vercelFixture();
+  const astroSite = { host: "example.test", pages: 2, languages: ["HTML"], stylesheets: 1, scripts: 0,
+    components: [{ name: "astro", version: "6.4.6", origin: "Générateur", advisories: 0 }],
+    resources: [unversionedGoogleFonts] };
+  report.securityCoverage = { scope: "dependencies", deploymentId: deployment.id, limitations: [astroScopeLimitation], astroSite };
+  const covered = projectSecurity(detail, state);
+  assert.equal(covered.status, "covered");
+  assert.ok(covered.services[0].limitations.includes(unversionedGoogleFonts));
+  astroSite.scripts = 1;
+  assert.equal(projectSecurity(detail, state).status, "partial");
+  astroSite.scripts = 0;
+  astroSite.resources.push("Autre ressource externe non confirmée.");
+  assert.equal(projectSecurity(detail, state).status, "partial");
+});
+
+test("Next.js : le verrou partagé est rapproché du relevé d’installation du même déploiement", () => {
+  const { detail, target, report, state, deployment, now } = vercelFixture();
+  const commit = "a".repeat(40);
+  deployment.commit = commit;
+  deployment.repository = target.repository = "example/app";
+  report.identity = controlSource(target, detail)!.identity;
+  report.sourceQualification = { schema: 1, repository: target.repository, family: "node", root: "", commit, sharedLock: true,
+    lock: "pnpm-lock.yaml", manifests: ["package.json"], scripts: [], checkedAt: now };
+  report.securityCoverage = { scope: "dependencies", deploymentId: deployment.id, limitations: [sharedWorkspaceCoverage[0]],
+    nextSite: { host: "example.test", path: "/", components: [], node: {}, limitations: ["Fonctions à inventorier."] },
+    lockVersions: [{ name: "library", version: "1.0.0" }, { name: "other", version: "2.0.0" }] };
+  const shared = { ...healthCheck().findings[0], scope: "", kind: "unconfirmed" as const, explanation: sharedWorkspaceFinding };
+  report.checks = [healthCheck({ phase: "before", scope: "Verrou partagé du dépôt · ", checkedAt: now,
+    findings: [shared, { ...shared, id: "CVE-2026-6789", aliases: [], package: "other", version: "2.0.0" }] })];
+  assert.equal(projectSecurity(detail, state).status, "partial");
+  const manifest = { schema: "vigie-build-installed-v2" as const, manager: "pnpm" as const, managerVersion: "10.0.0",
+    environment: "production" as const, projectId: target.remoteId, deploymentId: deployment.id, commit, builtAt: now,
+    nodeVersion: "24.0.0", installedCount: 1, packages: [{ name: "library", version: "1.0.0", instances: 1 }] };
+  detail.vercelInstalled = { manifest, runId: null, digest: "a".repeat(64), checkedAt: now };
+  const covered = projectSecurity(detail, state);
+  assert.equal(covered.status, "covered");
+  assert.equal(covered.count, 1);
+  assert.equal(covered.signals.length, 0);
+  assert.deepEqual(covered.services[0].limitations, ["Fonctions à inventorier."]);
+  manifest.deploymentId = "dpl_previous";
+  assert.equal(projectSecurity(detail, state).status, "partial");
+  manifest.deploymentId = deployment.id;
+  manifest.packages[0].version = "1.1.0";
+  assert.equal(projectSecurity(detail, state).status, "partial");
 });
 
 test("Railway : une première publication en cours laisse le contrôle en attente", () => {

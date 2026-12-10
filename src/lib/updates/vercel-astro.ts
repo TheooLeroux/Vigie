@@ -1,6 +1,7 @@
 import { valid } from "semver";
 import type { AutomaticControl } from "../automatic-control-state";
 import { ApiError } from "../http";
+import { astroScopeLimitation, unversionedGoogleFonts } from "../vercel-security-scope";
 import { groupVulnerabilityReferences, severityOrder } from "../vulnerability-references";
 import { queryKnownPackages, type BrowserPackage } from "./browser-dependencies";
 import { mapConcurrent } from "./planning";
@@ -68,7 +69,7 @@ export async function scanAstroSite(target: UpdateTarget, deploymentId: string, 
       }
       if (asset.origin !== origin) {
         resources.add(asset.origin === "https://fonts.googleapis.com" && doc.stylesheets.has(ref)
-          ? "Feuille de style Google Fonts référencée, sans version publiée."
+          ? unversionedGoogleFonts
           : "Ressource externe référencée sans version confirmée · " + asset.hostname);
         continue;
       }
@@ -108,7 +109,7 @@ export async function scanAstroSite(target: UpdateTarget, deploymentId: string, 
   });
   const other = lockCheck.findings.filter(f => !components.some(pkg => pkg.name === f.package && pkg.version === f.version));
   const check = securityCheck("OSV", "before", "Verrou du commit et composants identifiés en production", [...other, ...components.flatMap(pkg => pkg.findings)]);
-  const limitations = [...lock.securityCoverage.limitations, "Les avis sur les générateurs concernent la construction du site. Les dépendances embarquées sans signature et les chargements conditionnels restent à confirmer."];
+  const limitations = [...lock.securityCoverage.limitations, astroScopeLimitation];
   return { ...lock, checks: [check], securityCoverage: { ...lock.securityCoverage, deploymentId, limitations,
     astroSite: { host, pages: paths.length, languages: [...languages].sort(), stylesheets: sheets.size, scripts: scripts.size,
       resources: [...resources].sort(), components: components.map(({ findings, ...pkg }) => ({ ...pkg, advisories: findings.length })) } } };

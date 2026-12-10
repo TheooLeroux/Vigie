@@ -12,6 +12,9 @@ import type { UpdateState } from "./updates/types";
 import { readConfiguredUpdateTargets, readUpdateHistory } from "./updates/storage";
 import { prepareUpdateTargets } from "./updates/targets";
 import { readWordPressSecurityReports } from "./updates/wordpress-current-security";
+import { readCatalogReports } from "./hosting-storage";
+import { installedKey, vigieInstalledTarget, type InstalledReport } from "./vercel-installed-packages";
+import { nextInstalledTargets } from "./vercel-installed-targets";
 
 type ProjectObservation = { detail: ProjectObservationDetail; updates: UpdateState | null };
 
@@ -19,11 +22,15 @@ export async function readProjectObservationBatch(projects: Project[], workspace
   const batch = new Map<string, ProjectObservation>();
   if (signal?.aborted || !projects.length) return batch;
   const projectIds = projects.map(project => project.id);
-  const [hostingResult, vercelResult, railwayResult, routingResult] = await Promise.allSettled([
+  const installedTargets = new Map<string, string>([vigieInstalledTarget, ...nextInstalledTargets]
+    .filter(target => projects.some(project => project.id === target.projectId && project.lifecycle === "active"))
+    .map(target => [target.projectId, installedKey(target.remoteId)]));
+  const [hostingResult, vercelResult, railwayResult, routingResult, installedResult] = await Promise.allSettled([
     projectHostingInstallationsByProject(new Set(projectIds), workspaceProjects),
     vercelState({ includeDisplayLabels: false }),
     railwayTrackingState(),
     readProjectRoutings(projects),
+    readCatalogReports<InstalledReport>(installedTargets.values()),
   ]);
   if (signal?.aborted) return batch;
   const hosting = hostingResult.status === "fulfilled" ? hostingResult.value : new Map();
@@ -35,8 +42,10 @@ export async function readProjectObservationBatch(projects: Project[], workspace
     ...(railwayResult.status === "rejected" ? ["railway" as const] : []),
   ];
 
+  const installed = installedResult.status === "fulfilled" ? installedResult.value : null;
   const details: ProjectObservationDetail[] = projects.map(project => ({
     project,
+    vercelInstalled: installed?.get(installedTargets.get(project.id) ?? ""),
     unavailableProviders,
     routing: routingResult.status === "fulfilled" ? routingResult.value.get(project.id) : null,
     hosting: hosting.get(project.id) || [],
