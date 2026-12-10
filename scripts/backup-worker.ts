@@ -276,11 +276,21 @@ async function main(args: string[]) {
           const download = (script: string, path: string, limit: number) => transferOverSsh(ssh, script,
             () => createWriteStream(path, { mode: 0o600, flags: "wx" }), limit, 40 * 60_000);
           const sqlBytes = wordpress ? (await download(wordpressCaptureScript(root, domain, "database", aliases), database, maxCaptureBytes)).bytes : 0;
-          const capture = await download(wordpress ? wordpressCaptureScript(root, domain, "files", aliases) : staticCaptureScript(root, "files"),
-            files, maxCaptureBytes - sqlBytes);
-          if (!capture.emptyHash) throw new Error("Empreinte des fichiers vides absente de la collecte.");
-          await runCommand(process.env.VIGIE_BACKUP_PYTHON || (process.platform === "win32" ? "python" : "python3"),
-            ["scripts/pack-site-backup.py", files, database, zip, site.projectId || "-", domain, capture.emptyHash], { timeout: 30 * 60_000 });
+          const python = process.env.VIGIE_BACKUP_PYTHON || (process.platform === "win32" ? "python" : "python3");
+          const fileLimit = maxCaptureBytes - sqlBytes;
+          const config = process.env.VIGIE_BACKUP_SSH_CONFIG;
+          let emptyHash: string | undefined;
+          if (wordpress && process.env.VIGIE_BACKUP_STAGED_WORDPRESS === "1") {
+            if (!config) throw new Error("Configuration SSH du miroir WordPress manquante.");
+            emptyHash = (await runCommand(python, ["scripts/stage-wordpress-files.py", account.username + "@" + host,
+              root, config, files, String(fileLimit)], { timeout: 60 * 60_000 })).trim();
+          } else {
+            const script = wordpress ? wordpressCaptureScript(root, domain, "files", aliases) : staticCaptureScript(root, "files");
+            emptyHash = (await download(script, files, fileLimit)).emptyHash;
+          }
+          if (!emptyHash || !/^[0-9a-f]{64}$/.test(emptyHash)) throw new Error("Empreinte des fichiers vides absente de la collecte.");
+          await runCommand(python, ["scripts/pack-site-backup.py", files, database, zip, site.projectId || "-", domain, emptyHash],
+            { timeout: 30 * 60_000 });
           if (linked) {
             const current = (await backupHostingInstallations()).find(installation => installation.id === site.id);
             if (!current || !eligible(current) || current.projectId !== site.projectId ||

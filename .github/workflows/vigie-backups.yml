@@ -55,6 +55,7 @@ jobs:
           VIGIE_BACKUP_S3_REGION: ${{ secrets.VIGIE_BACKUP_S3_REGION }}
           VIGIE_BACKUP_S3_SECRET: ${{ secrets.VIGIE_BACKUP_S3_SECRET }}
           VIGIE_BACKUP_MANAGE_FIREWALL: '1'
+          VIGIE_BACKUP_STAGED_WORDPRESS: '1'
           SSH_CANARY: ${{ secrets.VIGIE_BACKUP_SSH_CANARY }}
           SSH_GAZ: ${{ secrets.VIGIE_BACKUP_SSH_GAZ }}
           SSH_KNOWN_HOSTS: ${{ vars.VIGIE_BACKUP_KNOWN_HOSTS }}
