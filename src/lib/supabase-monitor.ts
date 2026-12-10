@@ -1,3 +1,7 @@
+import type { DatabaseAdvisory as SupabaseAdvisory, DatabaseReading as SupabaseReading } from "./database-monitor";
+export { extensionInventoryKey } from "./database-monitor";
+export type { DatabaseAdvisory as SupabaseAdvisory, DatabaseReading as SupabaseReading } from "./database-monitor";
+
 export type SupabaseTarget = {
   ref: string;
   name: string;
@@ -29,12 +33,6 @@ export const supabaseMonitorInterval = 14 * 60_000;
 
 export type ProjectSupabaseReport = { ref: string; report: SupabaseReport | null };
 
-export type SupabaseSourceStatus = "ok" | "not_configured" | "access_denied" | "unavailable" | "error";
-export type SupabaseReading<T> = {
-  status: SupabaseSourceStatus;
-  checkedAt: string;
-  lastSuccess?: { at: string; value: T };
-};
 export type SupabaseInventory = {
   version: string;
   major: number;
@@ -43,15 +41,6 @@ export type SupabaseInventory = {
   extensions: { name: string; version: string; availableVersions: string[] }[];
 };
 export type SupabaseBuild = { version: string; status: string };
-export type SupabaseAdvisory = {
-  id: string;
-  aliases: string[];
-  title: string;
-  component: string;
-  fixedIn: string[];
-  url: string;
-  severity: "critical" | "high" | "moderate" | "low" | "unknown";
-};
 export type SupabaseDiagnostics = {
   postgresUpgrade: boolean;
   checks: { id: string; title: string; level: "ERROR" | "WARN" | "INFO"; objects: number; url?: string }[];
@@ -66,7 +55,3 @@ export type SupabaseReport = {
   postgres: SupabaseReading<{ version: string; items: SupabaseAdvisory[] }>;
   extensions: SupabaseReading<{ inventory: string; items: SupabaseAdvisory[]; uncovered: string[] }>;
 };
-
-export function extensionInventoryKey(extensions: SupabaseInventory["extensions"]) {
-  return JSON.stringify(extensions.map(({ name, version }) => [name, version]));
-}

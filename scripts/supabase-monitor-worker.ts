@@ -4,30 +4,22 @@ import { claimHostingObservation, hostingStorage, readCatalogReports } from "../
 import { ExtensionCatalogError, postgresAdvisories, readExtensionAdvisories, supabaseDiagnostics } from "../src/lib/supabase-advisories";
 import {
   extensionInventoryKey, supabaseMonitorKey, supabaseMonitorInterval, supabaseTargets,
-  type SupabaseBuild, type SupabaseInventory, type SupabaseReading, type SupabaseReport, type SupabaseSourceStatus, type SupabaseTarget,
+  type SupabaseBuild, type SupabaseInventory, type SupabaseReading, type SupabaseReport, type SupabaseTarget,
 } from "../src/lib/supabase-monitor";
 import { postgresPool } from "../src/lib/storage";
+import { DatabaseSourceError, readDatabaseSource } from "../src/lib/database-monitor";
 import { readPgvectorAdvisories } from "../src/lib/pgvector-advisories";
 
-class SourceError extends Error {
-  constructor(readonly status: SupabaseSourceStatus) { super(status); }
-}
-
-async function source<T>(last: SupabaseReading<T> | undefined, read: () => Promise<T>): Promise<SupabaseReading<T>> {
-  try {
-    const value = await read();
-    const at = new Date().toISOString();
-    return { status: "ok", checkedAt: at, lastSuccess: { at, value } };
-  } catch (error) {
+function source<T>(last: SupabaseReading<T> | undefined, read: () => Promise<T>) {
+  return readDatabaseSource(last, read, error => {
     if (error instanceof ExtensionCatalogError) console.warn(error.message);
-    return { status: error instanceof SourceError ? error.status : "error", checkedAt: new Date().toISOString(), lastSuccess: last?.lastSuccess };
-  }
+  });
 }
 
 async function readSql(target: SupabaseTarget): Promise<SupabaseInventory> {
   const password = process.env[target.passwordKey];
   const ca = process.env.VIGIE_NES_SUPABASE_CA;
-  if (!password || !ca) throw new SourceError("not_configured");
+  if (!password || !ca) throw new DatabaseSourceError("not_configured");
   const user = target.role ?? "vigie_supabase_monitor";
   const client = new Client({
     host: target.poolerHost, user: `${user}.${target.ref}`, database: "postgres", password, port: 5432, application_name: "vigie-supabase-monitor",
@@ -47,20 +39,20 @@ async function readSql(target: SupabaseTarget): Promise<SupabaseInventory> {
       serverBits: Number(row.banner.match(/\b(32|64)-bit\b/)?.[1]) || undefined, elapsedMs: Math.round(performance.now() - start) };
   } catch (error) {
     const code = (error as { code?: string }).code ?? "";
-    if (/^(28|42501)/.test(code)) throw new SourceError("access_denied");
+    if (/^(28|42501)/.test(code)) throw new DatabaseSourceError("access_denied");
     if (/^(08|57P0|E(?:CONN|TIMEDOUT|HOST|PIPE|AI_AGAIN|NET)|ENOTFOUND)/.test(code) ||
-      /timeout/i.test(error instanceof Error ? error.message : "")) throw new SourceError("unavailable");
+      /timeout/i.test(error instanceof Error ? error.message : "")) throw new DatabaseSourceError("unavailable");
     throw error;
   } finally { await client.end().catch(() => undefined); }
 }
 
 async function supabaseApi(target: SupabaseTarget, path: "" | "/advisors/security") {
   const token = process.env[target.managementKey];
-  if (!token) throw new SourceError("not_configured");
+  if (!token) throw new DatabaseSourceError("not_configured");
   const url = `https://api.supabase.com/v1/projects/${target.ref}${path}`;
   const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000), redirect: "error" });
-  if (response.status === 401 || response.status === 403) throw new SourceError("access_denied");
-  if (!response.ok) throw new SourceError("unavailable");
+  if (response.status === 401 || response.status === 403) throw new DatabaseSourceError("access_denied");
+  if (!response.ok) throw new DatabaseSourceError("unavailable");
   return response.json();
 }
 
@@ -68,7 +60,7 @@ const buildSchema = z.object({ ref: z.string(), status: z.string().min(1),
   database: z.object({ version: z.string().min(1) }) });
 async function readBuild(target: SupabaseTarget): Promise<SupabaseBuild> {
   const { ref, status, database } = buildSchema.parse(await supabaseApi(target, ""));
-  if (ref !== target.ref) throw new SourceError("error");
+  if (ref !== target.ref) throw new DatabaseSourceError("error");
   return { version: database.version, status };
 }
 
@@ -87,17 +79,17 @@ async function observeTarget(db: Awaited<ReturnType<typeof hostingStorage>>, tar
     const inventory = sql.lastSuccess?.value;
     const [postgres, extensions] = await Promise.all([
       source(previous?.postgres, async () => {
-        if (!inventory) throw new SourceError("unavailable");
+        if (!inventory) throw new DatabaseSourceError("unavailable");
         const response = await fetch(`https://www.postgresql.org/support/security/${inventory.major}/`, {
           signal: AbortSignal.timeout(10_000), redirect: "error",
         });
-        if (!response.ok) throw new SourceError("unavailable");
+        if (!response.ok) throw new DatabaseSourceError("unavailable");
         return { version: inventory.version, items: postgresAdvisories(await response.text(), inventory.version, inventory.major) };
       }),
       source(previous?.extensions, async () => {
-        if (!inventory) throw new SourceError("unavailable");
+        if (!inventory) throw new DatabaseSourceError("unavailable");
         const token = process.env.GITHUB_TOKEN;
-        if (!token) throw new SourceError("not_configured");
+        if (!token) throw new DatabaseSourceError("not_configured");
         const vector = inventory.extensions.find(extension => extension.name === "vector");
         const [catalog, pgvector] = await Promise.all([
           readExtensionAdvisories(inventory.extensions, token),

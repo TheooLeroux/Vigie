@@ -29,6 +29,7 @@ export function postgresAdvisories(html: string, version: string, major: number)
 
 const extensionRepositories: Record<string, string> = {
   pg_graphql: "supabase/pg_graphql", pg_net: "supabase/pg_net", supabase_vault: "supabase/vault",
+  pg_session_jwt: "neondatabase/pg_session_jwt",
 };
 const postgresExtensions = new Set(["pgcrypto", "pg_stat_statements", "plpgsql", "uuid-ossp"]);
 const githubFindings = z.array(z.object({
@@ -78,7 +79,7 @@ async function readExtensionCatalog(repository: string, token: string, transport
   }
 }
 
-export async function readExtensionAdvisories(extensions: SupabaseInventory["extensions"], token: string, transport = fetch) {
+export async function readExtensionAdvisories<T extends Pick<SupabaseInventory["extensions"][number], "name" | "version">>(extensions: readonly T[], token: string, transport = fetch) {
   const uncovered = extensions.filter(({ name }) => !Object.hasOwn(extensionRepositories, name) && !postgresExtensions.has(name)).map(({ name }) => name);
   const items: SupabaseAdvisory[] = [];
   for (const { name, version } of extensions) {
