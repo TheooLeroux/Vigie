@@ -1,7 +1,7 @@
 import type { Ref } from "react";
 import { CircleAlert, CircleHelp, FileCode, ShieldAlert, ShieldCheck } from "lucide-react";
 import { projectRemediation, type RemediationReason } from "@/lib/project-remediation";
-import { coverageLabels, projectSecurity, type ProjectVulnerability } from "@/lib/project-security";
+import { coverageLabels, projectSecurity, type ProjectVulnerability, type ServiceCoverage } from "@/lib/project-security";
 import type { ProjectHealth } from "@/lib/project-health";
 import type { ProjectDetail } from "@/lib/types";
 import type { UpdateState } from "@/lib/updates/types";
@@ -49,7 +49,12 @@ function FindingRows({ rows }: { rows: { item: ProjectVulnerability; reason?: Re
   </ul>;
 }
 
-function Findings({ items, explain }: { items: ProjectVulnerability[]; explain?: ExplainRemediation }) {
+function Findings({ items, explain, services = [], loading = false }: {
+  items: ProjectVulnerability[];
+  explain?: ExplainRemediation;
+  services?: ServiceCoverage[];
+  loading?: boolean;
+}) {
   const blocks = new Map<string, ProjectVulnerability[]>();
   for (const item of items) {
     const entries = blocks.get(item.targetId) || [];
@@ -82,7 +87,22 @@ function Findings({ items, explain }: { items: ProjectVulnerability[]; explain?:
         </details>;
       })}
     </details>;
-  })}</div>;
+  })}
+    {services.filter(service => !blocks.has(service.id)).map(service =>
+      <details className="security-findings-block" key={service.id}>
+        <summary className="security-group-heading security-block-status">
+          <span className="security-group-name">Bloc : <strong>{service.name}</strong></span>
+          <span className={`badge ${service.status === "covered" ? "sage" : "neutral"}`}>
+            {loading ? "Chargement du contrôle" : service.statusLabel ?? (service.status === "covered" ? "Aucune faille connue" : coverageLabels[service.status])}
+          </span>
+        </summary>
+        <div className="security-block-coverage">
+          <p>{service.scope}</p>
+          {!loading && <p>{service.reason}</p>}
+        </div>
+      </details>
+    )}
+  </div>;
 }
 
 export function ProjectSecurityPanel({ detail, updates, health, unavailable = false, updateActionRef }: { detail: ProjectDetail; updates?: UpdateState | null; health: ProjectHealth; unavailable?: boolean; updateActionRef?: Ref<HTMLDivElement> }) {
@@ -138,7 +158,7 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
       {!!site.resourceWarnings.length && <ul className="security-coverage-note">{site.resourceWarnings.map(warning => <li key={warning}>{warning}</li>)}</ul>}
       <p className="security-coverage-note">Le code personnalisé et les scripts chargés dynamiquement restent à vérifier.</p>
     </section>)}
-    {security.count > 0 && <Findings items={security.vulnerabilities} explain={explain} />}
+    {(security.services.length > 0 || security.vulnerabilities.length > 0) && <Findings items={security.vulnerabilities} explain={explain} services={security.services} loading={loading && !unavailable} />}
     {historical && <div className="security-history"><p><strong>{historical.count} vulnérabilité(s)</strong> relevée(s) lors des derniers contrôles enregistrés.</p><small>Contrôles du {date(historical.checkedAt)}{historical.latestCheckedAt !== historical.checkedAt ? ` au ${date(historical.latestCheckedAt)}` : ""} · {historical.analyzedServices}/{historical.totalServices} service(s) analysé(s){historical.partial ? " · périmètre partiel" : ""}.</small><p>Ces résultats restent consultables, mais ne confirment pas l’état actuel.</p><details className="health-details"><summary>Voir le dernier rapport enregistré</summary>{historical.vulnerabilities.length > 0 ? <Findings items={historical.vulnerabilities} /> : <p>Aucune vulnérabilité n’avait été signalée dans le périmètre de ces contrôles.</p>}{historical.signals.length > 0 && <><h3>Signalements à confirmer dans ce rapport</h3><Findings items={historical.signals} /></>}</details></div>}
     {(security.signals.length > 0 || security.alerts.length > 0) && <details className="health-details security-secondary">
       <summary>{secondarySummary} · hors compteur de vulnérabilités</summary>

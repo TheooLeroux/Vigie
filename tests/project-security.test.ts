@@ -441,6 +441,33 @@ test("Compteur projet : une seule faille, de gravité maximale, même dans plusi
   assert.ok(compareProjectSeverity(historical, moderate) < 0);
 });
 
+test("Vue d’ensemble : les blocs avec faille, sans faille et en attente sont visibles ensemble", () => {
+  const { detail, target, report, state } = fixture();
+  const services = detail.railway![0].services;
+  services.push({ ...services[0], id: "worker", name: "Worker" }, { ...services[0], id: "front", name: "Frontend" });
+  const worker = { ...target, id: "worker-target", remoteId: "worker", name: "Worker" };
+  state.targets.push(worker);
+  state.automaticControls!.push({
+    ...report, targetId: worker.id, identity: controlSource(worker, detail)!.identity,
+    securityCoverage: { scope: "image", packages: 30, limitations: [] },
+    checks: [healthCheck({ tool: "Trivy", phase: "before", status: "passed", findings: [] })],
+  });
+  const html = renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates: state }));
+  const overview = html.split("Couverture et actions par service")[0];
+  assert.match(overview, /1 faille connue/);
+  assert.deepEqual([...overview.matchAll(/Bloc : <strong>([^<]+)<\/strong>/g)].map(match => match[1]), ["Backend", "Worker", "Frontend"]);
+  assert.match(overview, /Worker<\/strong><\/span><span[^>]*>Aucune faille connue/);
+  assert.match(overview, /Frontend<\/strong><\/span><span[^>]*>Analyse attendue/);
+});
+
+test("Vue d’ensemble : un bloc reste visible avant, après et en cas d’échec du contrôle", () => {
+  const { detail, state } = fixture([]);
+  for (const [updates, label] of [[undefined, "Chargement du contrôle"], [state, "Couverture partielle"], [null, "Contrôle en erreur"]] as const) {
+    const html = renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates }));
+    assert.match(html, new RegExp(`Bloc : <strong>Backend</strong></span><span[^>]*>${label}</span>`));
+  }
+});
+
 test("Couverture : aucun zéro depuis un runtime seul, un service absent ou un rapport vide", () => {
   const { detail, state, report } = fixture([]);
   report.checks = [];

@@ -156,6 +156,10 @@ details[open] > .security-group-heading::before { transform: rotate(90deg); }
   background: var(--bg);
 }
 .security-current-findings > .security-findings-block + .security-findings-block { margin-top: 18px; }
+.security-block-status { flex-wrap: wrap; align-items: center; }
+.security-block-status .security-group-name { flex: 1 1 12ch; }
+.security-block-status .badge { max-width: 100%; margin-inline-start: auto; white-space: normal; }
+.security-block-coverage { display: grid; gap: 4px; padding: 10px 14px; }
 .security-current-findings > .security-findings-block > .security-group-heading {
   padding: 12px 14px;
   border-radius: 9px;
