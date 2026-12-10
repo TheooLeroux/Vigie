@@ -3,11 +3,13 @@ import { fleetAvailabilityKey } from "./fleet-availability";
 import { supabaseMonitorKey, supabaseTargets } from "./supabase-monitor";
 import { neonMonitorKey, neonTargets } from "./neon-monitor";
 import { railwayPostgresMonitorKey, railwayPostgresTarget } from "./railway-postgres-monitor";
+import { convexMonitorKey, convexTarget } from "./convex-monitor";
 
 const databaseLinks = [
   ...supabaseTargets.flatMap(target => target.projectIds.map(id => `('${id}', '${supabaseMonitorKey(target)}')`)),
   ...neonTargets.map(target => `('${target.projectId}', '${neonMonitorKey(target)}')`),
   `('${railwayPostgresTarget.projectId}', '${railwayPostgresMonitorKey}')`,
+  `('${convexTarget.projectId}', '${convexMonitorKey}')`,
 ].join(", ");
 
 // Only revisions leave Neon. The live engine computes these on its

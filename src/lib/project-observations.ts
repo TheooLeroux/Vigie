@@ -10,6 +10,7 @@ import { readCatalogReports } from "./hosting-storage";
 import { supabaseMonitorKey, supabaseTargets, type SupabaseReport } from "./supabase-monitor";
 import { neonMonitorKey, neonTargets, type NeonReport } from "./neon-monitor";
 import { railwayPostgresMonitorKey, railwayPostgresTarget, type RailwayPostgresReport } from "./railway-postgres-monitor";
+import { convexMonitorKey, convexTarget, type ConvexReport } from "./convex-monitor";
 
 // The stored project record contains no provider observations. Both HTTP views
 // and background scans must assemble the same complete snapshot.
@@ -18,7 +19,8 @@ export async function observedProjectDetail(id: string, workspace: Workspace): P
   const supabaseLinks = workspace === "live" ? supabaseTargets.filter(target => target.projectIds.includes(id)) : [];
   const neonLinks = workspace === "live" ? neonTargets.filter(target => target.projectId === id) : [];
   const railwayPostgresTracked = workspace === "live" && id === railwayPostgresTarget.projectId;
-  const [hosting, vercel, railway, routing, railwayMoves, availability, supabase, neon, railwayPostgres] = await Promise.allSettled([
+  const convexTracked = workspace === "live" && detail.project.lifecycle === "active" && id === convexTarget.projectId;
+  const [hosting, vercel, railway, routing, railwayMoves, availability, supabase, neon, railwayPostgres, convex] = await Promise.allSettled([
     projectHostingInstallations(id), vercelState({ projectIds: [id] }), railwayTrackingState({ projectIds: [id], includeDisplayLabels: true }),
     workspace === "live" ? readProjectRouting(id, detail.project.url) : null,
     workspace === "live" ? listRailwayMoveCandidates(id) : [],
@@ -26,6 +28,7 @@ export async function observedProjectDetail(id: string, workspace: Workspace): P
     readCatalogReports<SupabaseReport>(supabaseLinks.map(supabaseMonitorKey)),
     readCatalogReports<NeonReport>(neonLinks.map(neonMonitorKey)),
     railwayPostgresTracked ? readCatalogReports<RailwayPostgresReport>([railwayPostgresMonitorKey]) : null,
+    convexTracked ? readCatalogReports<ConvexReport>([convexMonitorKey]) : null,
   ]);
   const unavailableProviders = [
     ...(hosting.status === "rejected" ? ["o2switch" as const] : []),
@@ -42,6 +45,8 @@ export async function observedProjectDetail(id: string, workspace: Workspace): P
     report: neon.status === "fulfilled" ? neon.value.get(neonMonitorKey(target)) ?? null : null,
   })) }), ...(railwayPostgresTracked && {
     railwayPostgres: railwayPostgres.status === "fulfilled" ? railwayPostgres.value?.get(railwayPostgresMonitorKey) ?? null : null,
+  }), ...(convexTracked && {
+    convex: convex.status === "fulfilled" ? convex.value?.get(convexMonitorKey) ?? null : null,
   }), unavailableProviders, hosting: hosting.status === "fulfilled" ? hosting.value : [],
     vercel: vercel.status === "fulfilled" ? vercel.value.projects : [], railway: railway.status === "fulfilled" ? railway.value.projects : [],
     railwayMoves: railwayMoves.status === "fulfilled" ? railwayMoves.value : undefined,
