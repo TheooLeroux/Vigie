@@ -1,5 +1,5 @@
 import type { Ref } from "react";
-import { CircleAlert, CircleHelp, FileCode, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Box, CircleAlert, CircleHelp, FileCode, ShieldAlert, ShieldCheck } from "lucide-react";
 import { projectRemediation, type RemediationReason } from "@/lib/project-remediation";
 import { coverageLabels, projectSecurity, type ProjectVulnerability, type ServiceCoverage } from "@/lib/project-security";
 import type { ProjectHealth } from "@/lib/project-health";
@@ -71,7 +71,7 @@ function Findings({ items, explain, services = [], databases, loading = false }:
       packages.set(item.package, findings);
     }
     return <details className="security-findings-block" open key={targetId}>
-      <summary className="security-group-heading"><span className="security-group-name">Bloc : <strong>{entries[0].service}</strong></span><small>{entries.length} signalement{entries.length > 1 ? "s" : ""}</small></summary>
+      <summary className="security-group-heading">{explain && <Box className="project-block-icon" size={16} aria-hidden="true" />}<span className="security-group-name">Bloc : <strong>{entries[0].service}</strong></span><small>{entries.length} signalement{entries.length > 1 ? "s" : ""}</small></summary>
       {[...packages].map(([name, findings]) => {
         const severity = findings[0].severity; // Les signalements sont déjà triés par gravité.
         const rows = findings.map(item => ({ item, reason: explain?.(item) }));
@@ -93,6 +93,7 @@ function Findings({ items, explain, services = [], databases, loading = false }:
     {services.filter(service => !blocks.has(service.id)).map(service =>
       <details className="security-findings-block" key={service.id}>
         <summary className="security-group-heading security-block-status">
+          <Box className="project-block-icon" size={16} aria-hidden="true" />
           <span className="security-group-name">Bloc : <strong>{service.name}</strong></span>
           <span className={`badge ${service.status === "covered" ? "sage" : "neutral"}`}>
             {loading ? "Chargement du contrôle" : service.statusLabel ?? (service.status === "covered" ? "Aucune faille connue" : coverageLabels[service.status])}

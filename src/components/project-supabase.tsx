@@ -30,11 +30,14 @@ export function ProjectSupabase({ report, title = "Supabase" }: { report: Supaba
   return <section className="panel project-section" aria-label="Supabase" data-service="supabase">
     <div className="panel-heading"><h3>{title}</h3></div>
     {!report ? <p>Premier relevé GitHub Actions en attente.</p> : <>
-      <p>{inventory ? <strong>PostgreSQL {inventory.version}</strong> : <strong>Version PostgreSQL à confirmer</strong>}
-        {build && <> · Build Supabase {build.version}</>}</p>
-      <p>{report.sql.status === "ok" && inventory ? `SQL accessible · ${inventory.elapsedMs} ms` : `SQL · ${sourceLabel(report.sql)}`}
-        {build && (build.status === "ACTIVE_HEALTHY" ? " · Projet actif selon Supabase" : ` · État Supabase ${build.status}`)}</p>
-      <small>Dernier contrôle le {formatDate(report.checkedAt)}{stale && " · Relevé périmé"}</small>
+      <dl className="project-report-facts">
+        <div><dt>Moteur</dt><dd>{inventory ? `PostgreSQL ${inventory.version}` : "Version PostgreSQL à confirmer"}
+          {build && <small>Build Supabase {build.version}</small>}</dd></div>
+        <div><dt>Connexion</dt><dd>{report.sql.status === "ok" && inventory ? `SQL accessible · ${inventory.elapsedMs} ms` : `SQL · ${sourceLabel(report.sql)}`}
+          {build && <small>{build.status === "ACTIVE_HEALTHY" ? "Projet actif selon Supabase" : `État Supabase ${build.status}`}</small>}</dd></div>
+        <div><dt>Dernier contrôle</dt><dd><time dateTime={report.checkedAt}>{formatDate(report.checkedAt)}</time>
+          {stale && <small>Relevé périmé</small>}</dd></div>
+      </dl>
       {(report.build.status !== "ok" || report.advisors.status !== "ok") && <p>API Supabase · Build {sourceLabel(report.build).toLowerCase()} · Diagnostics {sourceLabel(report.advisors).toLowerCase()}</p>}
       {inventory && <details className="health-details">
         <summary>{inventory.extensions.length} extensions installées</summary>

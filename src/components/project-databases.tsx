@@ -1,6 +1,6 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { Database, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { DatabaseOption, ProjectDatabaseBlock } from "@/lib/project-database-catalog";
 import { DatabaseAttachmentFields, databaseProviderLabels, readDatabaseAttachment } from "./database-attachment-fields";
@@ -17,6 +17,7 @@ export function DatabaseOverviewBlock({ block }: { block: ProjectDatabaseBlock }
   const status = !block.monitored ? "Accès à configurer" : block.report ? "Voir le relevé" : "Premier relevé en attente";
   return <details className="security-findings-block">
     <summary className="security-group-heading security-block-status">
+      <Database className="project-block-icon database-icon" size={16} aria-hidden="true" />
       <span className="security-group-name">Base de données : <strong>{block.name}{block.name !== provider && ` · ${provider}`}</strong></span>
       <span className="badge neutral">{status}</span>
     </summary>

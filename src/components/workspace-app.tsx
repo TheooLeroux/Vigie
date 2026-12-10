@@ -87,9 +87,9 @@ type AdditionHistory = {
 };
 const defaultView = "security";
 const projectTabs = [
-  { id: "overview", label: "Vue d’ensemble" },
-  { id: "technical", label: "Technique" },
-  { id: "history", label: "Historique" },
+  { id: "overview", label: "Vue d’ensemble", icon: LayoutGrid },
+  { id: "technical", label: "Technique", icon: Server },
+  { id: "history", label: "Historique", icon: ActivityIcon },
 ] as const;
 type ProjectTab = (typeof projectTabs)[number]["id"];
 type Dialog =
@@ -742,7 +742,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                 navigateProjectTab(projectTabs[next].id);
                 document.getElementById(`project-tab-${projectTabs[next].id}`)?.focus();
               }}
-            >{tab.label}</button>
+            ><tab.icon size={15} aria-hidden="true" />{tab.label}</button>
           ))}
         </div>
         <div className="project-content project-tab-panel" id="project-panel-overview" role="tabpanel" aria-labelledby="project-tab-overview" hidden={projectTab !== "overview"} tabIndex={0}>
@@ -783,12 +783,12 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                 </button>
               </div>
             )}
-            <ProjectDatabases key={p.id} projectId={p.id} blocks={detail.databaseBlocks}
+            <ProjectDatabases key={`databases-${p.id}`} projectId={p.id} blocks={detail.databaseBlocks}
               active={p.lifecycle === "active"} request={api} onRefresh={() => readDetail(p.id)} />
             {detail.vercelInstalled !== undefined && <ProjectVercelInstalled report={detail.vercelInstalled} />}
             <ProjectRouting report={detail.routing} />
             {detail.publicAvailability && <ProjectAvailability {...detail.publicAvailability} />}
-            <RailwayMoves key={p.id} projectId={p.id} moves={detail.railwayMoves ?? []} request={api} onRefresh={refresh} />
+            <RailwayMoves key={`railway-moves-${p.id}`} projectId={p.id} moves={detail.railwayMoves ?? []} request={api} onRefresh={refresh} />
             <ProjectVersions detail={detail} updates={projectUpdateState?.projectId === p.id ? projectUpdateState.state : undefined} />
             {detail.vercel?.map((item) => (
               <VercelInventoryPanel
