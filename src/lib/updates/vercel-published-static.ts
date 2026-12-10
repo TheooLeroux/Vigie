@@ -49,12 +49,12 @@ export function staticDocument(html: string) {
   return { modern, js, css, references, stylesheets, generators, baseHref, islands };
 }
 
-async function npmFileDigest(pkg: BrowserPackage, filename: string): Promise<string | undefined> {
+async function npmFileDigest(pkg: BrowserPackage, assetPath: string): Promise<string | undefined> {
   const url = new URL(`https://data.jsdelivr.com/v1/package/npm/${pkg.name}@${pkg.version}/flat`);
   const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(12_000) });
   if (!response.ok) throw new ApiError("Empreintes du paquet npm indisponibles.", 502);
   const manifest = await boundedSourceJson(response, 4_000_000);
-  return manifest.files?.find((f: { name: string }) => f.name === "/dist/" + filename)?.hash;
+  return manifest.files?.find((f: { name: string }) => f.name === assetPath)?.hash;
 }
 
 const defaults = { read: readVercelSources, api: vercelUpdateRequest, file: readStaticFile, digest: npmFileDigest, query: queryKnownPackages };
@@ -102,8 +102,12 @@ export async function scanPublishedStaticSite(target: UpdateTarget, deploymentId
   if (refs.size > 64) throw new ApiError("Trop de ressources externes pour ce profil statique.", 422);
   for (const [href, path] of refs) {
     const url = new URL(href);
-    if (url.origin !== "https://cdnjs.cloudflare.com" || url.username || url.password || url.search || url.hash ||
-        !/^\/ajax\/libs\/[\w.-]+\/[\w.-]+\/[\w./-]+$/.test(url.pathname)) {
+    const cdnjs = url.origin === "https://cdnjs.cloudflare.com" &&
+      /^\/ajax\/libs\/[\w.-]+\/[\w.-]+\/[\w./-]+$/.test(url.pathname);
+    const jsdelivr = url.origin === "https://cdn.jsdelivr.net" &&
+      /^\/npm\/(?:@[\w.-]+\/)?[\w.-]+@[\w.+-]+(\/dist\/[\w./-]+)$/.exec(url.pathname);
+    const assetPath = cdnjs ? "/dist/" + url.pathname.split("/").at(-1) : jsdelivr ? jsdelivr[1] : null;
+    if (!assetPath || url.username || url.password || url.search || url.hash) {
       resourceWarnings.add(`Ressource externe de ${url.hostname} sans version confirmée.`); continue;
     }
     const [pkg] = browserDependencies([{ path, content: `<script src="${url.href}"></script>` }]).inventory;
@@ -111,11 +115,11 @@ export async function scanPublishedStaticSite(target: UpdateTarget, deploymentId
     const label = `${pkg.name} ${pkg.version}`;
     try {
       const bytes = await io.file(url, 6_000_000);
-      const digest = await io.digest(pkg, url.pathname.split("/").at(-1)!);
+      const digest = await io.digest(pkg, assetPath);
       if (digest !== createHash("sha256").update(bytes).digest("base64")) {
         resourceWarnings.add(`${label} référencé, contenu du paquet non confirmé.`); continue;
       }
-      inventory.set(label, { ...pkg, origin: `${path} · cdnjs · empreinte npm vérifiée` });
+      inventory.set(label, { ...pkg, origin: `${path} · ${cdnjs ? "cdnjs" : "jsDelivr"} · empreinte npm vérifiée` });
     } catch (error) {
       resourceWarnings.add(error instanceof StaticFileUnavailable ? `${label} référencé, HTTP ${error.httpStatus}.` : `${label} référencé, vérification indisponible.`);
     }
