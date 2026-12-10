@@ -1,11 +1,13 @@
 "use client";
 
 import type { RailwayState } from "@/lib/railway-types";
+import type { DatabaseOption } from "@/lib/project-database-catalog";
 import type { HostingDiscovery } from "@/lib/types";
 import type { VercelState } from "@/lib/vercel-types";
 import { connectionProviders, type HostedProjectSearch } from "@/lib/connection-types";
 import { Link2, Loader2, Search, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { DatabaseAttachmentFields, readDatabaseAttachment } from "./database-attachment-fields";
 import { EmptyState, Modal, ProviderBadge } from "./ui";
 
 type Candidate = {
@@ -38,6 +40,10 @@ export function ExistingProjectForm({
   const [error, setError] = useState("");
   const [failures, setFailures] = useState<string[]>([]);
   const [created, setCreated] = useState<{ projectId: string; collectionQueued?: boolean } | null>(null);
+  const [databaseOptions, setDatabaseOptions] = useState<DatabaseOption[]>([]);
+  const [databaseOptionsError, setDatabaseOptionsError] = useState(false);
+  const [databaseSelection, setDatabaseSelection] = useState("");
+  const databaseFormId = useId();
   const search = useRef<HTMLInputElement>(null);
   useEffect(() => {
     search.current?.focus();
@@ -46,10 +52,13 @@ export function ExistingProjectForm({
       request("connections"),
       request("vercel"),
       request("railway"),
+      request("projects/database-options"),
     ]).then((results) => {
       if (!alive) return;
       const candidates: Candidate[] = [];
-      const [hosting, vercel, railway] = results;
+      const [hosting, vercel, railway, databases] = results;
+      if (databases.status === "fulfilled") setDatabaseOptions(databases.value);
+      setDatabaseOptionsError(databases.status === "rejected");
       if (hosting.status === "fulfilled") {
         const discoveries = hosting.value.discoveries as Record<
           string,
@@ -117,7 +126,7 @@ export function ExistingProjectForm({
         ),
       );
       setFailures(
-        results.flatMap((r, i) =>
+        [hosting, vercel, railway].flatMap((r, i) =>
           r.status === "rejected" ? [["o2switch", "Vercel", "Railway"][i]] : [],
         ),
       );
@@ -135,12 +144,21 @@ export function ExistingProjectForm({
         .includes(query.trim().toLowerCase()),
   );
   const choice = items.find((i) => i.key === selected);
-  async function submit() {
+  function selectSite(key: string) {
+    setSelected(key);
+    setDatabaseSelection("");
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     if (!choice || busy) return;
+    const database = databaseSelection && !created && !choice.projectId
+      ? readDatabaseAttachment(new FormData(event.currentTarget), databaseSelection)
+      : undefined;
     setBusy(true);
     setError("");
     try {
-      const result = created || (choice.projectId ? { projectId: choice.projectId } : await request(choice.path, "POST", {}));
+      const result = created || (choice.projectId ? { projectId: choice.projectId } : await request(choice.path, "POST", { database }));
       setCreated(result);
       await onAdded(result.projectId, !!choice.projectId, !!result.collectionQueued);
     } catch (e) {
@@ -171,7 +189,7 @@ export function ExistingProjectForm({
               disabled={busy || !!created}
               onChange={(e) => {
                 setQuery(e.target.value);
-                setSelected("");
+                selectSite("");
               }}
             />
             {query && !busy && !created && (
@@ -181,7 +199,7 @@ export function ExistingProjectForm({
                 aria-label="Effacer la recherche"
                 onClick={() => {
                   setQuery("");
-                  setSelected("");
+                  selectSite("");
                   search.current?.focus();
                 }}
               >
@@ -195,7 +213,7 @@ export function ExistingProjectForm({
             disabled={busy || !!created}
             onChange={(e) => {
               setProvider(connectionProviders.find(item => item === e.target.value) ?? "");
-              setSelected("");
+              selectSite("");
             }}
           >
             <option value="">Tous les hébergeurs</option>
@@ -237,7 +255,7 @@ export function ExistingProjectForm({
                   type="radio"
                   name="existing-project"
                   checked={selected === item.key}
-                  onChange={() => setSelected(item.key)}
+                  onChange={() => selectSite(item.key)}
                 />
                 <span>
                   <strong>{item.name}</strong>
@@ -249,6 +267,13 @@ export function ExistingProjectForm({
             ))}
           </fieldset>
         )}
+        <form id={databaseFormId} onSubmit={submit}>
+          {choice && !choice.projectId && <fieldset className="database-attachment-fields existing-project-database" disabled={busy || !!created}>
+            <DatabaseAttachmentFields options={databaseOptions} optional selection={databaseSelection} onSelect={setDatabaseSelection} />
+            {databaseOptionsError && <p className="subtle">Le catalogue des bases est indisponible.</p>}
+            {databaseSelection === "new" && <p className="subtle">La collecte démarre dès que l’accès de lecture de la base est configuré dans Vigie.</p>}
+          </fieldset>}
+        </form>
         <p className="existing-project-hint">
           Un site manque ou nécessite un rattachement manuel ?{" "}
           <button
@@ -270,7 +295,8 @@ export function ExistingProjectForm({
         <button
           className="button primary"
           disabled={!choice || busy || loading}
-          onClick={submit}
+          type="submit"
+          form={databaseFormId}
         >
           {busy ? <Loader2 size={15} className="spin" /> : <Link2 size={15} />}
           {choice?.projectId ? "Ouvrir la fiche" : "Ajouter et lancer la collecte"}

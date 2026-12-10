@@ -2,7 +2,7 @@ import { startProductionUpdate, previewStatus } from "@/lib/updates/preview-serv
 import { randomUUID } from "node:crypto";
 import { observedProjectDetail } from "@/lib/project-observations";
 import { collectNewProject } from "@/lib/first-project-collection";
-import { addProjectDatabase, availableProjectDatabases, removeProjectDatabase } from "@/lib/project-databases";
+import { addProjectDatabase, availableProjectDatabases, databaseOptions, projectOnboarding, removeProjectDatabase } from "@/lib/project-databases";
 import {
   vercelState,
   saveVercelConnection,
@@ -99,8 +99,8 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 type Context = { params: Promise<{ path: string[] }> };
 
-async function addedProject<T extends { projectId: string; created?: boolean }>(result: T) {
-  const collection = result.created === false ? { queued: false }
+async function addedProject<T extends { projectId: string; created?: boolean; databaseAdded?: boolean }>(result: T) {
+  const collection = result.created === false && !result.databaseAdded ? { queued: false }
     : await collectNewProject(result.projectId).catch(() => ({ queued: false }));
   return Response.json({ ...result, collectionQueued: collection.queued });
 }
@@ -114,6 +114,8 @@ async function handleRequest(request: Request, context: Context) {
     const { path } = await context.params;
     const [root, id, child] = path;
     const method = request.method;
+    if (method === "GET" && root === "projects" && id === "database-options" && path.length === 2)
+      return Response.json(databaseOptions());
     if (root === "projects" && child === "databases") {
       const projectId = z.uuid().parse(id);
       if (method === "GET" && path.length === 3) return Response.json(await availableProjectDatabases(projectId, workspace));
@@ -320,7 +322,7 @@ async function handleRequest(request: Request, context: Context) {
           .regex(/^prj_[a-zA-Z0-9]+$/)
           .parse(path[3]);
         if (path[4] === "create")
-          return await addedProject(await createVercelProject(id, remote));
+          return await addedProject(await createVercelProject(id, remote, projectOnboarding.parse(raw).database));
         if (path[4] === "link")
           return Response.json(
             (await linkVercelProject(
@@ -356,7 +358,7 @@ async function handleRequest(request: Request, context: Context) {
             )),
           );
         if (path[4] === "create")
-          return await addedProject(await createRailwayProject(id, remoteId));
+          return await addedProject(await createRailwayProject(id, remoteId, projectOnboarding.parse(raw).database));
       }
       if (
         root === "connections" &&
@@ -411,7 +413,7 @@ async function handleRequest(request: Request, context: Context) {
           );
         }
         if (child === "create") {
-          const result = (await createProjectFromInstallation(id));
+          const result = await createProjectFromInstallation(id, projectOnboarding.parse(raw).database);
           await provisionLinkedObserver(id);
           return await addedProject({
             ...result,

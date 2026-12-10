@@ -810,6 +810,20 @@ html[data-theme="dark"] .security-severity.moderate { color: var(--warning); bac
   flex-wrap: wrap;
   gap: 8px;
 }
+.database-attachment-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.existing-project-database {
+  margin-top: 16px;
+}
+.existing-project-database > p {
+  font-size: 12px;
+}
 .existing-project-body {
   padding: 22px 24px;
 }
