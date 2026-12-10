@@ -278,9 +278,14 @@ export async function verifyBackupRoundtrip(collectVerifiedZip: (folder: string,
   }
 }
 
-export async function hasVerifiedBackup(source: SiteBackup | string, now: Date) {
+function backupSourceId(source: string | SiteBackup | LinkedPlatformBackup) {
+  if (typeof source === "string") return "project:" + source;
+  return "provider" in source ? source.provider + ":" + source.remoteId : "o2switch:" + source.installationId;
+}
+
+export async function hasVerifiedBackup(source: SiteBackup | LinkedPlatformBackup | string, now = new Date()) {
   const projectId = typeof source === "string" ? source : source.projectId;
-  const sourceId = typeof source === "string" ? "project:" + source : "o2switch:" + source.installationId;
+  const sourceId = backupSourceId(source);
   const row = await backupDatabase().prepare(`
     SELECT owner, bytes, sha256, storage_id FROM project_backups
     WHERE source_id=? AND project_id=? AND slot=? AND state='ready'
@@ -300,8 +305,7 @@ export async function runBackup(
   if (!destination) throw new Error("Configurez un stockage de sauvegarde pour lancer la collecte.");
   const scratch = remote ? backupDirectory("VIGIE_BACKUP_SCRATCH_DIRECTORY") || join(tmpdir(), "vigie-backup-scratch") : directory!;
   const projectId = typeof source === "string" ? source : source.projectId;
-  const sourceId = typeof source === "string" ? "project:" + source :
-    "provider" in source ? source.provider + ":" + source.remoteId : "o2switch:" + source.installationId;
+  const sourceId = backupSourceId(source);
   const sourceName = typeof source === "object" && "domain" in source ? source.domain : null;
   const project = projectId ? await get<Project>("projects", projectId, "live") : null;
   if (projectId && project?.lifecycle !== "active") {

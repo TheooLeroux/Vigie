@@ -16,7 +16,7 @@ export const astroSiteHosts = new Map([
   ["prj_XxdScmo2L70FQcfI4FaYI7LnMOBc", "la-toile-de-valery.vercel.app"],
 ]);
 
-function generatedRoutes(events: { text?: string; payload?: { text?: string } }[]) {
+export function generatedRoutes(events: { text?: string; payload?: { text?: string } }[]) {
   const paths = new Set<string>();
   const totals: number[] = [];
   if (!Array.isArray(events) || events.length >= 1000) throw new ApiError("Journal Astro incomplet.");
