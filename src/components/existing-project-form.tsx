@@ -3,8 +3,8 @@
 import type { RailwayState } from "@/lib/railway-types";
 import type { HostingDiscovery } from "@/lib/types";
 import type { VercelState } from "@/lib/vercel-types";
-import { Link2, Loader2, Search } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Link2, Loader2, Search, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { EmptyState, Modal, ProviderBadge } from "./ui";
 
 type Candidate = {
@@ -35,7 +35,9 @@ export function ExistingProjectForm({
   const [error, setError] = useState("");
   const [failures, setFailures] = useState<string[]>([]);
   const [created, setCreated] = useState<{ projectId: string; collectionQueued?: boolean } | null>(null);
+  const search = useRef<HTMLInputElement>(null);
   useEffect(() => {
+    search.current?.focus();
     let alive = true;
     Promise.allSettled([
       request("connections"),
@@ -153,10 +155,13 @@ export function ExistingProjectForm({
     >
       <div className="existing-project-body">
         <div className="existing-project-tools">
-          <label className="activity-search">
-            <Search size={17} />
+          <div className="existing-project-search">
+            <Search aria-hidden="true" size={17} />
             <input
-              autoFocus
+              ref={search}
+              type="search"
+              autoComplete="off"
+              spellCheck={false}
               aria-label="Rechercher un projet hébergé"
               placeholder="Nom ou domaine…"
               value={query}
@@ -166,9 +171,23 @@ export function ExistingProjectForm({
                 setSelected("");
               }}
             />
-          </label>
+            {query && !busy && !created && (
+              <button
+                type="button"
+                className="existing-project-search-clear"
+                aria-label="Effacer la recherche"
+                onClick={() => {
+                  setQuery("");
+                  setSelected("");
+                  search.current?.focus();
+                }}
+              >
+                <X aria-hidden="true" size={15} />
+              </button>
+            )}
+          </div>
           <select
-            aria-label="Hébergeur du projet existant"
+            aria-label="Filtrer par hébergeur"
             value={provider}
             disabled={busy || !!created}
             onChange={(e) => {
