@@ -57,6 +57,15 @@ export function railwayPublicationPending(service: RailwayService) {
   return !railwayRuntimeDeployments(service).length && inProgress.has(service.latestDeployment?.status || "");
 }
 
+export function railwayPublicationHandoff(service: RailwayService, now: number) {
+  const latest = service.latestDeployment;
+  if (!latest) return false;
+  if (inProgress.has(latest.status)) return true;
+  const age = now - Date.parse(latest.updatedAt);
+  return latest.status === "SUCCESS" && age >= -30_000 && age < 5 * 60_000 &&
+    service.activeDeployments.some(deployment => deployment.id === latest.id);
+}
+
 export function railwayRuntimeDeployments(service: RailwayService) {
   return service.activeDeployments.filter((d) =>
     ["SUCCESS", "CRASHED", "SLEEPING", "REMOVING"].includes(d.status),

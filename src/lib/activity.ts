@@ -22,6 +22,29 @@ const collectionKey = `COALESCE(
   'event:' || id
 )`;
 
+function unresolvedServiceControl() {
+  const recovery = "json_extract(recovered.data,'$.detail')";
+  const failure = "json_extract(activity.data,'$.detail')";
+  const matchingService = [
+    ["Contrôle rétabli sur ", "."],
+    ["Sources de ", " à nouveau lisibles. Analyse de sécurité limitée."],
+  ].map(([start, end]) => {
+    const name = `SUBSTR(${recovery}, ${start.length + 1}, LENGTH(${recovery}) - ${start.length + end.length})`;
+    const prefix = `('Contrôle impossible sur ' || ${name} || ' : ')`;
+    return `(LENGTH(${recovery}) > ${start.length + end.length}
+      AND SUBSTR(${recovery}, 1, ${start.length}) = '${start}'
+      AND SUBSTR(${recovery}, LENGTH(${recovery}) - ${end.length - 1}) = '${end}'
+      AND SUBSTR(${failure}, 1, LENGTH(${prefix})) = ${prefix})`;
+  }).join(" OR ");
+  return `(${actionCode}<>'hosting.control_failed' OR NOT EXISTS (
+    SELECT 1 FROM activity recovered WHERE recovered.workspace=activity.workspace
+    AND recovered.project_id=activity.project_id
+    AND json_extract(recovered.data,'$.action')='hosting.control_recovered'
+    AND json_extract(recovered.data,'$.createdAt')>json_extract(activity.data,'$.createdAt')
+    AND (${matchingService})
+  ))`;
+}
+
 function incidentEntryKey() {
   const postgres = isPostgres();
   const day = postgres ? `to_char(CAST(${createdAt} AS timestamptz) AT TIME ZONE 'Europe/Paris', 'YYYY-MM-DD')` : `activity_paris_day(${createdAt})`;
@@ -46,6 +69,7 @@ export async function activityPage(raw: unknown, workspace: Workspace) {
         AND ${activityDetail} LIKE '%, % échec(s), %'
         AND ${activityDetail} NOT LIKE '%, 0 échec(s), %')
     )`);
+    where.push(unresolvedServiceControl());
   }
   if (filters.query) {
     const text = ["json_extract(data,'$.projectName')", activityDetail, "json_extract(data,'$.actorName')", "json_extract(data,'$.action')"]

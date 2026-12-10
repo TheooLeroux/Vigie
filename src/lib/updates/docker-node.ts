@@ -13,6 +13,13 @@ const identifier = z.string().uuid();
 const version = z.string().regex(/^\d+\.\d+\.\d+$/);
 const createKey = `mutation NodeProbeKey($input:SshPublicKeyCreateInput!){sshPublicKeyCreate(input:$input){id publicKey}}`;
 const deleteKey = `mutation NodeProbeCleanup($id:String!){sshPublicKeyDelete(id:$id)}`;
+const unavailableSsh = "Connexion SSH Railway temporairement indisponible.";
+const refusedSsh = "Railway a refusé la clé SSH temporaire.";
+const sshDiagnostics = [
+  { pattern: /HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i, message: "L’identité de l’hôte SSH Railway n’est pas confirmée." },
+  { pattern: /Permission denied \(publickey\)/i, message: refusedSsh },
+  { pattern: /Connection (?:closed|reset|timed out|refused)|kex_exchange_identification|Broken pipe|No route to host/i, message: unavailableSsh },
+];
 
 // No application imports, application commands, or environment dump. Read the installed
 // interpreter AND the executable of each already-running Node process, without invoking
@@ -63,15 +70,25 @@ export async function readDockerNode(target: UpdateTarget, deploymentId: string,
 
 // Shared short-lived SSH lifecycle; probes provide only fixed, read-only commands.
 export async function readRailwayProbe<T extends object, Target extends Pick<UpdateTarget, "provider" | "connectionId">>(
-  target: Target, deploymentId: string, probe: { command: (nonce: string) => string; parse: (output: string, nonce: string) => T; maxInstances?: number },
-  dependencies: { request: (target: Target, query: string, variables: unknown) => ReturnType<typeof railwayUpdateRequest>; execute: typeof runCommand } = {
+  target: Target, deploymentId: string, probe: { command: (nonce: string) => string; parse: (output: string, nonce: string) => T; maxInstances?: number; errorMessages?: Record<string, string> },
+  dependencies: { request: (target: Target, query: string, variables: unknown) => ReturnType<typeof railwayUpdateRequest>; execute: typeof runCommand; pause?: (ms: number) => Promise<void> } = {
     request: (value, query, variables) => railwayConnectionRequest(value.connectionId, query, variables), execute: runCommand,
   },
 ): Promise<({ id: string } & T)[]> {
   return withRailwayInstances(target, deploymentId, probe.maxInstances ?? 32, async (id, args, options) => {
-    const nonce = randomUUID(), command = probe.command(nonce);
-    const output = await dependencies.execute("ssh", ["-T", "-a", "-x", ...args, `${id}@ssh.railway.com`, command], options);
-    return probe.parse(output, nonce);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const nonce = randomUUID();
+        const output = await dependencies.execute("ssh", ["-T", "-a", "-x", ...args, `${id}@ssh.railway.com`, probe.command(nonce)],
+          { ...options, errorMessages: probe.errorMessages, errorPatterns: sshDiagnostics });
+        return probe.parse(output, nonce);
+      } catch (error) {
+        if (!(error instanceof ApiError) || attempt >= 2 ||
+          !(error.status === 504 || error.message === unavailableSsh || error.message === refusedSsh)) throw error;
+        const pause = dependencies.pause ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+        await pause((attempt + 1) * 2_000);
+      }
+    }
   }, dependencies);
 }
 

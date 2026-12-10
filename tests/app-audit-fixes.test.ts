@@ -94,6 +94,29 @@ test("À suivre : les échecs et propositions sont recherchés dans tout le jour
   }
 });
 
+test("À suivre : le rétablissement clôt uniquement l’incident de contrôle du service concerné", async () => {
+  const p = await project("Rétablissement contrôle fixture"), other = await project("Autre rétablissement");
+  const samples = [
+    [p, "hosting.control_failed", "Contrôle impossible sur Frontend : relevé en attente."],
+    [p, "hosting.control_failed", "Contrôle impossible sur Backend : relevé en attente."],
+    [other, "hosting.control_recovered", "Contrôle rétabli sur Backend."],
+    [p, "hosting.control_recovered", "Contrôle rétabli sur Frontend."],
+    [p, "hosting.control_failed", "Contrôle impossible sur Frontend : nouveau refus."],
+    [p, "hosting.control_failed", "Contrôle impossible sur Docs : verrou indisponible."],
+    [p, "hosting.control_recovered", "Sources de Docs à nouveau lisibles. Analyse de sécurité limitée."],
+  ] as const;
+  for (const [index, [target, action, detail]] of samples.entries()) {
+    await save("activity", "live", { id: randomUUID(), projectId: target.id, projectName: target.name,
+      action, detail, createdAt: new Date(Date.UTC(2025, 0, 3, 0, index)).toISOString() }, target.id);
+  }
+  const filters = { projectId: p.id };
+  const focus = await activityPage({ ...filters, view: "focus" }, "live");
+  assert.deepEqual(focus.items.map(item => item.detail), [samples[4][2], samples[1][2]]);
+  const history = await activityPage({ ...filters, view: "complete" }, "live");
+  assert.equal(history.items.filter(item => item.action.startsWith("hosting.control_")).length, 6);
+  assert.equal((await activityPage({ ...filters, query: "relevé en attente", view: "focus" }, "live")).total, 1);
+});
+
 test("À suivre : regroupement des répétitions par journée de Paris, projet et motif", async () => {
   const p = await project("Incidents groupés");
   const second = await project("Autre projet en échec");

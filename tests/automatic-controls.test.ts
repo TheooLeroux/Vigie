@@ -1,7 +1,7 @@
 import "./auth-fixture";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { automaticControlDue, automaticControlFresh, controlInterval, controlRenewalInterval, controlSource, hasVerifiedSecurityControl, type AutomaticControl } from "../src/lib/automatic-control-state";
+import { automaticControlDue, automaticControlFresh, controlInterval, controlRenewalInterval, controlSource, deploymentSecurityPending, hasVerifiedSecurityControl, type AutomaticControl } from "../src/lib/automatic-control-state";
 import { automaticControlsNeeded, claimAutomaticControl, readAutomaticControl, reconcileAutomaticControls, writeAutomaticControl } from "../src/lib/automatic-controls";
 import { ApiError } from "../src/lib/http";
 import { healthCheck, healthFixture, healthUpdates } from "./project-health-fixture";
@@ -93,6 +93,28 @@ test("Une publication Railway Vigie sans commit rattache le relevé npm à son d
   assert.notEqual(controlSource(target, detail)?.identity, source.identity);
   deployment.id = "redéployé";
   assert.equal(controlSource(target, detail), null);
+});
+
+test("Railway : attendre le reçu de la publication sans masquer une erreur durable", async () => {
+  const { detail, target } = fixture();
+  const service = detail.railway![0].services[0];
+  const [active] = service.activeDeployments;
+  active.evidence!.repository = null;
+  active.evidence!.commit = null;
+  service.latestDeployment = active;
+  const now = Date.parse(active.updatedAt);
+  assert.equal(deploymentSecurityPending(target, detail, now), true);
+  assert.equal(deploymentSecurityPending(target, detail, now + 5 * 60_000), false);
+  const result = await reconcileAutomaticControls({}, {
+    projects: async () => [detail.project], detail: async () => detail, targets: async () => [target],
+    scan: async () => assert.fail("Publication en cours de rapprochement"),
+    read: async () => null, write: async () => assert.fail("Un reçu en attente n’ouvre pas d’incident"),
+    claim: async () => async () => {}, log: async () => {},
+  });
+  assert.equal(result.deferred, 1);
+  target.npmDeploymentId = active.id;
+  assert.equal(deploymentSecurityPending(target, detail, now), false);
+  assert.ok(controlSource(target, detail, now)?.railwayPublication);
 });
 
 test("Railpack : le scan image suit sa propre cadence et réutilise uniquement l’inventaire attesté", async () => {
