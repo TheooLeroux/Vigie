@@ -22,6 +22,9 @@ export async function publishedInterface(root: string, origin: URL, api: Preview
     try { routes=generatedRoutes(events); routesFromBuild=true; } catch { /* The manifest will identify the homepage-only scope. */ }
   }
   const queue = new Map<string,{url:URL;page:boolean}>();
+  const publicPaths = origin.hostname === "www.epicdmc.com"
+    ? /^\/(?:discover-epic|services|destinations|weddings|sustainability|contact|legal|privacy|cookies)$/
+    : origin.hostname === "www.reborn-stud.io" ? /^\/(?:projets\/[a-z0-9-]+|confidentialite|mentions-legales)$/ : null;
   const external = new Set<string>(), missing = new Set<string>();
   let omitted = 0, bytes = 0, pages = 0, assets = 0;
   for (const route of routes) {
@@ -64,6 +67,13 @@ export async function publishedInterface(root: string, origin: URL, api: Preview
       let style=false;
       const parser=new Parser({
         onopentag(tag,a) {
+          if (publicPaths && name === "index.html" && tag === "a" && a.href) {
+            const link = URL.parse(a.href, url);
+            if (link?.origin === origin.origin && !link.username && !link.password && !link.search && publicPaths.test(link.pathname)) {
+              const file = link.pathname.slice(1) + "/index.html";
+              if (!queue.has(file) && queue.size < 450) queue.set(file, { url: link, page: true });
+            }
+          }
           if (tag==="style") style=true;
           if (a.style) css(a.style,url);
           if (tag==="script" || tag==="img" || tag==="source" || tag==="video" || tag==="audio") { if (a.src) remember(a.src,url); }

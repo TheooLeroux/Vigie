@@ -53,7 +53,9 @@ export async function blobObjects(root: string, store: { id: string; access: "pu
     if (!items.length && !token.toLowerCase().includes(bucket.slice(6).toLowerCase())) throw new MissingAccess("Identité du stockage vide à confirmer.");
     return { buckets:[store], items:sort(items) };
   }, async item => {
-    const data = await get(item.key,{ token,access:store.access,abortSignal:AbortSignal.timeout(120_000) });
+    // Compare the stored representation with the strong ETag from the object inventory.
+    const data = await get(item.key, { token, access: store.access, useCache: false,
+      headers: { "accept-encoding": "identity" }, abortSignal: AbortSignal.timeout(120_000) });
     if (data?.statusCode !== 200 || data.blob.etag !== item.revision || new URL(data.blob.url).hostname !== host) throw new Error("Objet Blob différent.");
     return data.stream;
   });
