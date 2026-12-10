@@ -761,7 +761,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                 </button>
               </div>
             )}
-            {detail.supabase !== undefined && <ProjectSupabase report={detail.supabase} />}
+            {detail.supabase?.map(({ ref, report }) => <ProjectSupabase key={ref} report={report} />)}
             <ProjectRouting report={detail.routing} />
             {detail.publicAvailability && <ProjectAvailability {...detail.publicAvailability} />}
             <RailwayMoves key={p.id} projectId={p.id} moves={detail.railwayMoves ?? []} request={api} onRefresh={refresh} />

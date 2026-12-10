@@ -232,14 +232,18 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
           VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
-      - name: Relever la base Supabase de NES App
+      - name: Relever les bases Supabase du parc
         if: ${{ !cancelled() }}
-        run: node --import tsx scripts/supabase-nes-worker.ts
+        run: node --import tsx scripts/supabase-monitor-worker.ts
         env:
           DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
           VIGIE_NES_SUPABASE_PASSWORD: ${{ secrets.VIGIE_NES_SUPABASE_PASSWORD }}
           VIGIE_NES_SUPABASE_MANAGEMENT_TOKEN: ${{ secrets.VIGIE_NES_SUPABASE_MANAGEMENT_TOKEN }}
           VIGIE_NES_SUPABASE_CA: ${{ vars.VIGIE_NES_SUPABASE_CA }}
+          VIGIE_SUPABASE_3DQUOTE_PASSWORD: ${{ secrets.VIGIE_SUPABASE_3DQUOTE_PASSWORD }}
+          VIGIE_SUPABASE_TOKOIA_PASSWORD: ${{ secrets.VIGIE_SUPABASE_TOKOIA_PASSWORD }}
+          VIGIE_SUPABASE_LES_CABINES_PASSWORD: ${{ secrets.VIGIE_SUPABASE_LES_CABINES_PASSWORD }}
+          VIGIE_SUPABASE_FLEET_MANAGEMENT_TOKEN: ${{ secrets.VIGIE_SUPABASE_FLEET_MANAGEMENT_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
   publish:
     needs: [fleet-availability, wordpress-observations, wordpress-security, observations, providers]
