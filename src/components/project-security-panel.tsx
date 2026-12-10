@@ -1,5 +1,5 @@
 import type { Ref } from "react";
-import { CircleAlert, CircleHelp, ShieldAlert, ShieldCheck } from "lucide-react";
+import { CircleAlert, CircleHelp, FileCode, ShieldAlert, ShieldCheck } from "lucide-react";
 import { projectRemediation, type RemediationReason } from "@/lib/project-remediation";
 import { coverageLabels, projectSecurity, type ProjectVulnerability } from "@/lib/project-security";
 import type { ProjectHealth } from "@/lib/project-health";
@@ -92,13 +92,24 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
   const hasAlerts = security.count > 0 || security.signals.length > 0 || security.alerts.length > 0 || security.buildAudits.some(({ audit }) => audit.counts.total);
   const waitingForPublication = security.status === "pending" && security.services.some(service => service.waitingForPublication);
   const loading = updates === undefined;
+  const staticSites = security.services.flatMap(service => {
+    const evidence = service.evidence;
+    return service.status === "partial" && evidence?.staticSite ? [{ service, evidence, site: evidence.staticSite }] : [];
+  });
+  const staticOnly = staticSites.length > 0 && staticSites.length === security.totalServices && !detail.unavailableProviders?.length;
   const secondarySummary = [security.signals.length > 0 ? `${security.signals.length} signalement(s) à confirmer` : "", security.alerts.length > 0 ? `${security.alerts.length} autre(s) alerte(s)` : ""].filter(Boolean).join(" · ");
-  const Icon = hasAlerts ? ShieldAlert : security.known ? ShieldCheck : CircleHelp;
+  const Icon = hasAlerts ? ShieldAlert : staticOnly ? FileCode : security.known ? ShieldCheck : CircleHelp;
+  const title = security.count > 0 ? `${security.count} faille${security.count > 1 ? "s" : ""} connue${security.count > 1 ? "s" : ""}` : hasAlerts ? "Alertes de sécurité" :
+    staticOnly ? staticSites.length === 1 ? "Site HTML statique" : "Sites HTML statiques" :
+    security.status === "error" && !loading ? "Contrôle de sécurité indisponible" : security.known ? "Aucune vulnérabilité connue" :
+    waitingForPublication ? "Contrôle en attente de publication" : security.partial ? "Résultats partiels" : "Sécurité à vérifier";
   return <article className={`project-health-card project-security-card ${hasAlerts ? "danger" : "neutral"}`}>
-    <div className="security-panel-heading"><div className="project-health-title"><Icon size={20} aria-hidden="true" /><div><span>Sécurité</span><h2>{security.count > 0 ? `${security.count} faille${security.count > 1 ? "s" : ""} connue${security.count > 1 ? "s" : ""}` : hasAlerts ? "Alertes de sécurité" : security.status === "error" && !loading ? "Contrôle de sécurité indisponible" : security.known ? "Aucune vulnérabilité connue" : waitingForPublication ? "Contrôle en attente de publication" : security.partial ? "Résultats partiels" : "Sécurité à vérifier"}</h2></div></div>
+    <div className="security-panel-heading"><div className="project-health-title"><Icon size={20} aria-hidden="true" /><div><span>Sécurité</span><h2>{title}</h2></div></div>
       <div className="security-panel-actions">
-        <div className="security-coverage-summary"><span className={`badge ${security.known ? "sage" : "neutral"}`}>{loading ? "Chargement des contrôles" : security.label}</span><small>{security.coveredServices}/{security.totalServices} service(s) au périmètre couvert</small></div>
-        {updateActionRef && <div className="security-update-action" ref={updateActionRef} />}
+        {staticOnly ? <span className="badge sage">Fichiers servis vérifiés</span> : <>
+          <div className="security-coverage-summary"><span className={`badge ${security.known ? "sage" : "neutral"}`}>{loading ? "Chargement des contrôles" : security.label}</span><small>{security.coveredServices}/{security.totalServices} service(s) au périmètre couvert</small></div>
+          {updateActionRef && <div className="security-update-action" ref={updateActionRef} />}
+        </>}
       </div>
     </div>
     {security.count > 0 && <div className="security-severities" aria-label="Répartition par gravité">{Object.entries(security.severityCounts).filter(([, count]) => count > 0).map(([severity, count]) => <span className={`security-severity ${severity}`} key={severity}>{count} {severityLabels[severity as keyof typeof severityLabels].toLowerCase()}{count > 1 ? "s" : ""}</span>)}</div>}
@@ -107,7 +118,25 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
       {audit.counts.total > 0 && ` ${audit.counts.critical} critique(s) et ${audit.counts.high} élevée(s).`}
     </p>)}
     {!!detail.unavailableProviders?.length && <p className="security-coverage-note">Relevés indisponibles pour {detail.unavailableProviders.map(provider => ({ vercel: "Vercel", railway: "Railway", o2switch: "o2switch" }[provider])).join(", ")}.</p>}
-    {!security.known && <p className="security-coverage-note">Couverture partielle ou indisponible : les composants non analysés restent à vérifier.</p>}
+    {!security.known && !staticOnly && <p className="security-coverage-note">Couverture partielle ou indisponible : les composants non analysés restent à vérifier.</p>}
+    {staticSites.map(({ service, evidence, site }) => <section key={service.id} className="security-static-site" aria-label={`Fichiers HTML vérifiés · ${service.name}`}>
+      <div className="security-static-heading">
+        {(!staticOnly || staticSites.length > 1 || hasAlerts) && <h3>Site HTML statique · {service.name}</h3>}
+        <small>{evidence.files ? `${evidence.files} fichier${evidence.files > 1 ? "s" : ""} vérifié${evidence.files > 1 ? "s" : ""}` : null}
+          {evidence.files && service.checkedAt ? " · " : null}
+          {service.checkedAt && <time dateTime={service.checkedAt}>Contrôlé le {date(service.checkedAt)}</time>}
+        </small>
+      </div>
+      <dl>
+        <div><dt>Langages servis</dt><dd>{site.languages.join(" · ")}</dd></div>
+        <div><dt>Dépendances et avis</dt><dd>
+          {site.resourceWarnings.length === 0 && evidence.packages === 0 ? "Aucune dépendance versionnée détectée dans les fichiers vérifiés." : site.packageStatus}
+          {!!evidence.inventory?.length && <ul>{evidence.inventory.map(item => <li key={`${item.name}@${item.version}`}>{item.name} {item.version}</li>)}</ul>}
+        </dd></div>
+      </dl>
+      {!!site.resourceWarnings.length && <ul className="security-coverage-note">{site.resourceWarnings.map(warning => <li key={warning}>{warning}</li>)}</ul>}
+      <p className="security-coverage-note">Le code personnalisé et les scripts chargés dynamiquement restent à vérifier.</p>
+    </section>)}
     {security.count > 0 && <Findings items={security.vulnerabilities} explain={explain} />}
     {historical && <div className="security-history"><p><strong>{historical.count} vulnérabilité(s)</strong> relevée(s) lors des derniers contrôles enregistrés.</p><small>Contrôles du {date(historical.checkedAt)}{historical.latestCheckedAt !== historical.checkedAt ? ` au ${date(historical.latestCheckedAt)}` : ""} · {historical.analyzedServices}/{historical.totalServices} service(s) analysé(s){historical.partial ? " · périmètre partiel" : ""}.</small><p>Ces résultats restent consultables, mais ne confirment pas l’état actuel.</p><details className="health-details"><summary>Voir le dernier rapport enregistré</summary>{historical.vulnerabilities.length > 0 ? <Findings items={historical.vulnerabilities} /> : <p>Aucune vulnérabilité n’avait été signalée dans le périmètre de ces contrôles.</p>}{historical.signals.length > 0 && <><h3>Signalements à confirmer dans ce rapport</h3><Findings items={historical.signals} /></>}</details></div>}
     {(security.signals.length > 0 || security.alerts.length > 0) && <details className="health-details security-secondary">
