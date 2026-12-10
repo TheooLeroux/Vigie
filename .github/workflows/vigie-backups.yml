@@ -14,9 +14,8 @@ on:
   workflow_dispatch:
     inputs:
       site:
-        description: Domaine à vérifier
+        description: Domaine (facultatif pour les WordPress liés)
         type: string
-        default: nes-proworking.fr
       mode:
         description: Vérifier le périmètre ou lancer une sauvegarde
         type: choice
@@ -91,11 +90,13 @@ jobs:
           export VIGIE_BACKUP_SCRATCH_DIRECTORY="$scratch"
           args=()
           case "$MODE" in
-            linked-wordpress) args+=(--linked-wordpress) ;;
+            linked-wordpress)
+              args+=(--linked-wordpress)
+              if [[ -n "$SITE" ]]; then args+=(--site "$SITE"); fi
+              ;;
             automatic) args+=(--linked) ;;
             preflight|capture|verify-r2)
-              [[ -n "$SITE" ]]
-              args+=(--site "$SITE")
+              args+=(--site "${SITE:-nes-proworking.fr}")
               if [[ "$MODE" == preflight ]]; then args+=(--preflight); fi
               if [[ "$MODE" == verify-r2 ]]; then args+=(--verify-r2); fi
               ;;
