@@ -155,7 +155,8 @@ export async function collectInstalledBuildLog() {
   chunks.forEach((part, index) => console.log(`VIGIE_INSTALLED_V2 ${digest} ${index + 1}/${chunks.length} ${part}`));
   console.log(`Vigie · ${packages.size} couples nom/version relevés sur ${installedCount} paquets installés avec ${manager}.`);
 }
-if (process.argv[1]?.endsWith("collect-installed-build-log.mjs")) {
+// The dedicated npm update worker calls the export once, after all installations and tests.
+if (process.argv[1]?.endsWith("collect-installed-build-log.mjs") && !process.env.VIGIE_NPM_WORKER) {
   collectInstalledBuildLog().catch(error => {
     const safe = error?.message?.match(/^(Identité du build|Installation vide|Le SBOM npm|Arbre pnpm|Paquet pnpm|Manifeste installé|Paquet installé|Version du gestionnaire|Inventaire trop|SBOM npm)/)?.[0]
       ?? (["ENOENT", "EACCES", "ENOTDIR", "ETIMEDOUT", "ENOBUFS"].includes(error?.code) ? error.code : null);

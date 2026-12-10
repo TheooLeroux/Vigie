@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { openConnectorSecret } from "../src/lib/connector-secrets";
+import { readCatalogReports } from "../src/lib/hosting-storage";
 import { ApiError } from "../src/lib/http";
 import { postgresPool } from "../src/lib/storage";
 import { githubRequest, githubUpdateToken, repositoryAllowed } from "../src/lib/updates/github";
@@ -21,6 +24,19 @@ const blob = (raw: string) => createHash("sha1").update("blob " + Buffer.byteLen
 function assert(condition: unknown, reason: string): asserts condition { if (!condition) throw new Error(reason); }
 const sha = installedDeployment.shape.commit;
 const deploymentId = installedDeployment.shape.deploymentId;
+const gitStandard = phase === "prepare-git" || phase === "publish-git";
+const prepare = phase === "prepare" || phase === "prepare-git";
+const releaseSource = z.object({
+  projectId: installedDeployment.shape.projectId,
+  commit: sha,
+  manifest: z.string().max(100_000),
+  lock: z.string().max(1_500_000),
+}).strip();
+
+function applicationManifest(raw: string) {
+  const { dependencies, devDependencies, optionalDependencies, overrides, ...application } = JSON.parse(raw);
+  return application;
+}
 
 function lockDigest(events: unknown) {
   const event = z.object({ text: z.string().optional(), payload: z.object({ text: z.string().optional() }).optional() });
@@ -39,9 +55,10 @@ async function install(target: NextInstalledTarget, source: string) {
       const current = await nextInstalledProduction(target, api);
       const project = current.project;
       const actual = current.deployment.projectSettings;
-      const branch = targeted.includes(target.name) ? "vigie/installed-build-v2-retry" : "vigie/installed-build-v2";
+      const branch = gitStandard ? "vigie/inventaire-git-3dquote" :
+        targeted.includes(target.name) ? "vigie/installed-build-v2-retry" : "vigie/installed-build-v2";
       assert(!project.rootDirectory && !actual?.rootDirectory, "Racine de build Vercel inattendue.");
-      if (target.name === "3dquote") {
+      if (target.name === "3dquote" && !gitStandard) {
         const activeLogs = await nextInstalledLogs(api, current.deployment.id);
         try {
           const covered = readInstalledBuildLog(activeLogs, current.expected, "production");
@@ -58,7 +75,7 @@ async function install(target: NextInstalledTarget, source: string) {
         const requestId = "installed-" + current.deployment.id;
         const list = await api("/v6/deployments?projectId=" + target.remoteId + "&meta-vigieRequest=" + requestId + "&limit=6");
         const candidate = list.deployments?.find((row: { target?: string }) => row.target === "production");
-        if (phase === "prepare") {
+        if (prepare) {
           const id = candidate?.uid ?? await submitProductionBuild(
             { projectId: target.remoteId, productionId: current.deployment.id, commit: current.expected.commit },
             { name: project.name, repoId: target.repoId }, await dependencyBundle(), requestId, api, lock);
@@ -105,9 +122,28 @@ async function install(target: NextInstalledTarget, source: string) {
       assert(base === current.expected.commit, "Branche de production différente du commit servi.");
       const file = await request("/contents/package.json?ref=" + base);
       assert(file.type === "file" && file.encoding === "base64" && file.size < 300_000, "Manifeste package.json non reconnu.");
-      const raw = Buffer.from(file.content, "base64").toString("utf8");
-      assert(blob(raw) === file.sha, "Manifeste Git incohérent.");
-      const command = actual?.buildCommand ?? project.buildCommand;
+      const originalManifest = Buffer.from(file.content, "base64").toString("utf8");
+      assert(blob(originalManifest) === file.sha, "Manifeste Git incohérent.");
+      let raw = originalManifest;
+      let lock: string | undefined;
+      let activeProof: ReturnType<typeof readInstalledBuildLog> | undefined;
+      if (gitStandard) {
+        assert(!project.buildCommand && !project.installCommand, "Commandes Git standard Vercel différentes du projet qualifié.");
+        const key = "vercel:3dquote:git-release:" + base;
+        const archived = (await readCatalogReports<string>([key], new Date().toISOString())).get(key);
+        assert(archived, "Verrou attesté de 3dquote indisponible.");
+        const captured = releaseSource.parse(JSON.parse(openConnectorSecret(archived, key)));
+        const logs = await nextInstalledLogs(api, current.deployment.id);
+        assert(captured.commit === base && captured.projectId === target.remoteId &&
+          createHash("sha256").update(captured.lock).digest("hex") === lockDigest(logs),
+          "Le verrou capturé diffère de la production active.");
+        assert(isDeepStrictEqual(applicationManifest(originalManifest), applicationManifest(captured.manifest)),
+          "Le manifeste de production modifie le fonctionnement de l’application.");
+        activeProof = readInstalledBuildLog(logs, current.expected, "production");
+        raw = captured.manifest;
+        lock = captured.lock;
+      }
+      const command = gitStandard ? project.buildCommand : actual?.buildCommand ?? project.buildCommand;
       const script = command ? /^(?:npm|pnpm) run ([\w:-]+)$/.exec(command)?.[1] : "build";
       assert(script, "Commande de build Vercel non reconnue.");
       const original = JSON.parse(raw).scripts?.[script];
@@ -120,9 +156,10 @@ async function install(target: NextInstalledTarget, source: string) {
       assert(JSON.parse(packageJson).scripts[script] === wrapped, "Mutation inattendue du manifeste.");
       assert(!await optional("/contents/" + collector + "?ref=" + base), "Un autre collecteur occupe déjà le chemin.");
       const files = [["package.json", packageJson], [collector, source]];
+      if (lock) files.push(["package-lock.json", lock]);
       let head = existing?.object.sha;
       if (!head) {
-        assert(phase === "prepare", "Branche de prévisualisation absente.");
+        assert(prepare, "Branche de prévisualisation absente.");
         const parent = await request("/git/commits/" + base);
         const entries = [];
         for (const [file, content] of files) {
@@ -140,15 +177,15 @@ async function install(target: NextInstalledTarget, source: string) {
       assert(diff.ahead_by === 1 && diff.behind_by === 0 && diff.commits?.[0]?.parents?.[0]?.sha === base &&
         diff.files?.length === files.length && files.every(([filename, value]) => diff.files.some((f: { filename: string; sha: string }) =>
           f.filename === filename && f.sha === blob(value))), "La branche contient d’autres changements.");
-      const production = productionValidation.has(target.name);
-      if (phase === "prepare" && !production) {
+      const production = gitStandard || productionValidation.has(target.name);
+      if (prepare && !production) {
         console.log(JSON.stringify({ site: target.name, previewCommit: head, base, repo: target.repository }));
         return;
       }
       const tag = "installed-" + head;
       const filter = production ? "&meta-vigieInventory=" + tag : "&meta-githubCommitSha=" + head;
       const listed = await api("/v6/deployments?projectId=" + target.remoteId + filter + "&limit=10");
-      if (phase === "prepare") {
+      if (prepare) {
         const row = listed.deployments?.find((item: { target?: string }) => item.target === "production");
         const id = row?.uid ?? (await api("/v13/deployments?forceNew=1", "POST", {
           project: target.remoteId, name: project.name, target: "production", autoAssignCustomDomains: false,
@@ -178,6 +215,11 @@ async function install(target: NextInstalledTarget, source: string) {
       const proof = branchGuard ? null : readInstalledBuildLog(events, {
         projectId: target.remoteId, deploymentId: preview.id, commit: head,
       }, production ? "production" : "preview");
+      if (activeProof) {
+        assert(proof && proof.manifest.nodeVersion === activeProof.manifest.nodeVersion &&
+          isDeepStrictEqual(proof.manifest.packages, activeProof.manifest.packages),
+          "Les paquets du build Git diffèrent de ceux du déploiement actif.");
+      }
       const still = await nextInstalledProduction(target, api);
       assert(still.deployment.id === current.deployment.id, "Déploiement actif modifié pendant la prévisualisation.");
       if (ref.protected) {
@@ -205,7 +247,8 @@ async function install(target: NextInstalledTarget, source: string) {
 }
 
 async function main() {
-  assert(phase === "prepare" || phase === "publish", "Phase invalide.");
+  assert(prepare || phase === "publish" || phase === "publish-git", "Phase invalide.");
+  assert(!gitStandard || selected === "3dquote", "Cette opération est réservée à 3dquote.");
   const targets = selected === "all" ? nextInstalledTargets : nextInstalledTargets.filter(target =>
     selected === "retry" ? targeted.includes(target.name) : target.name === selected);
   assert(targets.length > 0, "Projet hors périmètre.");
