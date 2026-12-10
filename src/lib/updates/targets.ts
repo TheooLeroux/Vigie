@@ -1,5 +1,6 @@
 import { recordedNpmDeployments } from "./npm-release-source";
 import { readStandalonePnpm } from "./standalone-pnpm";
+import { sharedLocks } from "./shared-lock";
 import { archivedSources } from "./vercel-archive-source";
 import { productionTargetHeld, railwayProductionServices } from "../production-observation";
 import { hostingControlIssue } from "../hosting-controls";
@@ -65,6 +66,10 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
   const receipts = await recordedNpmDeployments(targets.filter(t => t.provider === "railway" && t.mode === "git").map(t => t.id));
   const standalone = await readStandalonePnpm(vercel.filter(v => !v.excluded && !v.rootDirectory).map(v => ({ id: `vercel:${v.connectionId}:${v.id}`, commit: v.production?.commit })));
   const archives = await archivedSources(vercel.flatMap(v => !v.excluded && v.production && !v.production.commit ? [{ id: `vercel:${v.connectionId}:${v.id}`, deploy: v.production.id }] : []));
+  const shared = await sharedLocks([
+    ...vercel.flatMap(v => v.production ? [{ id: `vercel:${v.connectionId}:${v.id}`, deployment: v.production.id }] : []),
+    ...railway.flatMap(r => railwayProductionServices(r.services,r.productionEnvironmentId).flatMap(s => s.activeDeployments.length === 1 ? [{ id: `railway:${r.connectionId}:${s.id}:${s.environmentId}`, deployment: s.activeDeployments[0].id }] : [])),
+  ]);
   function qualify(controls: ReadonlyMap<string, AutomaticControl>, fleet = vercel) {
     return targets.map(target => {
       const cached = controls.get(target.id);
@@ -79,13 +84,17 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
       const active = r?.activeDeployments;
       const fromNpmArchive = !!active && active.length === 1 && receipts.get(target.id) === active[0].id && active[0].status === "SUCCESS";
       const evidence = active?.[0]?.evidence;
-      const capability = fromNpmArchive && target.url ? {
+      const workspace = shared.get(target.id);
+      const capability = workspace ? {
+        family: "node" as const, workload: "web" as const, adapter: "node-web" as const, status: "automatic" as const,
+        label: "Application en workspace", reason: "Verrou commun et membres qualifiés sur la production active.",
+      } : fromNpmArchive && target.url ? {
         family: "node" as const, workload: "web" as const, adapter: "node-web" as const, status: "automatic" as const,
         label: "Application Node", reason: "Dépendances identifiées par le reçu du déploiement Railway actif.",
       } : target.capability || maintenanceCapability(target, target.mode === "wordpress" ? { installation: "wordpress" } : v ? { framework: v.production?.framework || v.framework, runtimes: v.production?.analysis?.status === "observed" && !v.production.analysis.truncated && !v.production.analysis.refreshFailed ? v.production.analysis.runtimes.map(item => item.name) : undefined, commit: v.production?.commit, source: independent ? { ...q, sharedLock: false } : q } : { framework: evidence?.framework, staticSite: evidence?.staticSite, image: r?.image, cron: r?.cronSchedule, commit: evidence?.commit, source: cached?.sourceQualification });
-      const sibling = capability.status === "automatic" && suspendedVercelSibling(target, fleet);
+      const sibling = !workspace && capability.status === "automatic" && suspendedVercelSibling(target, fleet);
       const displaced = productionTargetHeld({ routing }, target.provider, target.remoteId);
-      return { ...target, ...(archive && { vercelArchive: archive }), ...(independent && { standalonePnpm: independent }), ...(fromNpmArchive && { npmDeploymentId: active![0].id }), capability, unavailable: project.lifecycle !== "active" ? "Projet archivé." : displaced ? "Ce service ne correspond plus à la destination publique confirmée." : archiveReason ? archiveReason : capability.status !== "automatic" ? capability.reason : sibling ? `Publication suspendue. La branche déploie aussi ${sibling.name} sur Vercel.` : target.unavailable || (!target.url && capability.adapter !== "node-worker" && capability.adapter !== "railway-image" ? "Renseignez une URL pour vérifier le site après publication." : !target.configured ? "Configurez l’accès de mise à jour une première fois." : target.mode === "git" ? !target.branch && !fromNpmArchive ? "Synchronisez l’hébergement pour identifier la branche de production." : !(target.provider === "vercel" && capability.adapter === "node-static") && (!repositoryAllowed(target.repository!) || !githubUpdateToken(target.repository!)) ? "Autorisez ce dépôt dans les accès de mise à jour GitHub." : null : target.mode === "archive" && !configured.has(target.id) ? "Ajoutez les sources du projet une première fois." : null) };
+      return { ...target, ...(workspace && { sharedLock: workspace }), ...(archive && { vercelArchive: archive }), ...(independent && { standalonePnpm: independent }), ...(fromNpmArchive && { npmDeploymentId: active![0].id }), capability, unavailable: project.lifecycle !== "active" ? "Projet archivé." : displaced ? "Ce service ne correspond plus à la destination publique confirmée." : archiveReason ? archiveReason : capability.status !== "automatic" ? capability.reason : sibling ? `Publication suspendue. La branche déploie aussi ${sibling.name} sur Vercel.` : target.unavailable || (!target.url && capability.adapter !== "node-worker" && capability.adapter !== "railway-image" ? "Renseignez une URL pour vérifier le site après publication." : !target.configured ? "Configurez l’accès de mise à jour une première fois." : target.mode === "git" ? !target.branch && !fromNpmArchive && !workspace ? "Synchronisez l’hébergement pour identifier la branche de production." : !(target.provider === "vercel" && capability.adapter === "node-static") && (!repositoryAllowed(target.repository!) || !githubUpdateToken(target.repository!)) ? "Autorisez ce dépôt dans les accès de mise à jour GitHub." : null : target.mode === "archive" && !configured.has(target.id) ? "Ajoutez les sources du projet une première fois." : null) };
     });
   }
   return { ids: targets.map(target => target.id), targets, qualify };

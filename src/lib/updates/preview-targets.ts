@@ -50,7 +50,7 @@ export function previewTargets(project: Project, detail: ProjectObservationDetai
   const staticTarget = (id: string, connection: string) => includeStatic && updates?.targets.find(t => t.remoteId === id && t.connectionId === connection && !t.unavailable && t.capability?.adapter === "node-static")?.capability?.staticFramework || undefined;
   return (detail?.vercel ?? []).filter(remote => !remote.excluded && updates?.targets.some(t =>
     t.remoteId === remote.id && t.connectionId === remote.connectionId && t.provider === "vercel" &&
-    t.capability?.family === "node" && (t.capability.workload === "web" || staticTarget(remote.id, remote.connectionId))))
+    !t.sharedLock && t.capability?.family === "node" && (t.capability.workload === "web" || staticTarget(remote.id, remote.connectionId))))
     .map(remote => ({ remoteId: remote.id, connectionId: remote.connectionId, name: remote.name,
       reason: detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote, staticTarget(remote.id, remote.connectionId), updates?.targets.some(t => t.connectionId === remote.connectionId && t.remoteId === remote.id && t.vercelArchive?.kind === "vite")) }));
 }

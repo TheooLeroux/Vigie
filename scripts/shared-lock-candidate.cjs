@@ -1,0 +1,71 @@
+// Runs in the disposably mounted runner container. Only the two output files are exported.
+const { spawnSync } = require("node:child_process");
+const { readFileSync, writeFileSync, cpSync, mkdtempSync, rmSync } = require("node:fs");
+const { join } = require("node:path");
+const { isDeepStrictEqual } = require("node:util");
+
+function main(profile) {
+  const { manager, member, name, members } = profile;
+  const lock = manager === "npm" ? "package-lock.json" : "pnpm-lock.yaml";
+  const manifest = member + "/package.json";
+  const read = path => readFileSync(path, "utf8");
+  const source = "/source";
+  const initial = { manifest: read(join(source,manifest)), lock: read(join(source,lock)) };
+  const declared = JSON.parse(initial.manifest);
+  const local = new Set(members.map(m => JSON.parse(read(join(source,m,"package.json"))).name));
+  const dependencies = Object.assign({}, declared.dependencies, declared.devDependencies, declared.optionalDependencies);
+  const external = Object.keys(dependencies).filter(n => !local.has(n) && /^(?:@[\w.-]+\/)?[a-z0-9][\w.-]*$/.test(n) && /^[~^<>=*\d]/.test(dependencies[n]));
+  function command(cwd,args) {
+    const pnpm = manager === "pnpm";
+    const run = spawnSync(pnpm ? "npx" : "npm", pnpm ? ["--yes","--package=pnpm@" + profile.pnpm,"--","pnpm",...args] : args,
+      { cwd, stdio: "inherit", timeout: 420000, env: { ...process.env, CI: "true", HUSKY: "0", npm_config_engine_strict: "true" } });
+    if (run.error || run.status !== 0) throw new Error("Échec du contrôle " + manager + " " + args[0]);
+  }
+  const lockfile = value => JSON.stringify([value.manifest,value.lock]);
+  function attempt(base, selected) {
+    const dir = mkdtempSync("/tmp/workspace-");
+    try {
+      cpSync(source,dir,{recursive:true});
+      const pkgPath = join(dir,manifest), lockPath = join(dir,lock);
+      writeFileSync(pkgPath,base.manifest); writeFileSync(lockPath,base.lock);
+      command(dir, manager === "npm" ? ["update","--workspace",name,"--package-lock-only","--ignore-scripts","--no-audit","--strict-peer-deps",...selected]
+        : ["--filter",name,"update","--lockfile-only","--ignore-scripts",...selected]);
+      const manifestRaw = read(pkgPath);
+      const candidate = { manifest: manifestRaw, lock: read(lockPath) };
+      if (lockfile(candidate) === lockfile(base)) return base;
+      const after = JSON.parse(manifestRaw), before = JSON.parse(base.manifest);
+      for (const section of ["dependencies","devDependencies","optionalDependencies"]) {
+        for (const n of selected) if (Object.hasOwn(before[section] || {},n) && Object.hasOwn(after[section] || {},n)) after[section][n] = before[section][n];
+      }
+      if (!isDeepStrictEqual(after,before)) throw new Error("Modification du manifeste hors du périmètre choisi.");
+      const otherManifests = ["package.json",...members.filter(m => m !== member).map(m => m + "/package.json"),...(manager === "pnpm" ? ["pnpm-workspace.yaml"] : [])];
+      const check = () => {
+        if (read(pkgPath) !== candidate.manifest || read(lockPath) !== candidate.lock ||
+            otherManifests.some(path => read(join(dir,path)) !== read(join(source,path)))) throw new Error("Le workspace a changé hors du couple manifeste et verrou validé.");
+      };
+      check();
+      command(dir,manager === "npm" ? ["ci","--include=dev","--strict-peer-deps","--no-audit"] : ["install","--frozen-lockfile","--strict-peer-dependencies","--prod=false"]);
+      for (const m of members) {
+        const scripts = JSON.parse(read(join(dir,m,"package.json"))).scripts || {};
+        for (const script of ["typecheck","type-check","test",...(m === member && manager === "npm" ? ["vercel-build"] : ["build"])]) {
+          if (scripts[script]) command(join(dir,m),["run",script]);
+        }
+      }
+      check();
+      return candidate;
+    } finally { rmSync(dir,{recursive:true,force:true}); }
+  }
+  let best = initial;
+  if (external.length) {
+    try { best = attempt(initial,external); }
+    catch {
+      for (const pkg of external) {
+        try { best = attempt(best,[pkg]); }
+        catch { console.warn("Candidat écarté pour",pkg); }
+      }
+      if (best === initial) throw new Error("Aucune combinaison de mise à jour validée dans le workspace.");
+    }
+  }
+  writeFileSync("/out/package.json",best.manifest); writeFileSync("/out/" + lock,best.lock);
+}
+if (require.main === module) main(JSON.parse(process.env.VIGIE_SHARED_LOCK));

@@ -17,6 +17,8 @@ import { productionTargetHeld } from "../src/lib/production-observation";
 import { hostedDependencyPreflight } from "../src/lib/updates/preview-service";
 import { railwayPnpmPreflight, readRailwayPnpmArchive } from "../src/lib/updates/railway-pnpm";
 import { prepareUpdateTargets } from "../src/lib/updates/targets";
+import { readSharedSource } from "../src/lib/updates/shared-lock-preflight";
+import { saveSharedLock } from "../src/lib/updates/shared-lock";
 
 async function main() {
   const { values } = parseArgs({ options: { target: { type: "string", multiple: true }, "read-railway-sources": { type: "boolean" } } });
@@ -33,6 +35,17 @@ async function main() {
       const target = (await prepareUpdateTargets(detail)).targets.find(t => t.id === id);
       if (!target || target.unavailable || !target.configured || detail.project.lifecycle !== "active" ||
           productionTargetHeld(detail, target.provider, target.remoteId)) throw new Error(target?.unavailable || "Cible de production indisponible.");
+      const q = control?.sourceQualification;
+      if (q?.sharedLock && ((target.provider === "railway" && q.lock === "pnpm-lock.yaml" && !target.root) ||
+          (target.provider === "vercel" && q.lock === "package-lock.json" && target.root))) {
+        const work = await mkdtemp(join(tmpdir(),"vigie-shared-check-"));
+        try {
+          const { profile, names } = await readSharedSource(target,q.commit,work);
+          await saveSharedLock(target.id,profile);
+          console.log(JSON.stringify({ project: detail.project.name, service: target.name, files: names.length, ...profile }));
+        } finally { await rm(work,{recursive:true,force:true}); }
+        continue;
+      }
       if (remote?.production && !remote.production.commit) {
         const deploymentId = remote.production.id;
         const profile = await withVercelCredentials(remote.connectionId, (token, team) => inspectArchive(vercelPreviewApi(token, team), remote.id, deploymentId));

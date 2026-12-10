@@ -3,6 +3,7 @@ import { activeNpmReleaseSource } from "./npm-release-source";
 import { awaitProductionUpdate, startProductionUpdate } from "./preview-service";
 import { randomUUID } from "node:crypto";
 import { runProductionWordPress } from "./wordpress-production";
+import { maintainSharedLock } from "./shared-lock-update";
 import { readAutomaticControls } from "../automatic-control-storage";
 import { mkdtemp, writeFile, readFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -779,7 +780,7 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
       }).map(t => t.id));
       const groups = new Map<string, UpdateTarget[]>();
       for (const target of run.targets) {
-        const scope = npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedStatics.has(target.id) ? target.id : executionGroup(target);
+        const scope = target.sharedLock || npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedStatics.has(target.id) ? target.id : executionGroup(target);
         groups.set(scope, [...groups.get(scope) || [], target]);
       }
       const failures: string[] = [];
@@ -795,9 +796,11 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
             const lock = await db.prepare("SELECT run_id FROM update_locks WHERE scope=?").get(updateScope(target)) as { run_id: string } | undefined;
             if (lock?.run_id !== id) throw new ApiError("Le verrou de mise à jour n’est plus détenu par ce traitement.", 409);
           }
-          if (!executeGroup && !run.purpose && targets[0].mode === "git" && !npmTargets.has(targets[0].id) && !pnpmTargets.has(targets[0].id) && !hostedStatics.has(targets[0].id))
+          if (!executeGroup && !run.purpose && targets[0].mode === "git" && !targets[0].sharedLock && !npmTargets.has(targets[0].id) && !pnpmTargets.has(targets[0].id) && !hostedStatics.has(targets[0].id))
             throw new ApiError("Cette source ne dispose pas encore d’une publication directe qualifiée chez son hébergeur.", 409);
-          if (!executeGroup && targets[0].mode === "wordpress") {
+          if (!executeGroup && targets[0].sharedLock) {
+            await maintainSharedLock(targets[0], results[0], run.purpose === "assessment");
+          } else if (!executeGroup && targets[0].mode === "wordpress") {
             await runProductionWordPress(targets[0], results[0], run.id, run.purpose === "assessment", progress);
           } else if (hostedStatics.has(targets[0].id)) {
             const target = targets[0];

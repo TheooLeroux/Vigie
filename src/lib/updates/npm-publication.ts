@@ -25,6 +25,7 @@ type Publication = {
   previousArchive?: boolean;
   lockName: "package-lock.json" | "npm-shrinkwrap.json" | "pnpm-lock.yaml";
   pnpmVersion?: string;
+  workspace?: import("./shared-lock").SharedLock;
   initial: Files;
   best: Files;
   journal: ProposalJournal;
@@ -52,10 +53,12 @@ export async function publishNpmProposal(input: Publication, provider = hosts) {
   const proof = journal.read("build:" + candidate)?.files;
   if (!proof || fingerprint(proof) !== candidate)
     throw new Error("La combinaison doit avoir passé les contrôles du projet.");
-  const folder = join(source, target.root);
-  const prefix = target.root ? target.root + "/" : "";
+  const workspace = input.workspace;
+  const folder = workspace ? source : join(source, target.root);
+  const prefix = !workspace && target.root ? target.root + "/" : "";
+  const manifestPath = workspace ? workspace.member + "/package.json" : "package.json";
   const names = new Set(input.names);
-  if (!names.has(prefix + lockName) || !names.has(prefix + "package.json"))
+  if (!names.has(prefix + lockName) || !names.has(prefix + manifestPath))
     throw new Error("Verrou absent des sources à publier.");
   const db = database();
   await db.initialize(
@@ -76,6 +79,7 @@ export async function publishNpmProposal(input: Publication, provider = hosts) {
     if (active !== id) throw new Error("Le déploiement actif diffère du déploiement envoyé.");
     if (target.url) await provider.health(target.url);
     await provider.remember(target, id, input.commit, lockName, node, best);
+    if (workspace) await (await import("./shared-lock")).saveSharedLock(target.id, { ...workspace, deployment: id, lockHash: hash(best.lock) });
     return { status: "publiée", deploymentId: id, lockHash: hash(best.lock) };
   }
   const existing = await receipt();
@@ -100,17 +104,18 @@ export async function publishNpmProposal(input: Publication, provider = hosts) {
     }
   }
 
-  const check = `printf '%s\\n' '${hash(best.manifest)}  package.json' '${hash(best.lock)}  ${lockName}' | sha256sum -c -`;
+  const check = `printf '%s\\n' '${hash(best.manifest)}  ${manifestPath}' '${hash(best.lock)}  ${lockName}' | sha256sum -c -`;
   const pnpm = lockName === "pnpm-lock.yaml";
   if (pnpm && (target.provider !== "railway" || !/^\d+\.\d+\.\d+$/.test(input.pnpmVersion ?? "")))
     throw new Error("Gestionnaire pnpm non confirmé pour la publication.");
   const installCommand = pnpm
     ? `npx --yes --package=pnpm@${input.pnpmVersion} -- pnpm install --prod=false --frozen-lockfile --strict-peer-dependencies`
     : "npm ci --strict-peer-deps --legacy-peer-deps=false --engine-strict --include=dev --include=optional --include=peer --no-audit --no-fund";
-  const install = check + " && " + installCommand + " && " + check;
-  await writeFile(join(folder, "package.json"), best.manifest);
+  const cd = workspace && target.provider === "vercel" ? "cd " + workspace.member.split("/").map(() => "..").join("/") + " && " : "";
+  const install = cd + check + " && " + installCommand + " && " + check;
+  await writeFile(join(folder, manifestPath), best.manifest);
   await writeFile(join(folder, lockName), best.lock);
-  if (target.provider === "railway") {
+  if (target.provider === "railway" && !workspace) {
     if (!target.environmentId || names.has(".railwayignore") || names.has(prefix + ".railwayignore"))
       throw new Error("Le périmètre de l’envoi Railway doit être confirmé.");
     if (names.has(prefix + "Dockerfile")) {
@@ -151,10 +156,9 @@ export async function publishNpmProposal(input: Publication, provider = hosts) {
       names.add(prefix + "railpack.json");
     }
   }
-  if (
-    (await provider.preflight(target, node, undefined, undefined, input.previousArchive ? previousId : undefined)) !==
-    previousId
-  )
+  const currentId = workspace ? (await (await import("./shared-lock-preflight")).sharedLockHost(target, input.commit, input.previousArchive ? previousId : undefined)).deployment
+    : await provider.preflight(target, node, undefined, undefined, input.previousArchive ? previousId : undefined);
+  if (currentId !== previousId)
     throw new Error("La production a changé depuis la récolte.");
   const requestId = randomUUID();
   const claim = existing
