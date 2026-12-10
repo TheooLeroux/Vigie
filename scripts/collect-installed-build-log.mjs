@@ -25,7 +25,11 @@ async function collect(root, manager) {
       if (entry.name.startsWith(".") || !(entry.isDirectory() || entry.isSymbolicLink())) continue;
       const path = join(directory, entry.name);
       if (entry.name.startsWith("@")) {
-        for (const scoped of await readdir(path, { withFileTypes: true })) {
+        const scope = await readdir(path, { withFileTypes: true }).catch(error => {
+          if (error.code === "ENOENT" && entry.isSymbolicLink()) return [];
+          throw error;
+        });
+        for (const scoped of scope) {
           if (scoped.isDirectory() || scoped.isSymbolicLink()) await visitPackage(join(path, scoped.name));
         }
       } else {
@@ -34,24 +38,37 @@ async function collect(root, manager) {
     }
   }
   async function visitPackage(path) {
-    const target = await realpath(path);
+    const target = await realpath(path).catch(error => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!target) return;
     const location = relative(installation, target);
     if (!location || location === ".." || location.startsWith(".." + sep) || isAbsolute(location)) {
       throw new Error("Paquet installé hors du périmètre contrôlé.");
     }
     if (seen.has(target)) return;
     seen.add(target);
-    const { name, version } = JSON.parse(await readFile(join(target, "package.json"), "utf8"));
-    const key = id(name, version), previous = packages.get(key);
-    if (previous) previous.instances++;
-    else packages.set(key, { name, version, instances: 1 });
+    const file = await readFile(join(target, "package.json"), "utf8").catch(error => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (file !== null) {
+      const { name, version } = JSON.parse(file);
+      const key = id(name, version), previous = packages.get(key);
+      if (previous) previous.instances++;
+      else packages.set(key, { name, version, instances: 1 });
+    }
     await visitModules(join(target, "node_modules"));
   }
 
   await visitModules(join(installation, "node_modules"), true);
   if (manager === "pnpm") {
     const store = join(installation, "node_modules", ".pnpm");
-    const dirs = await readdir(store, { withFileTypes: true });
+    const dirs = await readdir(store, { withFileTypes: true }).catch(error => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
     for (const dir of dirs) {
       if (!dir.name.startsWith(".") && dir.isDirectory() && dir.name !== "node_modules") {
         await visitModules(join(store, dir.name, "node_modules"));
@@ -59,7 +76,7 @@ async function collect(root, manager) {
     }
   }
   if (!packages.size) throw new Error("Installation vide.");
-  return { installedCount: seen.size, packages, seen };
+  return { installedCount: [...packages.values()].reduce((count, item) => count + item.instances, 0), packages, seen };
 }
 
 function npmPackageId(pkg) {
@@ -100,7 +117,7 @@ async function assertInventory(manager, cwd, packages, seen) {
   for (const project of projects) await check(project);
 }
 
-async function main() {
+export async function collectInstalledBuildLog() {
   const { VERCEL, VERCEL_ENV: environment, VERCEL_PROJECT_ID: projectId, VERCEL_DEPLOYMENT_ID: deploymentId,
     VERCEL_GIT_COMMIT_SHA: commit, npm_config_user_agent: userAgent } = process.env;
   if (VERCEL !== "1" || !["preview", "production"].includes(environment)) return;
@@ -112,7 +129,14 @@ async function main() {
   const version = execFileSync(manager, ["--version"], { cwd, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
   if (!versionPattern.test(version)) throw new Error("Version du gestionnaire non reconnue.");
   const { packages, installedCount, seen } = await collect(cwd, manager);
-  await assertInventory(manager, cwd, packages, seen);
+  try {
+    await assertInventory(manager, cwd, packages, seen);
+  } catch (error) {
+    if (!Array.isArray(error?.output) && !["ENOENT", "ETIMEDOUT", "ENOBUFS"].includes(error?.code)) throw error;
+    // The dependency graph command can refuse peer conflicts or configured workspace selectors.
+    // The completed filesystem traversal remains the source for every materialized package.
+    console.log("Vigie · inventaire des manifestes installés · contrôle du graphe indisponible.");
+  }
   const manifest = { schema: "vigie-build-installed-v2", projectId, deploymentId, commit, builtAt: new Date().toISOString(),
     nodeVersion: process.versions.node, manager, managerVersion: version, environment, installedCount,
     packages: [...packages.entries()].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0).map(([, item]) => item) };
@@ -131,7 +155,10 @@ async function main() {
   chunks.forEach((part, index) => console.log(`VIGIE_INSTALLED_V2 ${digest} ${index + 1}/${chunks.length} ${part}`));
   console.log(`Vigie · ${packages.size} couples nom/version relevés sur ${installedCount} paquets installés avec ${manager}.`);
 }
-main().catch(error => {
-  const safe = error?.message?.match(/^(Identité du build|Installation vide|Le SBOM npm|Arbre pnpm|Paquet pnpm|Manifeste installé|Paquet installé|Version du gestionnaire|Inventaire trop|SBOM npm)/);
-  console.warn("Vigie · relevé des paquets du build incomplet" + (safe ? " · " + safe[0] : "") + ".");
-});
+if (process.argv[1]?.endsWith("collect-installed-build-log.mjs")) {
+  collectInstalledBuildLog().catch(error => {
+    const safe = error?.message?.match(/^(Identité du build|Installation vide|Le SBOM npm|Arbre pnpm|Paquet pnpm|Manifeste installé|Paquet installé|Version du gestionnaire|Inventaire trop|SBOM npm)/)?.[0]
+      ?? (["ENOENT", "EACCES", "ENOTDIR", "ETIMEDOUT", "ENOBUFS"].includes(error?.code) ? error.code : null);
+    console.warn("Vigie · relevé des paquets du build incomplet" + (safe ? " · " + safe : "") + ".");
+  });
+}

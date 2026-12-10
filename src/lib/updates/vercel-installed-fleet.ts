@@ -40,7 +40,8 @@ export async function nextInstalledApi(target: NextInstalledTarget, callback: (a
       await response.body?.cancel().catch(() => undefined);
       throw new ApiError("Opération Vercel non confirmée.", response.status);
     }
-    return response.json();
+    const payload = await response.text();
+    return payload ? JSON.parse(payload) : null;
   }));
 }
 

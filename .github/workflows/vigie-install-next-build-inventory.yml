@@ -9,7 +9,7 @@ on:
         type: choice
         options: [prepare, publish]
       selection:
-        description: Nom du projet ou all
+        description: Nom du projet, retry ou all
         required: true
         type: string
         default: all

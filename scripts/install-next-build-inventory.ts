@@ -1,21 +1,37 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { z } from "zod";
 import { ApiError } from "../src/lib/http";
 import { postgresPool } from "../src/lib/storage";
 import { githubRequest, githubUpdateToken, repositoryAllowed } from "../src/lib/updates/github";
 import { mapConcurrent } from "../src/lib/updates/planning";
+import { submitProductionBuild } from "../src/lib/updates/preview-provider";
 import { readInstalledBuildLog } from "../src/lib/updates/vercel-installed-build-log";
 import { nextInstalledApi, nextInstalledDeployment, nextInstalledLogs, nextInstalledProduction } from "../src/lib/updates/vercel-installed-fleet";
 import { installedDeployment } from "../src/lib/vercel-installed-packages";
 import { nextInstalledTargets, type NextInstalledTarget } from "../src/lib/vercel-installed-targets";
+import { dependencyBundle } from "./vercel-dependency-bundle";
 
-const branch = "vigie/installed-build-v2";
+const targeted = ["3dquote", "eurochannel-site", "la-toile-de-valery-v2", "morne-a-leau", "reborn-projets-test"];
+const productionValidation = new Set(["la-toile-de-valery-v2", "reborn-projets-test"]);
 const collector = "scripts/collect-installed-build-log.mjs";
 const phase = process.env.VIGIE_INSTALLED_PHASE;
 const selected = process.env.VIGIE_INSTALLED_SELECTION?.trim() || "all";
 const blob = (raw: string) => createHash("sha1").update("blob " + Buffer.byteLength(raw) + "\0").update(raw).digest("hex");
 function assert(condition: unknown, reason: string): asserts condition { if (!condition) throw new Error(reason); }
 const sha = installedDeployment.shape.commit;
+const deploymentId = installedDeployment.shape.deploymentId;
+
+function lockDigest(events: unknown) {
+  const event = z.object({ text: z.string().optional(), payload: z.object({ text: z.string().optional() }).optional() });
+  if (!Array.isArray(events)) return;
+  for (const raw of events) {
+    const parsed = event.safeParse(raw);
+    if (!parsed.success) continue;
+    const hash = /^VIGIE_NPM_LOCK ([a-f0-9]{64})$/.exec((parsed.data.text ?? parsed.data.payload?.text ?? "").trim());
+    if (hash) return hash[1];
+  }
+}
 
 async function install(target: NextInstalledTarget, source: string) {
   try {
@@ -23,14 +39,12 @@ async function install(target: NextInstalledTarget, source: string) {
       const current = await nextInstalledProduction(target, api);
       const project = current.project;
       const actual = current.deployment.projectSettings;
+      const branch = targeted.includes(target.name) ? "vigie/installed-build-v2-retry" : "vigie/installed-build-v2";
       assert(!project.rootDirectory && !actual?.rootDirectory, "Racine de build Vercel inattendue.");
       if (target.name === "3dquote") {
-        if (phase === "prepare") {
-          console.log(JSON.stringify({ site: target.name, mode: "déploiement personnalisé conservé", deployment: current.deployment.id }));
-          return;
-        }
+        const activeLogs = await nextInstalledLogs(api, current.deployment.id);
         try {
-          const covered = readInstalledBuildLog(await nextInstalledLogs(api, current.deployment.id), current.expected, "production");
+          const covered = readInstalledBuildLog(activeLogs, current.expected, "production");
           console.log(JSON.stringify({ site: target.name, deployed: current.deployment.id, packages: covered.manifest.packages.length }));
           return;
         } catch (error) {
@@ -39,21 +53,29 @@ async function install(target: NextInstalledTarget, source: string) {
         const install = actual?.installCommand, build = actual?.buildCommand;
         assert(install === 'test "$VERCEL_ENV" = production && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs' &&
           build === 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build', "Commandes spécifiques de 3dquote différentes du déploiement vérifié.");
-        const revision = sha.parse(process.env.GITHUB_SHA);
-        const checksum = createHash("sha256").update(source).digest("hex");
-        const url = "https://raw.githubusercontent.com/TheooLeroux/Vigie/" + revision + "/" + collector;
-        const wrapped = [
-          'collector=$(mktemp --suffix=.mjs)',
-          'curl --fail --silent --show-error --max-time 15 ' + url + ' -o "$collector"',
-          'printf "%s  %s\\n" ' + checksum + ' "$collector" | sha256sum --check --status',
-          'node "$collector"',
-          build,
-        ].join(" && ");
-        const published = await api("/v13/deployments?forceNew=1", "POST", {
-          name: project.name, project: target.remoteId, deploymentId: current.deployment.id, target: "production",
-          withLatestCommit: false, projectSettings: { ...actual, framework: "nextjs", installCommand: install, buildCommand: wrapped },
-        });
-        console.log(JSON.stringify({ site: target.name, deployment: published.id, original: current.deployment.id, commit: current.expected.commit }));
+        const lock = lockDigest(activeLogs);
+        assert(lock, "Empreinte du verrou actif indisponible.");
+        const requestId = "installed-" + current.deployment.id;
+        const list = await api("/v6/deployments?projectId=" + target.remoteId + "&meta-vigieRequest=" + requestId + "&limit=6");
+        const candidate = list.deployments?.find((row: { target?: string }) => row.target === "production");
+        if (phase === "prepare") {
+          const id = candidate?.uid ?? await submitProductionBuild(
+            { projectId: target.remoteId, productionId: current.deployment.id, commit: current.expected.commit },
+            { name: project.name, repoId: target.repoId }, await dependencyBundle(), requestId, api, lock);
+          console.log(JSON.stringify({ site: target.name, staged: deploymentId.parse(id), base: current.deployment.id }));
+          return;
+        }
+        assert(candidate, "Build de production préparé introuvable.");
+        const staged = await nextInstalledDeployment(target, api, candidate.uid);
+        assert(staged.readyState === "READY" && staged.readySubstate === "STAGED" && staged.target === "production" &&
+          staged.gitSource.sha === current.expected.commit, "Build de production préparé indisponible (" + staged.readyState + ").");
+        const logs = await nextInstalledLogs(api, staged.id);
+        assert(lockDigest(logs) === lock, "Le build préparé a résolu un verrou différent.");
+        const proof = readInstalledBuildLog(logs, { ...current.expected, deploymentId: staged.id }, "production");
+        const still = await nextInstalledProduction(target, api);
+        assert(still.deployment.id === current.deployment.id, "Déploiement actif modifié.");
+        await api("/v10/projects/" + target.remoteId + "/promote/" + staged.id, "POST", {});
+        console.log(JSON.stringify({ site: target.name, deployed: staged.id, packages: proof.manifest.packages.length }));
         return;
       }
 
@@ -89,7 +111,7 @@ async function install(target: NextInstalledTarget, source: string) {
       const script = command ? /^(?:npm|pnpm) run ([\w:-]+)$/.exec(command)?.[1] : "build";
       assert(script, "Commande de build Vercel non reconnue.");
       const original = JSON.parse(raw).scripts?.[script];
-      const wrapped = `node ${collector} && (${original})`;
+      const wrapped = targeted.includes(target.name) ? `(${original}) && node ${collector}` : `node ${collector} && (${original})`;
       assert(typeof original === "string" && original.trim() && !original.includes(collector), "Build déjà instrumenté ou commande absente.");
       const matches = [...raw.matchAll(/("([\w:-]+)"\s*:\s*)("(?:\\.|[^"\\])*")/g)].filter(m => m[2] === script && JSON.parse(m[3]) === original);
       assert(matches.length === 1, "Script npm de build ambigu.");
@@ -118,20 +140,34 @@ async function install(target: NextInstalledTarget, source: string) {
       assert(diff.ahead_by === 1 && diff.behind_by === 0 && diff.commits?.[0]?.parents?.[0]?.sha === base &&
         diff.files?.length === files.length && files.every(([filename, value]) => diff.files.some((f: { filename: string; sha: string }) =>
           f.filename === filename && f.sha === blob(value))), "La branche contient d’autres changements.");
-      if (phase === "prepare") {
+      const production = productionValidation.has(target.name);
+      if (phase === "prepare" && !production) {
         console.log(JSON.stringify({ site: target.name, previewCommit: head, base, repo: target.repository }));
         return;
       }
-      const listed = await api("/v6/deployments?projectId=" + target.remoteId + "&meta-githubCommitSha=" + head + "&limit=10");
+      const tag = "installed-" + head;
+      const filter = production ? "&meta-vigieInventory=" + tag : "&meta-githubCommitSha=" + head;
+      const listed = await api("/v6/deployments?projectId=" + target.remoteId + filter + "&limit=10");
+      if (phase === "prepare") {
+        const row = listed.deployments?.find((item: { target?: string }) => item.target === "production");
+        const id = row?.uid ?? (await api("/v13/deployments?forceNew=1", "POST", {
+          project: target.remoteId, name: project.name, target: "production", autoAssignCustomDomains: false,
+          gitSource: { type: "github", repoId: target.repoId, ref: productionBranch, sha: head },
+          meta: { vigieInventory: tag },
+        })).id;
+        console.log(JSON.stringify({ site: target.name, staged: deploymentId.parse(id), previewCommit: head, base }));
+        return;
+      }
       let preview;
       for (const candidate of listed.deployments ?? []) {
         const d = await nextInstalledDeployment(target, api, candidate.uid);
-        if (d.gitSource.sha === head && d.target !== "production" && d.readyState === "READY") { preview = d; break; }
+        if (d.gitSource.sha === head && d.readyState === "READY" &&
+          (production ? d.target === "production" && d.readySubstate === "STAGED" : d.target !== "production")) { preview = d; break; }
       }
-      assert(preview, "Aucun build Preview prêt pour le commit vérifié.");
+      assert(preview, "Aucun build de validation prêt pour le commit vérifié.");
       const proof = readInstalledBuildLog(await nextInstalledLogs(api, preview.id), {
         projectId: target.remoteId, deploymentId: preview.id, commit: head,
-      }, "preview");
+      }, production ? "production" : "preview");
       const still = await nextInstalledProduction(target, api);
       assert(still.deployment.id === current.deployment.id, "Déploiement actif modifié pendant la prévisualisation.");
       if (ref.protected) {
@@ -153,14 +189,15 @@ async function install(target: NextInstalledTarget, source: string) {
   } catch (e) {
     const message = e instanceof ApiError || e instanceof Error && !["ZodError", "TypeError"].includes(e.name)
       ? e.message.split("\n")[0].slice(0, 180) : "Métadonnées de build non reconnues.";
-    console.log(JSON.stringify({ site: target.name, error: message }));
+    console.log(JSON.stringify({ site: target.name, error: message, ...(e instanceof ApiError ? { status: e.status } : {}) }));
     return false;
   }
 }
 
 async function main() {
   assert(phase === "prepare" || phase === "publish", "Phase invalide.");
-  const targets = selected === "all" ? nextInstalledTargets : nextInstalledTargets.filter(target => target.name === selected);
+  const targets = selected === "all" ? nextInstalledTargets : nextInstalledTargets.filter(target =>
+    selected === "retry" ? targeted.includes(target.name) : target.name === selected);
   assert(targets.length > 0, "Projet hors périmètre.");
   const source = await readFile(new URL("./collect-installed-build-log.mjs", import.meta.url), "utf8");
   const results = await mapConcurrent([...targets], 3, target => install(target, source));

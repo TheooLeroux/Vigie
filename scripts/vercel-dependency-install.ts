@@ -11,6 +11,7 @@ import { checkPackageVersions } from "../src/lib/updates/advisories";
 import { buildSuspect } from "./vercel-dependency-diagnostic";
 import { npm, selectLock, strict } from "./vercel-dependency-lock";
 import { improveSecurity } from "./vercel-dependency-security";
+import { collectInstalledBuildLog } from "./collect-installed-build-log.mjs";
 
 const saved = "/tmp/vigie-dependency-state.json";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -184,8 +185,12 @@ async function build(state: State) {
   });
   for (const [name, version] of Object.entries(candidate.versions))
     console.log(`Vigie npm · ${name} · ${state.locked[name]} → ${version}`);
-  console.log("VIGIE_NPM_LOCK " + digest(readFileSync(state.file, "utf8")));
+  const finalLock = digest(readFileSync(state.file, "utf8"));
+  if (process.env.VIGIE_EXPECTED_NPM_LOCK && process.env.VIGIE_EXPECTED_NPM_LOCK !== finalLock)
+    throw new Error("Le verrou final diffère du déploiement actif.");
+  console.log("VIGIE_NPM_LOCK " + finalLock);
   console.log("VIGIE_NPM_OK");
+  await collectInstalledBuildLog().catch(() => console.warn("Vigie · relevé des paquets du build incomplet."));
 }
 async function run() {
   if (
