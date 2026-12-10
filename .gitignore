@@ -1,4 +1,5 @@
 generated/vercel-worker.b64
+generated/vercel-installed-packages.json*
 node_modules/
 .next/
 .data/

@@ -266,6 +266,12 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
           VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
+      - name: Vérifier les paquets installés par le build Vercel de Vigie
+        if: ${{ !cancelled() }}
+        run: node --import tsx scripts/vercel-installed-packages-worker.ts
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+          VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
   publish:
     needs: [fleet-availability, wordpress-observations, wordpress-security, observations, providers]
     if: ${{ !cancelled() && needs.fleet-availability.result != 'skipped' && inputs.project_id == '' }}

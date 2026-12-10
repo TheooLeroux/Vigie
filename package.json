@@ -6,7 +6,7 @@
     "dev": "next dev --hostname 127.0.0.1",
     "pretest": "tsx scripts/prepare-vercel-worker.ts",
     "predev": "tsx scripts/prepare-vercel-worker.ts",
-    "prebuild": "tsx scripts/prepare-vercel-worker.ts",
+    "prebuild": "tsx scripts/prepare-vercel-worker.ts && node scripts/collect-installed-packages.mjs",
     "build": "next build",
     "postbuild": "node scripts/collect-next-traces.mjs",
     "start": "next start --hostname 127.0.0.1",
