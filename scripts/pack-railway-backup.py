@@ -1,4 +1,4 @@
-"""Validate the application trees and checksum all three private payloads."""
+"""Validate the application trees and checksum their private backup payloads."""
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -10,10 +10,23 @@ from zipfile import ZipFile, ZIP_STORED
 def pack(folder, destination):
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     files = {}
-    requirements = {
-        "frontend": {"app/dist/index.html", "app/package.json", "assets/Caddyfile"},
-        "backend": {"app/build/bin/server.js", "app/package.json", "app/build/package.json"},
-    }
+    if manifest["format"] == "vigie.bilan-railway":
+        requirements = {
+            "frontend": {"app/dist/index.html", "app/package.json", "assets/Caddyfile"},
+            "backend": {"app/build/bin/server.js", "app/package.json", "app/build/package.json"},
+        }
+        other_files = ["database.dump"]
+    elif manifest["format"] == "vigie.francofil-railway":
+        requirements = {
+            "web": {"app/package.json", "app/apps/web/.output/server/index.mjs", "app/apps/web/.output/public/manifest.webmanifest",
+                    "app/apps/web/convex/schema.ts", "app/tools/backups/Dockerfile", "app/tools/backups/cli.mjs",
+                    "app/tools/backups/package-lock.json", "app/tools/backups/restore.mjs"},
+            "surveillance": {"app/surveillance.mjs"},
+            "backup-worker": {"app/cli.mjs", "app/package.json", "app/package-lock.json", "app/restore.mjs"},
+        }
+        other_files = ["convex-manifest.json", "convex.zip.age"]
+    else:
+        raise ValueError("Unknown backup format")
     for role, required in requirements.items():
         with tarfile.open(folder / (role + ".tar.gz"), "r|gz") as archive:
             for entry in archive:
@@ -26,11 +39,13 @@ def pack(folder, destination):
         if required:
             raise ValueError("Missing application entry point")
     with ZipFile(destination, "x", ZIP_STORED, allowZip64=True) as archive:
-        for name in ("frontend.tar.gz", "backend.tar.gz", "database.dump"):
+        for name in [*(role + ".tar.gz" for role in requirements), *other_files]:
             path = folder / name
             with path.open("rb") as stream:
                 files[name] = {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
             archive.write(path, name)
+        if manifest["format"] == "vigie.francofil-railway" and files["convex.zip.age"]["sha256"] != manifest["convex"]["encryptedSha256"]:
+            raise ValueError("Convex payload differs from the original manifest")
         archive.writestr("manifest.json", json.dumps({**manifest, "files": files}, ensure_ascii=False))
     with ZipFile(destination) as archive:
         for name, info in files.items():

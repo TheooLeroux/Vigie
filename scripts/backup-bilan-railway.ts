@@ -116,7 +116,7 @@ async function main() {
       environmentId: project.environmentId, capturedAt: started.toISOString(), frontend: initial.frontend, backend: initial.backend,
       database: { ...db, ...dump },
     }), { mode: 0o600 });
-    await runCommand("python3", ["scripts/pack-bilan-railway.py", folder, zip], { timeout: 15 * 60_000 });
+    await runCommand("python3", ["scripts/pack-railway-backup.py", folder, zip], { timeout: 15 * 60_000 });
     await assertPlatformBackupLink({ ...link, connectionId: target.connectionId });
     console.log("Archives validées et export vérifié pour " + dump.tableDataEntries + " tables ou partitions.");
   }, started);

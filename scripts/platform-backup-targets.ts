@@ -1,3 +1,4 @@
+import { convexTarget } from "../src/lib/convex-monitor";
 import { railwayPostgresTarget } from "../src/lib/railway-postgres-monitor";
 
 export const nesRailway = {
@@ -21,5 +22,12 @@ export const bilanRailway = {
   entry: "scripts/backup-bilan-railway.ts",
 } as const;
 
-export const platformBackupTargets = [nesRailway, vigieVercel, bilanRailway];
+export const francofilRailway = {
+  provider: "railway",
+  remoteId: convexTarget.railwayProjectId,
+  projectId: convexTarget.projectId,
+  entry: "scripts/backup-francofil-railway.ts",
+} as const;
+
+export const platformBackupTargets = [nesRailway, vigieVercel, bilanRailway, francofilRailway];
 export type PlatformBackupTarget = { provider: "railway" | "vercel"; remoteId: string; projectId: string };

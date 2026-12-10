@@ -45,6 +45,14 @@ Le workflow `Vigie backups · Mon bilan Prévention` récupère `/app` sur les d
 
 Le worker vérifie que la variable `DATABASE_URL` du backend référence le service `Postgres` suivi par Vigie. Il exporte la base désignée par cette URL et inscrit ses identifiants Railway dans le manifeste. Le volume `Postgres-4DcU` est exclu. Le contrôle quotidien de la copie hebdomadaire s’exécute à 4 h 13 (Paris) lorsque `VIGIE_BACKUP_LINKED_BILAN=1`. Le même workflow permet une reprise manuelle.
 
+## Francofil App sur Railway
+
+Le workflow `Vigie backups · Francofil App` lit le répertoire `/app` de chacun des trois services de production. Il attend un passage naturel de `francofil-backups` pour copier ce conteneur éphémère. Le ZIP contient `web.tar.gz`, `surveillance.tar.gz`, `backup-worker.tar.gz` et leurs identifiants de déploiement. Les variables injectées au démarrage restent à configurer chez l’hébergeur.
+
+Vigie récupère le dernier manifeste d’export terminé sur le stockage primaire de Francofil, puis vérifie le déploiement Convex, le destinataire age, la fraîcheur (deux heures maximum), la taille et l’empreinte SHA-256 du fichier chiffré. En cas d’échec, il essaie le stockage secondaire avec les mêmes contrôles. Le ZIP conserve `convex.zip.age` et `convex-manifest.json` dans leur format d’origine. La restauration Convex nécessite la clé privée age conservée par Francofil.
+
+Le contrôle quotidien du créneau hebdomadaire est programmé à 4 h 43 (Paris) lorsque `VIGIE_BACKUP_LINKED_FRANCOFIL=1`. Le workflow accepte aussi les lancements manuels.
+
 ## Vigie sur Vercel
 
 Le ZIP contient les sources du commit réellement servi en production et un export logique de la base PostgreSQL Neon. La sonde Vercel signée confirme le déploiement et l’identité de la base avant et après la collecte. Le worker lit le dump en entier sans connexion à une cible avant de publier le ZIP dans R2.
