@@ -5,16 +5,17 @@ import { readRailwayRuntimeNpm } from "../railway-version-observations";
 import { packageAdvisories, packageIdentity } from "./advisories";
 import { queryKnownPackages, type BrowserPackage } from "./browser-dependencies";
 import { npmDependencyUsage } from "./dependency-usage";
-import { activeNpmReleaseSource } from "./npm-release-source";
+import { activeNpmReleaseSource, collectNpmReleaseBuild } from "./npm-release-source";
 import { mapConcurrent } from "./planning";
 import { mergeComponentFindings, securityCheck } from "./security";
 import { scanSourceSnapshot } from "./source-snapshot";
 import type { UpdateTarget } from "./types";
 
 const readers = { release: activeNpmReleaseSource, runtime: readRailwayRuntimeNpm, scan: scanSourceSnapshot,
-  advisories: packageAdvisories, details: queryKnownPackages };
+  advisories: packageAdvisories, details: queryKnownPackages, build: collectNpmReleaseBuild };
+type PublicationReaders = Omit<typeof readers, "build"> & Partial<Pick<typeof readers, "build">>;
 
-export async function scanRailwayPublication(target: UpdateTarget, publication: RailwayPublication, read = readers): Promise<
+export async function scanRailwayPublication(target: UpdateTarget, publication: RailwayPublication, read: PublicationReaders = readers): Promise<
   Pick<AutomaticControl, "checks" | "updates" | "warnings" | "securityCoverage" | "coverage">
 > {
   const { deploymentId } = publication;
@@ -29,20 +30,26 @@ export async function scanRailwayPublication(target: UpdateTarget, publication: 
   const installed = runtime?.length && runtime.length <= 5000 && runtime.every(pkg => valid(pkg.version) &&
     /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(pkg.name))
     ? [...new Map(runtime.map(({ name, version }) => [packageIdentity({ name, version }), { name, version, origin: "Conteneur Railway actif" }])).values()] : [];
-  if (installed.length) {
-    const matches = (await read.advisories(installed)).filter(item => item.ids.length);
+  const build = !installed.length && release.buildRequestId
+    ? await read.build?.(target, deploymentId, publication.imageDigest).catch(() => undefined) : undefined;
+  const buildPackages = build?.manifest.packages.map(({ name, version }) => ({ name, version, origin: "Installation du build Railway" }));
+  const packages = buildPackages ?? installed;
+  if (packages.length) {
+    const matches = (await read.advisories(packages)).filter(item => item.ids.length);
     const batches: BrowserPackage[][] = [];
     for (let offset = 0; offset < matches.length; offset += 250) {
       batches.push(matches.slice(offset, offset + 250).map(({ name, version }) => ({ name, version, origin: target.root })));
     }
     const findings = mergeComponentFindings((await mapConcurrent(batches, 2, batch => read.details(batch))).flat().map(finding => ({
-      ...finding, scope: target.root,
+      ...finding, scope: target.root, usage: build ? "unknown" as const : "runtime" as const,
     })));
     await verifiedRelease();
-    const limitations = ["Périmètre npm du conteneur actif. Les paquets système et les dépendances réservées au build demandent un contrôle séparé."];
-    return { checks: [securityCheck("OSV", "before", "Paquets npm du conteneur Railway actif", findings)], updates: [], warnings: limitations,
-      securityCoverage: { scope: "dependencies", source: "railway", railwayNpm: "runtime", deploymentId,
-        packages: installed.length, inventory: installed.slice(0, 2000), limitations } };
+    const limitations = [build
+      ? "Périmètre npm installé pendant le build. Les paquets système de l’image et le contenu du livrable restent à vérifier séparément."
+      : "Périmètre npm du conteneur actif. Les paquets système et les dépendances réservées au build demandent un contrôle séparé."];
+    return { checks: [securityCheck("OSV", "before", build ? "Paquets npm installés lors du build Railway" : "Paquets npm du conteneur Railway actif", findings)], updates: [], warnings: limitations,
+      securityCoverage: { scope: "dependencies", source: "railway", railwayNpm: build ? "build" : "runtime", deploymentId,
+        packages: packages.length, inventory: packages.slice(0, 2000), limitations } };
   }
 
   if (!["package-lock.json", "npm-shrinkwrap.json"].includes(release.lockName) || target.sharedLock)

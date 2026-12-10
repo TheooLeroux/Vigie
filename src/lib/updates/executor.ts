@@ -843,6 +843,8 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
             if (report.publication.databaseChecks) (results[0].checks ??= []).push(...report.publication.databaseChecks);
             results[0].stage = "completed";
             results[0].message = report.publication.deploymentId ? "Versions npm validées et actives en production." : "Aucune amélioration supplémentaire validée.";
+            const build = report.publication.npmBuild;
+            if (build) results[0].message += ` Le build a enregistré ${build.versions} couples nom/version npm avec Node.js ${build.nodeVersion}.`;
             if (report.remaining?.length) results[0].warnings.push(`${report.remaining.length} alerte(s) résiduelle(s) sur le verrou validé.`);
           } else if (targets[0].mode === "image") await executeImage(run, targets[0], results[0], progress);
           else {

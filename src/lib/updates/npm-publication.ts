@@ -13,7 +13,8 @@ import {
   waitForDeployment,
 } from "./providers";
 import type { UpdateTarget } from "./types";
-import { saveNpmReleaseSource } from "./npm-release-source";
+import { collectNpmReleaseBuild, saveNpmReleaseSource } from "./npm-release-source";
+import { railwayNpmBuildCommand } from "./railway-build-inventory";
 import { DatabaseCheckError, projectDatabaseCheck } from "./database-check";
 import type { UpdateCheck } from "./types";
 
@@ -41,10 +42,12 @@ const hosts = {
   health: checkPublicSite,
   find: findSubmittedArchive,
   remember: saveNpmReleaseSource,
+  collectBuild: collectNpmReleaseBuild,
 };
+type PublicationProviders = Omit<typeof hosts, "collectBuild"> & Partial<Pick<typeof hosts, "collectBuild">>;
 
 // source is the private directory extracted by update-archive.py. The app checkout is never writable here.
-export async function publishNpmProposal(input: Publication, provider = hosts, checkDatabase = projectDatabaseCheck) {
+export async function publishNpmProposal(input: Publication, provider: PublicationProviders = hosts, checkDatabase = projectDatabaseCheck) {
   const { target, previousId, source, node, best, initial, lockName, journal } = input;
   if (target.provider !== "vercel" && target.provider !== "railway")
     throw new Error("Cette cible ne déploie pas de service npm.");
@@ -56,6 +59,7 @@ export async function publishNpmProposal(input: Publication, provider = hosts, c
   if (!proof || fingerprint(proof) !== candidate)
     throw new Error("La combinaison doit avoir passé les contrôles du projet.");
   const workspace = input.workspace;
+  const captureBuild = target.provider === "railway" && !workspace && lockName !== "pnpm-lock.yaml";
   const folder = workspace ? source : join(source, target.root);
   const prefix = !workspace && target.root ? target.root + "/" : "";
   const manifestPath = workspace ? workspace.member + "/package.json" : "package.json";
@@ -89,9 +93,12 @@ export async function publishNpmProposal(input: Publication, provider = hosts, c
     if (active !== id) throw new Error("Le déploiement actif diffère du déploiement envoyé.");
     await databaseGate("after", id);
     if (target.url) await provider.health(target.url);
-    await provider.remember(target, id, input.commit, lockName, node, best);
+    await provider.remember(target, id, input.commit, lockName, node, best, captureBuild ? requestId : undefined);
+    const inventory = captureBuild ? await provider.collectBuild?.(target, id).catch(() => undefined) : undefined;
     if (workspace) await (await import("./shared-lock")).saveSharedLock(target.id, { ...workspace, deployment: id, lockHash: hash(best.lock) });
-    return { status: "publiée", deploymentId: id, lockHash: hash(best.lock), ...(databaseChecks.length ? { databaseChecks } : {}) };
+    return { status: "publiée", deploymentId: id, lockHash: hash(best.lock),
+      ...(inventory && { npmBuild: { versions: inventory.manifest.packages.length, installedCount: inventory.manifest.installedCount, nodeVersion: inventory.manifest.nodeVersion } }),
+      ...(databaseChecks.length ? { databaseChecks } : {}) };
   }
   const existing = await receipt();
   if (existing) {
@@ -115,6 +122,7 @@ export async function publishNpmProposal(input: Publication, provider = hosts, c
     }
   }
 
+  const requestId = randomUUID();
   const check = `printf '%s\\n' '${hash(best.manifest)}  ${manifestPath}' '${hash(best.lock)}  ${lockName}' | sha256sum -c -`;
   const pnpm = lockName === "pnpm-lock.yaml";
   if (pnpm && (target.provider !== "railway" || !/^\d+\.\d+\.\d+$/.test(input.pnpmVersion ?? "")))
@@ -134,10 +142,12 @@ export async function publishNpmProposal(input: Publication, provider = hosts, c
       const path = join(folder, "Dockerfile");
       const original = await readFile(path, "utf8");
       const directCi = /^([ \t]*RUN[ \t]+)npm ci(?:[ \t]+--(?:no-audit|no-fund))*[ \t]*\r?$/gim;
-      if (!directCi.test(original)) throw new Error("Le Dockerfile doit installer les versions du verrou avec npm ci.");
+      const installs = [...original.matchAll(directCi)].length;
+      if (!installs) throw new Error("Le Dockerfile doit installer les versions du verrou avec npm ci.");
+      const observe = captureBuild && installs === 1 ? " && " + await railwayNpmBuildCommand(requestId, lockName) : "";
       await writeFile(
         path,
-        original.replace(directCi, (_line, run) => run + install)
+        original.replace(directCi, (_line, run) => run + install + observe)
       );
     } else {
       if (target.builder !== "RAILPACK") throw new Error("Configuration de construction Railway inconnue.");
@@ -161,6 +171,7 @@ export async function publishNpmProposal(input: Publication, provider = hosts, c
           "sha256sum -c " + checksumFile,
           installCommand,
           "sha256sum -c " + checksumFile,
+          ...(captureBuild ? [await railwayNpmBuildCommand(requestId, lockName)] : []),
         ],
       };
       await writeFile(path, JSON.stringify(config));
@@ -172,7 +183,6 @@ export async function publishNpmProposal(input: Publication, provider = hosts, c
   if (currentId !== previousId)
     throw new Error("La production a changé depuis la récolte.");
   await databaseGate("before", previousId);
-  const requestId = randomUUID();
   const claim = existing
     ? await db
         .prepare(

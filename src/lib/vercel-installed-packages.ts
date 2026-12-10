@@ -11,7 +11,7 @@ export const installedKey = (remoteId: string) => "vercel:installed-packages:1:"
 export const installedReportKey = installedKey(vigieInstalledTarget.remoteId);
 export const installedRoute = "/api/maintenance/installed-packages";
 export const maxInstalledBytes = 512_000;
-const semver = /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/i;
+export const installedVersion = z.string().regex(/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/i).max(128);
 export const installedDeployment = z.object({
   projectId: z.string().regex(/^prj_[\w]+$/).max(100),
   deploymentId: z.string().regex(/^dpl_[\w]+$/).max(100),
@@ -19,26 +19,26 @@ export const installedDeployment = z.object({
 }).strict();
 export const installedDigest = z.string().regex(/^[a-f0-9]{64}$/);
 export const installedChallenge = installedDeployment.extend({ nonce: installedDigest }).strict();
-const installedInventory = installedDeployment.extend({
+export const installedInventory = z.object({
   builtAt: z.iso.datetime(),
-  nodeVersion: z.string().regex(semver).max(128),
+  nodeVersion: installedVersion,
   installedCount: z.number().int().positive(),
   packages: z.array(z.object({
     name: z.string().regex(/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i).max(214),
-    version: z.string().regex(semver).max(128),
+    version: installedVersion,
     instances: z.number().int().positive(),
   }).strict()).min(1).max(5000),
 }).strict();
-const countsMatch = (value: z.infer<typeof installedInventory>) =>
+export const installedCountsMatch = (value: z.infer<typeof installedInventory>) =>
   value.installedCount === value.packages.reduce((count, item) => count + item.instances, 0) &&
   value.packages.length === new Set(value.packages.map(item => `${item.name}@${item.version}`)).size;
-export const installedManifest = installedInventory.extend({
-  schema: z.literal("vigie-npm-installed-v1"), npmVersion: z.string().regex(semver).max(128),
-}).strict().refine(countsMatch, "Inventaire npm incohérent.");
-export const installedBuildManifest = installedInventory.extend({
-  schema: z.literal("vigie-build-installed-v2"), manager: z.enum(["npm", "pnpm"]),
-  managerVersion: z.string().regex(semver).max(128), environment: z.enum(["production", "preview"]),
-}).strict().refine(countsMatch, "Inventaire du build incohérent.");
+export const installedManifest = installedDeployment.extend({
+  ...installedInventory.shape, schema: z.literal("vigie-npm-installed-v1"), npmVersion: installedVersion,
+}).strict().refine(installedCountsMatch, "Inventaire npm incohérent.");
+export const installedBuildManifest = installedDeployment.extend({
+  ...installedInventory.shape, schema: z.literal("vigie-build-installed-v2"), manager: z.enum(["npm", "pnpm"]),
+  managerVersion: installedVersion, environment: z.enum(["production", "preview"]),
+}).strict().refine(installedCountsMatch, "Inventaire du build incohérent.");
 export type InstalledDeployment = z.infer<typeof installedDeployment>;
 export type InstalledManifest = z.infer<typeof installedManifest>;
 export type InstalledReport = {

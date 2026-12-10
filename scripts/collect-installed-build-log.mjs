@@ -117,15 +117,7 @@ async function assertInventory(manager, cwd, packages, seen) {
   for (const project of projects) await check(project);
 }
 
-export async function collectInstalledBuildLog() {
-  const { VERCEL, VERCEL_ENV: environment, VERCEL_PROJECT_ID: projectId, VERCEL_DEPLOYMENT_ID: deploymentId,
-    VERCEL_GIT_COMMIT_SHA: commit, npm_config_user_agent: userAgent } = process.env;
-  if (VERCEL !== "1" || !["preview", "production"].includes(environment)) return;
-  if (!/^prj_[\w]+$/.test(projectId ?? "") || !/^dpl_[\w]+$/.test(deploymentId ?? "") || !/^[a-f0-9]{40}$/.test(commit ?? "")) {
-    throw new Error("Identité du build Vercel indisponible.");
-  }
-  const cwd = resolve(".");
-  const manager = userAgent?.startsWith("pnpm/") || await realpath(join(cwd, "node_modules", ".pnpm")).then(() => true).catch(() => false) ? "pnpm" : "npm";
+async function installedInventory(cwd, manager) {
   const version = execFileSync(manager, ["--version"], { cwd, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
   if (!versionPattern.test(version)) throw new Error("Version du gestionnaire non reconnue.");
   const { packages, installedCount, seen } = await collect(cwd, manager);
@@ -137,23 +129,45 @@ export async function collectInstalledBuildLog() {
     // The completed filesystem traversal remains the source for every materialized package.
     console.log("Vigie · inventaire des manifestes installés · contrôle du graphe indisponible.");
   }
-  const manifest = { schema: "vigie-build-installed-v2", projectId, deploymentId, commit, builtAt: new Date().toISOString(),
-    nodeVersion: process.versions.node, manager, managerVersion: version, environment, installedCount,
+  return { builtAt: new Date().toISOString(), nodeVersion: process.versions.node, manager, managerVersion: version, installedCount,
     packages: [...packages.entries()].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0).map(([, item]) => item) };
+}
+
+function writeBuildLog(manifest, key = recipient) {
   const compressed = gzipSync(JSON.stringify(manifest));
   if (compressed.length > 60_000 || manifest.packages.length > 5000) throw new Error("Inventaire trop volumineux.");
   const salt = randomBytes(12);
   const { publicKey, privateKey } = generateKeyPairSync("x25519");
-  const shared = diffieHellman({ privateKey, publicKey: createPublicKey({ key: Buffer.from(recipient, "base64"), type: "spki", format: "der" }) });
-  const key = Buffer.from(hkdfSync("sha256", shared, salt, context, 32));
-  const cipher = createCipheriv("aes-256-gcm", key, salt);
+  const shared = diffieHellman({ privateKey, publicKey: createPublicKey({ key: Buffer.from(key, "base64"), type: "spki", format: "der" }) });
+  const encryptionKey = Buffer.from(hkdfSync("sha256", shared, salt, context, 32));
+  const cipher = createCipheriv("aes-256-gcm", encryptionKey, salt);
   cipher.setAAD(context);
   const sealed = Buffer.concat([publicKey.export({ type: "spki", format: "der" }), salt,
     cipher.update(compressed), cipher.final(), cipher.getAuthTag()]).toString("base64url");
   const digest = createHash("sha256").update(sealed).digest("hex");
   const chunks = sealed.match(/.{1,900}/g);
   chunks.forEach((part, index) => console.log(`VIGIE_INSTALLED_V2 ${digest} ${index + 1}/${chunks.length} ${part}`));
-  console.log(`Vigie · ${packages.size} couples nom/version relevés sur ${installedCount} paquets installés avec ${manager}.`);
+  console.log(`Vigie · ${manifest.packages.length} couples nom/version relevés sur ${manifest.installedCount} paquets installés avec ${manifest.manager}.`);
+}
+
+export async function collectInstalledBuildLog() {
+  const { VERCEL, VERCEL_ENV: environment, VERCEL_PROJECT_ID: projectId, VERCEL_DEPLOYMENT_ID: deploymentId,
+    VERCEL_GIT_COMMIT_SHA: commit, npm_config_user_agent: userAgent } = process.env;
+  if (VERCEL !== "1" || !["preview", "production"].includes(environment)) return;
+  if (!/^prj_[\w]+$/.test(projectId ?? "") || !/^dpl_[\w]+$/.test(deploymentId ?? "") || !/^[a-f0-9]{40}$/.test(commit ?? "")) {
+    throw new Error("Identité du build Vercel indisponible.");
+  }
+  const cwd = resolve(".");
+  const manager = userAgent?.startsWith("pnpm/") || await realpath(join(cwd, "node_modules", ".pnpm")).then(() => true).catch(() => false) ? "pnpm" : "npm";
+  writeBuildLog({ schema: "vigie-build-installed-v2", projectId, deploymentId, commit, environment, ...await installedInventory(cwd, manager) });
+}
+
+export async function collectRailwayInstalledBuildLog(requestId, lockName, key) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestId) ||
+      !["package-lock.json", "npm-shrinkwrap.json"].includes(lockName)) throw new Error("Publication Railway non identifiée.");
+  const cwd = resolve(".");
+  const lockHash = createHash("sha256").update(await readFile(join(cwd, lockName))).digest("hex");
+  writeBuildLog({ schema: "vigie-railway-installed-v1", requestId, lockHash, ...await installedInventory(cwd, "npm") }, key);
 }
 // The dedicated npm update worker calls the export once, after all installations and tests.
 if (process.argv[1]?.endsWith("collect-installed-build-log.mjs") && !process.env.VIGIE_NPM_WORKER) {
