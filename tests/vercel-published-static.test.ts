@@ -63,3 +63,28 @@ test("une promotion concurrente ou un fichier de production différent invalide 
   await assert.rejects(scanPublishedStaticSite(target, deploymentId, host, { ...io, file: async () => Buffer.from("old page") }), /diffèrent/);
 });
 
+test("jsDelivr : le fichier npm versionné n’est analysé qu’après vérification de son empreinte", async () => {
+  const io = fixture();
+  const script = "https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.js";
+  const content = `<!doctype html><script src="${script}"></script>`;
+  const result = await scanPublishedStaticSite(target, deploymentId, host, { ...io,
+    read: async () => ({ files: [{ path: "index.html", content }], limitations: [] }),
+    file: async url => {
+      if (url.hostname === host) return Buffer.from(content);
+      assert.equal(url.href, script);
+      return cdn;
+    },
+    digest: async (pkg, path) => {
+      assert.deepEqual([pkg.name, pkg.version, path], ["chart.js", "4.4.4", "/dist/chart.umd.js"]);
+      return createHash("sha256").update(cdn).digest("base64");
+    },
+    query: async packages => {
+      assert.deepEqual(packages.map(pkg => [pkg.name, pkg.version]), [["chart.js", "4.4.4"]]);
+      return [];
+    },
+  });
+  assert.match(result.securityCoverage!.inventory![0].origin, /jsDelivr/);
+  assert.deepEqual(result.securityCoverage?.staticSite?.resourceWarnings, []);
+  assert.equal(result.checks[0].status, "passed");
+});
+
