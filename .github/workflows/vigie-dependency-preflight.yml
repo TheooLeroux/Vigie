@@ -6,6 +6,10 @@ on:
         description: Identifiants des services Vigie séparés par des espaces
         required: true
         type: string
+      inspect_sources:
+        description: Lire la structure des sources au commit de production
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -24,8 +28,14 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Vérifier les productions et lire les sources Railway
-        run: node --import tsx scripts/check-dependency-update.ts --read-railway-sources
+        run: |
+          if [ "$VIGIE_INSPECT_SOURCES" = true ]; then
+            node --import tsx scripts/check-workspace-sources.ts
+          else
+            node --import tsx scripts/check-dependency-update.ts --read-railway-sources
+          fi
         env:
+          VIGIE_INSPECT_SOURCES: ${{ inputs.inspect_sources }}
           VIGIE_PREFLIGHT_TARGETS: ${{ inputs.targets }}
           VIGIE_UPDATES_ENABLED: "1"
           DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
@@ -33,3 +43,4 @@ jobs:
           VIGIE_UPDATES_GITHUB_TOKENS: ${{ secrets.VIGIE_MAINTENANCE_GITHUB_TOKENS }}
           VIGIE_UPDATES_GITHUB_TOKEN_JANSSEN76140: ${{ secrets.VIGIE_MAINTENANCE_GITHUB_TOKEN_JANSSEN76140 }}
           VIGIE_UPDATES_REPOSITORIES: ${{ vars.VIGIE_MAINTENANCE_REPOSITORIES }}
+          VIGIE_DEPENDENCY_READ_REPOSITORIES: ${{ vars.VIGIE_DEPENDENCY_READ_REPOSITORIES }}
