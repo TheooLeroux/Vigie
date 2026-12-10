@@ -23,12 +23,21 @@ const logsQuery = `query VigieBuildInventory($deploymentId: String!, $filter: St
 export async function railwayNpmBuildCommand(requestId: string, lockName: string) {
   const source = await readFile(join(process.cwd(), "scripts", "collect-installed-build-log.mjs"));
   const bundled = gzipSync(source).toString("base64");
-  const loader = "import {gunzipSync} from \"node:zlib\";" +
-    "const [bundle, requestId, lockName, key] = process.argv.slice(1);" +
-    "await import(\"data:text/javascript;base64,\" + gunzipSync(Buffer.from(bundle, \"base64\")).toString(\"base64\"))" +
-    ".then(m => m.collectRailwayInstalledBuildLog(requestId, lockName, key))" +
-    ".catch(() => console.warn(\"Vigie : inventaire npm du build indisponible.\"));";
-  return `node --input-type=module -e '${loader}' '${bundled}' '${z.uuid().parse(requestId)}' '${npmLocks.parse(lockName)}' '${installedBuildPublicKey()}'`;
+  const loader = `
+    import { gunzipSync } from "node:zlib";
+    try {
+      const [bundle, requestId, lockName, key] = process.argv.slice(1);
+      const source = gunzipSync(Buffer.from(bundle, "base64")).toString("base64");
+      const collector = await import("data:text/javascript;base64," + source);
+      await collector.collectRailwayInstalledBuildLog(requestId, lockName, key);
+    } catch {
+      console.warn("Vigie : inventaire npm du build indisponible.");
+    }
+  `;
+  // Railpack can reconstruct a command without its shell quotes. Every argument also has to survive whitespace splitting.
+  const encoded = encodeURIComponent(loader).replace(/[!'()*]/g, character => "%" + character.charCodeAt(0).toString(16));
+  return ["node", "--import=data:text/javascript," + encoded, "--eval=0", bundled,
+    z.uuid().parse(requestId), npmLocks.parse(lockName), installedBuildPublicKey()].join(" ");
 }
 
 export type RailwayNpmBuild = {

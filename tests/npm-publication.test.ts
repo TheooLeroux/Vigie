@@ -152,10 +152,14 @@ test("Railway rattache les paquets réellement installés à un build et refuse 
     await writeFile(join(folder, "package.json"), '{"name":"fixture","version":"1.0.0","dependencies":{"example":"1.0.0"}}');
     await writeFile(join(folder, "package-lock.json"), lock);
     const command = await railwayNpmBuildCommand(requestId, "package-lock.json");
-    const events = execFileSync("sh", ["-c", command], { cwd: folder, encoding: "utf8", timeout: 20_000 })
-      .split("\n").filter(line => line.startsWith("VIGIE_INSTALLED_V2")).map(message => ({ message: "#12 0.123 " + message }));
+    const options = { cwd: folder, encoding: "utf8" as const, timeout: 20_000 };
+    const logEvents = (output: string) => output.split("\n").filter(line => line.startsWith("VIGIE_INSTALLED_V2"))
+      .map(message => ({ message: "#12 0.123 " + message }));
+    const events = logEvents(execFileSync(process.execPath, command.split(" ").slice(1), options));
     const manifest = readRailwayBuildLog(events, requestId, hash(lock));
     assert.deepEqual(manifest.packages, [{ name: "example", version: "1.0.0", instances: 1 }]);
+    const dockerEvents = logEvents(execFileSync("sh", ["-c", command], options));
+    assert.deepEqual(readRailwayBuildLog(dockerEvents, requestId, hash(lock)).packages, manifest.packages);
     assert.throws(() => readRailwayBuildLog(events, randomUUID(), hash(lock)), /cette publication/);
     assert.throws(() => readRailwayBuildLog(events, requestId, "0".repeat(64)), /cette publication/);
     let active = deploymentId, changeDuringRead = false;
