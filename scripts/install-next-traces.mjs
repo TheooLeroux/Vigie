@@ -36,12 +36,20 @@ async function main() {
   const base = mainRef.commit.sha;
   const matchesProduction = createHash("sha256").update(base).digest("hex") === baseDigest;
   if (action === "verify") {
-    const receive = await fetch("https://github.com/" + repo + ".git/info/refs?service=git-receive-pack", { redirect: "error", signal: AbortSignal.timeout(20_000),
-      headers: { Authorization: "Basic " + Buffer.from("x-access-token:" + token).toString("base64") } });
-    const gitWrite = receive.ok && receive.headers.get("content-type")?.includes("git-receive-pack-advertisement");
-    await receive.body?.cancel();
-    console.log(JSON.stringify({ site, read:true, accountPush:info.permissions?.push ?? null, gitReceivePack:!!gitWrite, gitHTTP:receive.status,
-      mainProtected:mainRef.protected, matchesProduction }));
+    // Contents:write is enforced even for an object Git already has. Reuse
+    // those exact bytes so the check creates no new content, commit or ref.
+    const file = await api("/contents/package.json?ref=" + base);
+    check(file.type === "file" && file.encoding === "base64" && file.size < 300_000, "Manifeste non vérifiable.");
+    const bytes = Buffer.from(file.content, "base64");
+    check(blobId(bytes) === file.sha, "Manifeste Git incohérent.");
+    const response = await fetch("https://api.github.com/repos/" + repo + "/git/blobs", {
+      method:"POST", redirect:"error", signal:AbortSignal.timeout(25_000),
+      headers:{ Authorization:"Bearer " + token, "Content-Type":"application/json" },
+      body:JSON.stringify({content:bytes.toString("base64"), encoding:"base64"}),
+    });
+    const identical = response.status === 201 && (await response.json()).sha === file.sha;
+    console.log(JSON.stringify({site,read:true,contentsWrite:identical,http:response.status,mainProtected:mainRef.protected,matchesProduction}));
+    check(identical, "Écriture Git non confirmée, HTTP " + response.status);
     return;
   }
   const script = await readFile(new URL("./collect-next-traces.mjs", import.meta.url), "utf8");
