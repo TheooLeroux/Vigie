@@ -11,8 +11,9 @@ import { supabaseMonitorKey, supabaseTargets, type SupabaseReport } from "./supa
 import { neonMonitorKey, neonTargets, type NeonReport } from "./neon-monitor";
 import { railwayPostgresMonitorKey, railwayPostgresTarget, type RailwayPostgresReport } from "./railway-postgres-monitor";
 import { convexMonitorKey, convexTarget, type ConvexReport } from "./convex-monitor";
-import { installedReportKey, matchesInstalledDeployment, vigieInstalledTarget, type InstalledReport } from "./vercel-installed-packages";
+import { installedKey, matchesInstalledDeployment, vigieInstalledTarget, type InstalledReport } from "./vercel-installed-packages";
 import { vercelProductionPublished } from "./production-observation";
+import { nextInstalledTargets } from "./vercel-installed-targets";
 
 // The stored project record contains no provider observations. Both HTTP views
 // and background scans must assemble the same complete snapshot.
@@ -22,7 +23,8 @@ export async function observedProjectDetail(id: string, workspace: Workspace): P
   const neonLinks = workspace === "live" ? neonTargets.filter(target => target.projectId === id) : [];
   const railwayPostgresTracked = workspace === "live" && id === railwayPostgresTarget.projectId;
   const convexTracked = workspace === "live" && detail.project.lifecycle === "active" && id === convexTarget.projectId;
-  const installedTracked = workspace === "live" && detail.project.lifecycle === "active" && id === vigieInstalledTarget.projectId;
+  const installedTarget = workspace === "live" && detail.project.lifecycle === "active"
+    ? [vigieInstalledTarget, ...nextInstalledTargets].find(target => target.projectId === id) : undefined;
   const [hosting, vercel, railway, routing, railwayMoves, availability, supabase, neon, railwayPostgres, convex, installed] = await Promise.allSettled([
     projectHostingInstallations(id), vercelState({ projectIds: [id] }), railwayTrackingState({ projectIds: [id], includeDisplayLabels: true }),
     workspace === "live" ? readProjectRouting(id, detail.project.url) : null,
@@ -32,12 +34,12 @@ export async function observedProjectDetail(id: string, workspace: Workspace): P
     readCatalogReports<NeonReport>(neonLinks.map(neonMonitorKey)),
     railwayPostgresTracked ? readCatalogReports<RailwayPostgresReport>([railwayPostgresMonitorKey]) : null,
     convexTracked ? readCatalogReports<ConvexReport>([convexMonitorKey]) : null,
-    installedTracked ? readCatalogReports<InstalledReport>([installedReportKey]) : null,
+    installedTarget ? readCatalogReports<InstalledReport>([installedKey(installedTarget.remoteId)]) : null,
   ]);
-  const prod = vercel.status === "fulfilled" ? vercel.value.projects.find(project => project.id === vigieInstalledTarget.remoteId && !project.excluded && !project.missingSince)?.production : null;
-  const lastInstalled = installed.status === "fulfilled" ? installed.value?.get(installedReportKey) : undefined;
-  const installedReport = lastInstalled && vercelProductionPublished(prod) && prod.commit && matchesInstalledDeployment(lastInstalled.manifest, {
-    projectId: vigieInstalledTarget.remoteId, deploymentId: prod.id, commit: prod.commit,
+  const prod = installedTarget && vercel.status === "fulfilled" ? vercel.value.projects.find(project => project.id === installedTarget.remoteId && !project.excluded && !project.missingSince)?.production : null;
+  const lastInstalled = installedTarget && installed.status === "fulfilled" ? installed.value?.get(installedKey(installedTarget.remoteId)) : undefined;
+  const installedReport = installedTarget && lastInstalled && vercelProductionPublished(prod) && prod.commit && matchesInstalledDeployment(lastInstalled.manifest, {
+    projectId: installedTarget.remoteId, deploymentId: prod.id, commit: prod.commit,
   }) ? lastInstalled : null;
   const unavailableProviders = [
     ...(hosting.status === "rejected" ? ["o2switch" as const] : []),
@@ -56,7 +58,7 @@ export async function observedProjectDetail(id: string, workspace: Workspace): P
     railwayPostgres: railwayPostgres.status === "fulfilled" ? railwayPostgres.value?.get(railwayPostgresMonitorKey) ?? null : null,
   }), ...(convexTracked && {
     convex: convex.status === "fulfilled" ? convex.value?.get(convexMonitorKey) ?? null : null,
-  }), ...(installedTracked && { vercelInstalled: installedReport }), unavailableProviders, hosting: hosting.status === "fulfilled" ? hosting.value : [],
+  }), ...(installedTarget && { vercelInstalled: installedReport }), unavailableProviders, hosting: hosting.status === "fulfilled" ? hosting.value : [],
     vercel: vercel.status === "fulfilled" ? vercel.value.projects : [], railway: railway.status === "fulfilled" ? railway.value.projects : [],
     railwayMoves: railwayMoves.status === "fulfilled" ? railwayMoves.value : undefined,
     publicAvailability: fleet && health ? { checkedAt: fleet.checkedAt, project: health } : undefined,
