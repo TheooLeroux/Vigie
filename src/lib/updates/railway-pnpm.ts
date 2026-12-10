@@ -14,7 +14,7 @@ import { publishNpmProposal } from "./npm-publication";
 import { scanNodeSources } from "./security";
 import { runCommand } from "./process";
 import { pnpmVersion } from "../../../scripts/pnpm-dependency-build";
-import type { UpdateTarget } from "./types";
+import type { UpdateCheck, UpdateTarget } from "./types";
 
 export async function railwayPnpmPreflight(target: UpdateTarget, control?: AutomaticControl) {
   if (target.provider !== "railway" || target.mode !== "git" || target.builder !== "RAILPACK" ||
@@ -50,7 +50,7 @@ export async function readRailwayPnpmArchive(target: UpdateTarget, commit: strin
   return { files, source, dir, prefix, names };
 }
 
-export async function updateRailwayPnpm(target: UpdateTarget, control?: AutomaticControl): Promise<{ status: string; deploymentId?: string }> {
+export async function updateRailwayPnpm(target: UpdateTarget, control?: AutomaticControl): Promise<{ status: string; deploymentId?: string; databaseChecks?: UpdateCheck[] }> {
   const base = await railwayPnpmPreflight(target, control);
   const work = await mkdtemp(join(tmpdir(), "vigie-railway-pnpm-"));
   try {

@@ -1,0 +1,33 @@
+name: Vigie production database checks
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: vigie-production-database-checks
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: vigie-maintenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Tester les deux phases sur les bases de production
+        run: node --import tsx scripts/check-production-databases.ts
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+          VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
+          VIGIE_SUPABASE_TOKOIA_PASSWORD: ${{ secrets.VIGIE_SUPABASE_TOKOIA_PASSWORD }}
+          VIGIE_SUPABASE_LES_CABINES_PASSWORD: ${{ secrets.VIGIE_SUPABASE_LES_CABINES_PASSWORD }}
+          VIGIE_NES_SUPABASE_CA: ${{ vars.VIGIE_NES_SUPABASE_CA }}
+          VIGIE_NEON_VIGIE_PASSWORD: ${{ secrets.VIGIE_NEON_VIGIE_PASSWORD }}
+          VIGIE_NEON_REPORTING_REBORN_PASSWORD: ${{ secrets.VIGIE_NEON_REPORTING_REBORN_PASSWORD }}
+          VIGIE_NEON_RIVER_CLUB_POKER_PASSWORD: ${{ secrets.VIGIE_NEON_RIVER_CLUB_POKER_PASSWORD }}

@@ -12,6 +12,7 @@ import { confirmedSource, inspectDependencyBuild, submitProductionBuild, vercelP
 import { readAutomaticControls } from "../automatic-control-storage";
 import { qualifiedDependencies } from "./qualified-dependencies";
 import { inspectArchive, recordArchive } from "./vercel-archive-source";
+import { DatabaseCheckError } from "./database-check";
 import { staticPreflight } from "./vercel-static";
 import { previewTargets, type PreviewRun } from "./preview-targets";
 
@@ -95,7 +96,11 @@ export async function awaitProductionUpdate(key: Key, requestId: string) {
     const run = await current(key);
     if (!run || run.requestId !== requestId) throw new ApiError("Le suivi correspond à une autre publication.", 409);
     if (run.state === "ready" && run.lockDigest && run.deploymentId) return run;
-    if (run.state !== "building" && run.state !== "starting") throw new ApiError(run.message);
+    if (run.state !== "building" && run.state !== "starting") {
+      const blocked = run.databaseChecks?.find(c => c.status === "blocked");
+      if (blocked) throw new DatabaseCheckError(blocked, blocked.scope);
+      throw new ApiError(run.message);
+    }
     await inspectActive(key, run);
     await new Promise(resolve => setTimeout(resolve, 10_000));
   }
@@ -106,7 +111,7 @@ async function inspectActive(key: Key, run: PreviewRun) {
   const remote = state.projects.find(p => p.connectionId === key.connectionId && p.id === key.remoteId && !p.excluded);
   if (!remote || !remote.configured) return save(key, run, { ...run, state: "failed", message: "Suivi interrompu. Le service Vercel est détaché ou déconnecté." });
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
-    const scope = { teamId, projectId: remote.id, productionId: run.productionId, commit: run.commit };
+    const scope = { teamId, projectId: remote.id, productionId: run.productionId, commit: run.commit, vigieProjectId: key.projectId };
     const next = await inspectDependencyBuild(scope, run, vercelPreviewApi(token, teamId)).catch(error => {
       if ((run.deploymentId || run.previewId) && error instanceof ApiError && error.status === 404)
         return { ...run, state: "failed" as const, message: "Vercel ne retrouve plus le déploiement ou son journal." };

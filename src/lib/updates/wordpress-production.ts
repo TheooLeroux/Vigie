@@ -58,7 +58,7 @@ export async function runProductionWordPress(target: UpdateTarget, result: Updat
     }
   const check = wordpressMaintenanceCheck(plan, "candidate", target.name, await scan(plan, true));
   requireSecurityPass(check);
-  result.checks = [check];
+  (result.checks ??= []).push(check);
   result.warnings.push(...scan.warnings);
   const changes = wordpressAssessmentChanges(plan);
   if (assessment) { finishAssessment(result, changes); return; }

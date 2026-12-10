@@ -3,6 +3,7 @@ import { activeNpmReleaseSource } from "./npm-release-source";
 import { awaitProductionUpdate, startProductionUpdate } from "./preview-service";
 import { randomUUID } from "node:crypto";
 import { runProductionWordPress } from "./wordpress-production";
+import { DatabaseCheckError, projectDatabaseCheck } from "./database-check";
 import { maintainSharedLock } from "./shared-lock-update";
 import { readAutomaticControls } from "../automatic-control-storage";
 import { mkdtemp, writeFile, readFile, rm, mkdir } from "node:fs/promises";
@@ -798,6 +799,16 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
           }
           if (!executeGroup && !run.purpose && targets[0].mode === "git" && !targets[0].sharedLock && !npmTargets.has(targets[0].id) && !pnpmTargets.has(targets[0].id) && !hostedStatics.has(targets[0].id))
             throw new ApiError("Cette source ne dispose pas encore d’une publication directe qualifiée chez son hébergeur.", 409);
+          // npm archives and hosted Vercel builds check the database at the actual publication boundary.
+          const otherAdapter = !run.purpose && !targets[0].sharedLock && !hostedStatics.has(targets[0].id) &&
+            !pnpmTargets.has(targets[0].id) && !npmTargets.has(targets[0].id);
+          const wordpressSiteId = targets[0].mode === "wordpress" ? targets[0].remoteId : undefined;
+          const databaseBefore = otherAdapter ? await projectDatabaseCheck(run.projectId, "before", targets[0].id, fetch, wordpressSiteId) : undefined;
+          if (databaseBefore) {
+            (results[0].checks ??= []).push(databaseBefore);
+            if (databaseBefore.status === "blocked") throw new DatabaseCheckError(databaseBefore, databaseBefore.scope);
+            await persist();
+          }
           if (!executeGroup && targets[0].sharedLock) {
             await maintainSharedLock(targets[0], results[0], run.purpose === "assessment");
           } else if (!executeGroup && targets[0].mode === "wordpress") {
@@ -809,23 +820,27 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
             const started = await startProductionUpdate(key, run.id);
             if (started?.requestId !== run.id) throw new ApiError("Une autre mise à jour est en cours.");
             const finished = await awaitProductionUpdate(key, run.id);
+            if (finished.databaseChecks) (results[0].checks ??= []).push(...finished.databaseChecks);
             results[0].deploymentId = finished.deploymentId;
             results[0].stage = "completed";
             results[0].message = finished.message;
           } else if (pnpmTargets.has(targets[0].id)) {
             await progress("updating", "Validation du verrou pnpm du service Railway.");
             const published = await updateRailwayPnpm(targets[0], controls.get(targets[0].id));
+            if (published.databaseChecks) (results[0].checks ??= []).push(...published.databaseChecks);
             results[0].deploymentId = published.deploymentId;
             results[0].stage = "completed";
             results[0].message = published.deploymentId ? "Versions pnpm validées et actives en production." : "Aucune amélioration supplémentaire validée.";
           } else if (npmTargets.has(targets[0].id)) {
             await progress("updating", "Validation npm et publication directe chez l’hébergeur.");
             const output = await runCommand(process.execPath, ["--import", "tsx", "scripts/propose-node.ts", "--deploy", "--target", targets[0].id],
-              { cwd: process.cwd(), timeout: 90 * 60_000 });
+              { cwd: process.cwd(), timeout: 90 * 60_000, acceptedExitCodes: [2] });
             const report = JSON.parse(output);
+            if (report.blockedDatabaseCheck) throw new DatabaseCheckError(report.blockedDatabaseCheck, report.blockedDatabaseCheck.scope);
             if (!report.publication || (!report.publication.deploymentId && report.publication.status !== "aucun changement"))
               throw new ApiError("Le moteur npm n’a pas confirmé le déploiement.");
             results[0].deploymentId = report.publication.deploymentId;
+            if (report.publication.databaseChecks) (results[0].checks ??= []).push(...report.publication.databaseChecks);
             results[0].stage = "completed";
             results[0].message = report.publication.deploymentId ? "Versions npm validées et actives en production." : "Aucune amélioration supplémentaire validée.";
             if (report.remaining?.length) results[0].warnings.push(`${report.remaining.length} alerte(s) résiduelle(s) sur le verrou validé.`);
@@ -869,6 +884,15 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
               if (targets.length > 1) for (const [index, target] of targets.entries()) await migrate(target, index);
             }
           }
+          if (databaseBefore) {
+            const checks = results[0].checks ??= [];
+            if (!checks.includes(databaseBefore)) checks.unshift(databaseBefore);
+            const check = await projectDatabaseCheck(run.projectId, "after", results[0].deploymentId ?? targets[0].id, fetch, wordpressSiteId);
+            if (check) {
+              (results[0].checks ??= []).push(check);
+              if (check.status === "blocked") throw new DatabaseCheckError(check, check.scope);
+            }
+          }
           if (run.purpose === "assessment") {
             if (results.some(result => !assessmentResultIsSafe(result))) throw new ApiError("Le bilan préalable n’a pas produit de proposition vérifiable sans installation.", 422);
             if (targets[0].mode === "image") for (const result of results) {
@@ -880,6 +904,14 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
           } else requireZeroFinalFindings(results);
           if (results.some(result => result.stage !== "completed")) throw new ApiError("Le résultat final du service n’est pas confirmé.", 502);
         } catch (error) {
+          if (error instanceof DatabaseCheckError) {
+            const checks = results[0].checks ??= [];
+            if (!checks.includes(error.check)) checks.push(error.check);
+            if (error.check.phase === "after") {
+              results[0].stage = "attention";
+              if (error.deploymentId !== targets[0].id) results[0].deploymentId = error.deploymentId;
+            }
+          }
           const stage = run.purpose === "assessment" ? "failed" : failureStage(results, error);
           const reason = error instanceof ApiError ? error.message : "Le traitement de ce groupe a échoué. Les informations de récupération sont conservées.";
           const blocked = error instanceof SecurityPolicyError && stage === "failed" ? results.filter(result => result.checks?.findLast(check => check.tool === error.check.tool)?.status === "blocked") : [];

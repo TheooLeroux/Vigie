@@ -14,6 +14,8 @@ import {
 } from "./providers";
 import type { UpdateTarget } from "./types";
 import { saveNpmReleaseSource } from "./npm-release-source";
+import { DatabaseCheckError, projectDatabaseCheck } from "./database-check";
+import type { UpdateCheck } from "./types";
 
 type Publication = {
   target: UpdateTarget;
@@ -42,7 +44,7 @@ const hosts = {
 };
 
 // source is the private directory extracted by update-archive.py. The app checkout is never writable here.
-export async function publishNpmProposal(input: Publication, provider = hosts) {
+export async function publishNpmProposal(input: Publication, provider = hosts, checkDatabase = projectDatabaseCheck) {
   const { target, previousId, source, node, best, initial, lockName, journal } = input;
   if (target.provider !== "vercel" && target.provider !== "railway")
     throw new Error("Cette cible ne déploie pas de service npm.");
@@ -70,6 +72,14 @@ export async function publishNpmProposal(input: Publication, provider = hosts) {
       .get(target.id, previousId) as Promise<
       { candidate: string; request_id: string; deployment_id: string | null } | undefined
     >;
+  const databaseChecks: UpdateCheck[] = [];
+  async function databaseGate(phase: "before" | "after", id: string) {
+    const check = await checkDatabase(target.projectId, phase, id);
+    if (!check) return;
+    databaseChecks.push(check);
+    await (await import("../db")).log("live", "updates.database." + phase, check.message + " Déploiement " + id, target.projectId);
+    if (check.status === "blocked") throw new DatabaseCheckError(check, id);
+  }
   async function confirm(id: string, requestId: string) {
     const active = await provider.wait(
       target,
@@ -77,10 +87,11 @@ export async function publishNpmProposal(input: Publication, provider = hosts) {
       async () => {}
     );
     if (active !== id) throw new Error("Le déploiement actif diffère du déploiement envoyé.");
+    await databaseGate("after", id);
     if (target.url) await provider.health(target.url);
     await provider.remember(target, id, input.commit, lockName, node, best);
     if (workspace) await (await import("./shared-lock")).saveSharedLock(target.id, { ...workspace, deployment: id, lockHash: hash(best.lock) });
-    return { status: "publiée", deploymentId: id, lockHash: hash(best.lock) };
+    return { status: "publiée", deploymentId: id, lockHash: hash(best.lock), ...(databaseChecks.length ? { databaseChecks } : {}) };
   }
   const existing = await receipt();
   if (existing) {
@@ -160,6 +171,7 @@ export async function publishNpmProposal(input: Publication, provider = hosts) {
     : await provider.preflight(target, node, undefined, undefined, input.previousArchive ? previousId : undefined);
   if (currentId !== previousId)
     throw new Error("La production a changé depuis la récolte.");
+  await databaseGate("before", previousId);
   const requestId = randomUUID();
   const claim = existing
     ? await db

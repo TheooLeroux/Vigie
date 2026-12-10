@@ -41,10 +41,15 @@ export async function activeDatabaseLinkTargets() {
   return new Set(rows.map(row => row.target_id));
 }
 
-export async function projectDatabaseBlocks(projectId: string, workspace: Workspace): Promise<ProjectDatabaseBlock[]> {
+export async function projectDatabaseAttachments(projectId: string, workspace: Workspace) {
   const links = await projectLinks(projectId, workspace);
   const monitored = workspace === "live" ? databaseTargets.filter(target =>
     target.owners.includes(projectId) || links.some(link => link.target_id === target.id)) : [];
+  return { monitored, links };
+}
+
+export async function projectDatabaseBlocks(projectId: string, workspace: Workspace): Promise<ProjectDatabaseBlock[]> {
+  const { monitored, links } = await projectDatabaseAttachments(projectId, workspace);
   const reports = await readCatalogReports<unknown>(monitored.map(target => target.cacheKey))
     .catch(() => new Map<string, unknown>());
   const blocks = monitored.map(target => ({
