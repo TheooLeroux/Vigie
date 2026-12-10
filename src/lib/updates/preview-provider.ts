@@ -35,14 +35,16 @@ export async function confirmedSource(scope: PreviewScope, api: PreviewApi) {
   return { name: project.name, repoId: git.repoId };
 }
 
-export async function submitProductionBuild(scope: PreviewScope, source: Awaited<ReturnType<typeof confirmedSource>>, bundle: string, requestId: string, api: PreviewApi) {
+export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>>, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string) {
   const deployment = await api("/v13/deployments?forceNew=1", "POST", {
     target: "production", project: scope.projectId, name: source.name, gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit },
     projectSettings: {
       installCommand: 'test "$VERCEL_ENV" = production && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs',
       buildCommand: 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build',
     },
-    build: { env: { VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit } },
+    ...(expectedLock ? { autoAssignCustomDomains: false } : {}),
+    build: { env: { VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit,
+      ...(expectedLock ? { VIGIE_EXPECTED_NPM_LOCK: expectedLock } : {}) } },
     meta: { vigieBaseline: scope.productionId, vigieDependencyMode: "npm", vigieRequest: requestId },
   });
   if (!deploymentId.test(deployment.id) || deployment.id === scope.productionId) throw new ApiError("Création à confirmer auprès de Vercel.", 502);
