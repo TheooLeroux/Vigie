@@ -13,7 +13,7 @@ function sourceLabel(reading: DatabaseReading<unknown>) {
   return statusLabels[reading.status] + (last ? ` · dernier succès le ${formatDate(last.at)}` : "");
 }
 
-export function ProjectNeon({ report }: { report: NeonReport | null }) {
+export function ProjectNeon({ report, title = "Neon" }: { report: NeonReport | null; title?: string }) {
   const inventory = report?.sql.lastSuccess?.value;
   const engine = report?.postgres.lastSuccess?.value;
   const extensions = report?.extensions.lastSuccess?.value;
@@ -25,7 +25,7 @@ export function ProjectNeon({ report }: { report: NeonReport | null }) {
     report.postgres.status === "ok" && engineApplies && report.extensions.status === "ok" &&
     extensionsApply && !extensions.uncovered.length;
   return <section className="panel project-section" aria-label="Neon" data-service="neon">
-    <div className="panel-heading"><h3>Neon</h3></div>
+    <div className="panel-heading"><h3>{title}</h3></div>
     {!report ? <p>Premier relevé GitHub Actions en attente.</p> : <>
       <p>{inventory ? <strong>PostgreSQL {inventory.version}</strong> : <strong>Version PostgreSQL à confirmer</strong>}
         {inventory && (inventory.build ? ` · Build Neon ${inventory.build}` : " · Build Neon à confirmer")}</p>

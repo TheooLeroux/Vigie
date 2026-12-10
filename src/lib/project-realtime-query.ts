@@ -1,20 +1,15 @@
 import { securityWatchSnapshotKey } from "./security-watch";
 import { fleetAvailabilityKey } from "./fleet-availability";
-import { supabaseMonitorKey, supabaseTargets } from "./supabase-monitor";
-import { neonMonitorKey, neonTargets } from "./neon-monitor";
-import { railwayPostgresMonitorKey, railwayPostgresTarget } from "./railway-postgres-monitor";
-import { convexMonitorKey, convexTarget } from "./convex-monitor";
 import { installedKey, installedReportKey, vigieInstalledTarget } from "./vercel-installed-packages";
 import { nextInstalledTargets } from "./vercel-installed-targets";
+import { databaseTargets } from "./project-database-catalog";
 
 const reportLinks = [
-  ...supabaseTargets.flatMap(target => target.projectIds.map(id => `('${id}', '${supabaseMonitorKey(target)}')`)),
-  ...neonTargets.map(target => `('${target.projectId}', '${neonMonitorKey(target)}')`),
-  `('${railwayPostgresTarget.projectId}', '${railwayPostgresMonitorKey}')`,
-  `('${convexTarget.projectId}', '${convexMonitorKey}')`,
   `('${vigieInstalledTarget.projectId}', '${installedReportKey}')`,
   ...nextInstalledTargets.map(target => `('${target.projectId}', '${installedKey(target.remoteId)}')`),
 ].join(", ");
+const linkedDatabaseReports = databaseTargets.map(target => `('${target.id}', '${target.cacheKey}')`).join(", ");
+const databaseOwners = databaseTargets.flatMap(target => target.owners.map(id => `('${id}', '${target.id}')`)).join(", ");
 
 // Only revisions leave Neon. The live engine computes these on its
 // replica; neither project data nor connector/source credentials are streamed.
@@ -40,6 +35,9 @@ availability AS (
   ) AS item
   FROM projects p JOIN wordpress_catalog c ON c.cache_key = '${fleetAvailabilityKey}'
   WHERE p.workspace = 'live'
+), database_links AS (
+  SELECT owner.project_id, owner.target_id FROM (VALUES ${databaseOwners}) AS owner(project_id, target_id)
+  UNION SELECT project_id, target_id FROM project_database_links WHERE workspace='live' AND target_id IS NOT NULL
 ), revisions AS (
   SELECT 'authorized' AS key, NULL::text AS project_id, 'auth' AS kind, '1' AS revision
   UNION ALL SELECT cache_key, NULL, 'watch', expires_at
@@ -49,6 +47,12 @@ availability AS (
   UNION ALL SELECT c.cache_key, p.id, 'detail', c.expires_at
     FROM wordpress_catalog c JOIN (VALUES ${reportLinks}) AS link(project_id, cache_key) ON link.cache_key = c.cache_key
     JOIN projects p ON p.id = link.project_id WHERE p.workspace = 'live'
+  UNION ALL SELECT c.cache_key || ':' || d.project_id, d.project_id, 'detail', c.expires_at
+    FROM database_links d JOIN (VALUES ${linkedDatabaseReports}) AS target(id, cache_key) ON target.id=d.target_id
+    JOIN projects p ON p.id=d.project_id AND p.workspace='live'
+    JOIN wordpress_catalog c ON c.cache_key=target.cache_key
+  UNION ALL SELECT 'database:' || id, project_id, 'detail', md5(label || COALESCE(reference, '') || COALESCE(target_id, ''))
+    FROM project_database_links WHERE workspace='live'
   UNION ALL SELECT 'project:' || id, id, 'project', md5(data || COALESCE(client_id, '')) FROM projects WHERE workspace = 'live'
   UNION ALL SELECT 'client:' || id, NULL, 'workspace', md5(data) FROM clients WHERE workspace = 'live'
   UNION ALL SELECT c.cache_key, p.id, 'project', md5((c.data::jsonb - 'checkedAt' #- '{lastPublicProvider,checkedAt}')::text)

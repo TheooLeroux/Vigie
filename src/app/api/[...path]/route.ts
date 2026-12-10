@@ -1,6 +1,8 @@
 import { startProductionUpdate, previewStatus } from "@/lib/updates/preview-service";
 import { randomUUID } from "node:crypto";
 import { observedProjectDetail } from "@/lib/project-observations";
+import { collectNewProject } from "@/lib/first-project-collection";
+import { addProjectDatabase, availableProjectDatabases, removeProjectDatabase } from "@/lib/project-databases";
 import {
   vercelState,
   saveVercelConnection,
@@ -61,7 +63,6 @@ import {
   save,
   remove,
   transaction,
-  createProject,
   requireProject,
   workspaceData,
   saveInventory,
@@ -73,7 +74,6 @@ import {
 import {
   projectSchema,
   clientSchema,
-  createProjectSchema,
   environmentSchema,
   serviceSchema,
   accessSchema,
@@ -81,7 +81,7 @@ import {
   inventorySchema,
   manualInventorySchema,
 } from "@/lib/validation";
-import { parseLockfile, parseCsv, escapeCsv } from "@/lib/inventory";
+import { parseLockfile, escapeCsv } from "@/lib/inventory";
 import { assertLocal, body, ApiError, errorResponse } from "@/lib/http";
 import type {
   Workspace,
@@ -97,53 +97,12 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 type Context = { params: Promise<{ path: string[] }> };
 
-function parseImport(data: { filename: string; content: string }) {
-  if (data.content.length > 5_000_000)
-    throw new ApiError("Le fichier dépasse 5 Mo.");
-  let raw: unknown[];
-  if (data.filename.toLowerCase().endsWith(".csv")) {
-    raw = parseCsv(data.content).map((row) => ({
-      ...row,
-      criticality: row.criticality || "standard",
-      lifecycle: row.lifecycle || "active",
-      tags: row.tags
-        ? row.tags
-            .split("|")
-            .map((t) => t.trim())
-            .filter(Boolean)
-        : [],
-    }));
-  } else {
-    let parsed;
-    try {
-      parsed = JSON.parse(data.content);
-    } catch {
-      throw new ApiError("JSON invalide.");
-    }
-    if (
-      !parsed ||
-      parsed.format !== "vigie.inventory" ||
-      parsed.version !== 1 ||
-      !Array.isArray(parsed.projects)
-    )
-      throw new ApiError(
-        "Format JSON non reconnu. Utilisez un export d’inventaire Vigie ou un CSV.",
-      );
-    raw = parsed.projects;
-  }
-  if (!raw.length || raw.length > 1000)
-    throw new ApiError(
-      "Import limité à 1 000 projets, avec au moins une ligne.",
-    );
-  return raw.map((r, index) => {
-    const parsed = createProjectSchema.omit({ clientId: true }).safeParse(r);
-    if (!parsed.success)
-      throw new ApiError(
-        `Import : ligne ${index + 2}, ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join(" · ")}`,
-      );
-    return parsed.data;
-  });
+async function addedProject<T extends { projectId: string; created?: boolean }>(result: T) {
+  const collection = result.created === false ? { queued: false }
+    : await collectNewProject(result.projectId).catch(() => ({ queued: false }));
+  return Response.json({ ...result, collectionQueued: collection.queued });
 }
+
 async function handleRequest(request: Request, context: Context) {
   try {
     const url = new URL(request.url);
@@ -153,6 +112,15 @@ async function handleRequest(request: Request, context: Context) {
     const { path } = await context.params;
     const [root, id, child] = path;
     const method = request.method;
+    if (root === "projects" && child === "databases") {
+      const projectId = z.uuid().parse(id);
+      if (method === "GET" && path.length === 3) return Response.json(await availableProjectDatabases(projectId, workspace));
+      if (method === "POST" && path.length === 3) return Response.json(await addProjectDatabase(projectId, workspace, await body(request)));
+      if (method === "DELETE" && path.length === 4) return Response.json(await removeProjectDatabase(projectId, workspace, z.uuid().parse(path[3])));
+    }
+    if (method === "POST" && (root === "projects" && !id || root === "import")) {
+      throw new ApiError("Sélectionnez un projet détecté chez un hébergeur dans Ajouter un projet.", 410);
+    }
     if ((root === "previews" || root === "vercel-updates") && path.length === 4 && ["POST", "GET"].includes(method)) {
       const key = { projectId: z.uuid().parse(id), connectionId: z.uuid().parse(child), remoteId: z.string().regex(/^prj_[\w-]+$/).parse(path[3]) };
       if (method === "GET") return Response.json(await previewStatus(key));
@@ -348,7 +316,7 @@ async function handleRequest(request: Request, context: Context) {
           .regex(/^prj_[a-zA-Z0-9]+$/)
           .parse(path[3]);
         if (path[4] === "create")
-          return Response.json((await createVercelProject(id, remote)));
+          return await addedProject(await createVercelProject(id, remote));
         if (path[4] === "link")
           return Response.json(
             (await linkVercelProject(
@@ -382,7 +350,7 @@ async function handleRequest(request: Request, context: Context) {
             )),
           );
         if (path[4] === "create")
-          return Response.json((await createRailwayProject(id, remoteId)));
+          return await addedProject(await createRailwayProject(id, remoteId));
       }
       if (
         root === "connections" &&
@@ -439,7 +407,7 @@ async function handleRequest(request: Request, context: Context) {
         if (child === "create") {
           const result = (await createProjectFromInstallation(id));
           await provisionLinkedObserver(id);
-          return Response.json({
+          return await addedProject({
             ...result,
             discovery: (await hostingDiscovery((await hostingInstallation(id)).connectionId)),
           });
@@ -459,11 +427,6 @@ async function handleRequest(request: Request, context: Context) {
         );
       }
 
-      if (root === "projects" && !id) {
-        const input = createProjectSchema.parse(raw);
-        const p = (await transaction(async () => (await createProject(workspace, input))));
-        return Response.json(p, { status: 201 });
-      }
       if (root === "projects" && id && child === "environments") {
         (await requireProject(id, workspace));
         const input = environmentSchema.parse(raw);
@@ -595,50 +558,6 @@ async function handleRequest(request: Request, context: Context) {
           )),
           { status: 201 },
         );
-      }
-      if (root === "import" && (id === "preview" || id === "confirm")) {
-        const input = z
-          .object({
-            filename: z.string().max(200),
-            content: z.string().max(5_000_000),
-          })
-          .parse(raw);
-        const rows = parseImport(input);
-        const existing = (await list<Project>("projects", workspace));
-        const key = (p: { name: string; url: string }) =>
-          `${p.name.toLowerCase()}|${p.url.replace(/\/$/, "").toLowerCase()}`;
-        const keys = new Set(existing.map(key));
-        let skipped = 0;
-        const additions = rows.filter((r) => {
-          const k = key(r);
-          if (keys.has(k)) {
-            skipped++;
-            return false;
-          }
-          keys.add(k);
-          return true;
-        });
-        if (id === "preview")
-          return Response.json({
-            count: additions.length,
-            skipped,
-            projects: additions.map((p) => ({
-              name: p.name,
-              url: p.url,
-              technology: p.technology,
-              provider: p.provider,
-            })),
-          });
-        (await transaction(async () => {
-          for (const project of additions) (await createProject(workspace, project));
-          if (additions.length)
-            (await log(
-              workspace,
-              "projects.imported",
-              `${additions.length} projets importés.`,
-            ));
-        }));
-        return Response.json({ count: additions.length, skipped });
       }
     }
     if (method === "PATCH") {

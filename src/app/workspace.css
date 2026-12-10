@@ -799,51 +799,16 @@ html[data-theme="dark"] .security-severity.moderate { color: var(--warning); bac
   gap: 14px;
 }
 
-.project-choices {
-  padding: 8px 24px 28px;
+.project-databases {
   display: grid;
-  gap: 14px;
+  gap: 12px;
 }
-.project-choices > button {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 22px 18px;
-  text-align: left;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--paper);
+.project-databases > div > .text-button {
+  margin: 8px 0 0;
 }
-.project-choices > button:hover {
-  background: var(--soft);
-  border-color: var(--green);
-}
-.project-choice-icon {
-  width: 46px;
-  height: 46px;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  background: var(--soft);
-  color: var(--green);
-  flex-shrink: 0;
-}
-.project-choices > button > span:nth-child(2) {
-  flex: 1;
-}
-.project-choices strong {
-  display: block;
-  font-size: 15px;
-  margin-bottom: 8px;
-}
-.project-choices small {
-  display: block;
-  font-size: 12px;
-  line-height: 1.65;
-  color: var(--text);
-}
-.project-form-back {
-  margin: 20px 26px 0;
+.project-databases .project-section-title {
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .existing-project-body {
   padding: 22px 24px;
@@ -1059,26 +1024,6 @@ html[data-theme="dark"] .security-severity.moderate { color: var(--warning); bac
   .activity-pagination .button {
     padding: 8px;
     gap: 5px;
-  }
-  .project-choices {
-    padding: 4px 18px 24px;
-  }
-  .project-choices > button {
-    padding: 18px 12px;
-    gap: 12px;
-  }
-  .project-choices strong {
-    font-size: 13px;
-  }
-  .project-choice-icon {
-    width: 34px;
-    height: 34px;
-  }
-  .project-choices small {
-    font-size: 11px;
-  }
-  .project-form-back {
-    margin-left: 20px;
   }
   .existing-project-body {
     padding: 18px;

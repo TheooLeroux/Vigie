@@ -3,7 +3,8 @@ import { createProject, transaction, workspaceData } from "../src/lib/db";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseLockfile, parseCsv, escapeCsv } from "../src/lib/inventory";
-import { safeUrl } from "../src/lib/validation";
+import { createProjectSchema, safeUrl } from "../src/lib/validation";
+import { withAuditActor } from "../src/lib/audit-context";
 import { assertLocal, errorResponse } from "../src/lib/http";
 import { GET, POST, PATCH } from "../src/app/api/[...path]/route";
 
@@ -160,7 +161,7 @@ test("garde locale: origines externes, proxy et DNS rebinding refusés", () => {
   );
 });
 
-test("API: contrôle du périmètre, relations, historique, imports atomiques et archivage", async () => {
+test("API : périmètre, relations, historique, ajout hébergé obligatoire et archivage", async () => {
   let response = await call("GET", "workspace");
   assert.equal(response.headers.get("Cache-Control"), "private, no-store");
   let data = await response.json();
@@ -187,8 +188,9 @@ test("API: contrôle du périmètre, relations, historique, imports atomiques et
     technology: "WordPress",
     provider: "o2switch",
   });
-  assert.equal(response.status, 201);
-  const project = await response.json();
+  assert.equal(response.status, 410);
+  const project = await withAuditActor({ name: "QA", email: "qa@reborn-france.test" }, () => transaction(() =>
+    createProject("live", createProjectSchema.parse({ name: "Projet réel", url: "https://real.example", owner: "Camille", technology: "WordPress", provider: "o2switch" }))));
   response = await call("GET", `projects/${project.id}`);
   let detail = await response.json();
   assert.equal(detail.environments.length, 1);
@@ -242,32 +244,15 @@ test("API: contrôle du périmètre, relations, historique, imports atomiques et
   assert.equal(detail.components.length, 1);
   assert.equal(detail.components[0].version, "16.4.3");
   assert.equal(detail.resources.length, 1);
-  const invalidImport = {
-    filename: "test.csv",
-    content: "name;url\nValide;https://valid.example\nInvalide;javascript:bad",
-  };
-  response = await call("POST", "import/confirm", invalidImport);
-  assert.equal(response.status, 400);
-  data = await (await call("GET", "workspace")).json();
-  assert.equal(
-    data.projects.length,
-    1,
-    "aucune écriture partielle en cas de ligne invalide",
-  );
   const goodImport = {
     filename: "test.csv",
     content:
       "name;url\nNouveau;https://new.example\nNouveau;https://new.example",
   };
-  let preview = await (await call("POST", "import/preview", goodImport)).json();
-  assert.equal(preview.count, 1);
-  assert.equal(preview.skipped, 1);
+  assert.equal((await call("POST", "import/preview", goodImport)).status, 410);
+  assert.equal((await call("POST", "import/confirm", goodImport)).status, 410);
   data = await (await call("GET", "workspace")).json();
-  assert.equal(data.projects.length, 1, "un aperçu n’écrit aucune donnée");
-  await call("POST", "import/confirm", goodImport);
-  preview = await (await call("POST", "import/preview", goodImport)).json();
-  assert.equal(preview.count, 0);
-  assert.equal(preview.skipped, 2);
+  assert.equal(data.projects.length, 1);
   response = await call("PATCH", `projects/${project.id}`, {
     lifecycle: "archived",
   });

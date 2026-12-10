@@ -5,6 +5,7 @@ import { readPgvectorAdvisories } from "../src/lib/pgvector-advisories";
 import { ExtensionCatalogError, postgresAdvisories, readExtensionAdvisories } from "../src/lib/supabase-advisories";
 import { DatabaseSourceError, extensionInventoryKey, readDatabaseSource, type DatabaseReading } from "../src/lib/database-monitor";
 import { postgresPool } from "../src/lib/storage";
+import { activeDatabaseLinkTargets } from "../src/lib/project-databases";
 
 type Target = (typeof neonTargets)[number];
 
@@ -108,7 +109,8 @@ async function main() {
   const db = await hostingStorage();
   const projects = await db.prepare("SELECT id FROM projects WHERE workspace='live'").all() as { id: string }[];
   const active = new Set(projects.map(({ id }) => id));
-  const targets = neonTargets.filter(target => active.has(target.projectId));
+  const linked = await activeDatabaseLinkTargets();
+  const targets = neonTargets.filter(target => active.has(target.projectId) || linked.has("neon:" + target.ref));
   const results = await Promise.allSettled(targets.map(target => observeTarget(db, target)));
   for (const [index, result] of results.entries()) {
     if (result.status === "rejected") {

@@ -12,7 +12,7 @@ function sourceLabel(reading: SupabaseReading<unknown>) {
   return `${stateLabels[reading.status]}${reading.status !== "ok" && reading.lastSuccess ? ` · dernier succès le ${formatDate(reading.lastSuccess.at)}` : ""}`;
 }
 
-export function ProjectSupabase({ report }: { report: SupabaseReport | null }) {
+export function ProjectSupabase({ report, title = "Supabase" }: { report: SupabaseReport | null; title?: string }) {
   const inventory = report?.sql.lastSuccess?.value;
   const build = report?.build.lastSuccess?.value;
   const diagnostics = report?.advisors.lastSuccess?.value;
@@ -28,7 +28,7 @@ export function ProjectSupabase({ report }: { report: SupabaseReport | null }) {
     report.advisors.status === "ok" && !diagnostics?.partial &&
     report.postgres.status === "ok" && report.extensions.status === "ok" && !extensions?.uncovered.length;
   return <section className="panel project-section" aria-label="Supabase" data-service="supabase">
-    <div className="panel-heading"><h3>Supabase</h3></div>
+    <div className="panel-heading"><h3>{title}</h3></div>
     {!report ? <p>Premier relevé GitHub Actions en attente.</p> : <>
       <p>{inventory ? <strong>PostgreSQL {inventory.version}</strong> : <strong>Version PostgreSQL à confirmer</strong>}
         {build && <> · Build Supabase {build.version}</>}</p>

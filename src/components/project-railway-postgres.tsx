@@ -3,7 +3,7 @@ import { railwayPostgresMonitorInterval, railwayPostgresTarget, type RailwayPost
 import { severityLabels } from "@/lib/security-watch";
 import { formatDate } from "./ui";
 
-export function ProjectRailwayPostgres({ report }: { report: RailwayPostgresReport | null }) {
+export function ProjectRailwayPostgres({ report, title = railwayPostgresTarget.name + " · Railway" }: { report: RailwayPostgresReport | null; title?: string }) {
   const image = report?.image.lastSuccess?.value;
   const catalog = report?.advisories.lastSuccess?.value;
   const applies = !!image && image.digest === catalog?.digest;
@@ -11,7 +11,7 @@ export function ProjectRailwayPostgres({ report }: { report: RailwayPostgresRepo
   const stale = report && Date.now() - Date.parse(report.checkedAt) > 2 * railwayPostgresMonitorInterval;
   const complete = report && !stale && report.image.status === "ok" && report.advisories.status === "ok" && applies;
   return <section className="panel project-section" aria-label="PostgreSQL Railway" data-service="railway-postgres">
-    <div className="panel-heading"><h3>{railwayPostgresTarget.name} · Railway</h3></div>
+    <div className="panel-heading"><h3>{title}</h3></div>
     {!report ? <p>Premier relevé GitHub Actions en attente.</p> : <>
       <p>{image ? <><strong>PostgreSQL {image.version}</strong> · Build {image.build}</> : <strong>Version PostgreSQL à confirmer</strong>}</p>
       {image && <p>{report.image.status === "ok" && !stale ? "Image du déploiement actif vérifiée" : "Image du dernier déploiement vérifié"}</p>}

@@ -60,6 +60,12 @@ test("PostgreSQL : événements de workers, rapports Railway sans sources, suppr
     const beforeSupabase = await read();
     await db.query("INSERT INTO wordpress_catalog VALUES ($1,'{}',$2)", [supabaseMonitorKey(supabase), revision]);
     assert.deepEqual(changedProjects(beforeSupabase, await read()).projects, [supabase.projectIds[0]]);
+    await db.query(`INSERT INTO project_database_links(id,project_id,workspace,provider,label,reference,identity,target_id)
+      VALUES ('database','second','live','supabase','Base partagée',$1,$1,$2)`, [supabase.ref, "supabase:" + supabase.ref]);
+    const shared = await read();
+    assert.ok(shared.some(row => row.key === supabaseMonitorKey(supabase) + ":second" && row.project_id === "second"));
+    await db.query("UPDATE wordpress_catalog SET expires_at='2099-01-02T00:00:00.000Z' WHERE cache_key=$1", [supabaseMonitorKey(supabase)]);
+    assert.deepEqual(new Set(changedProjects(shared, await read()).projects), new Set([supabase.projectIds[0], "second"]));
     await db.query(`UPDATE "user" SET "emailVerified"=false`);
     assert.deepEqual(await read(), []);
     await db.query(`UPDATE "user" SET "emailVerified"=true`);
