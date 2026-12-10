@@ -19,6 +19,7 @@ import type { VercelProject } from "../src/lib/vercel-types";
 import { railpackImageIdentity } from "../src/lib/updates/railpack-image-report";
 import { readRailpackScan, refreshRailpackImage } from "../src/lib/updates/railpack-image-control";
 import type { RailpackInventory } from "../src/lib/updates/railpack-image-scan";
+import { scanRailwayPublication } from "../src/lib/updates/railway-publication-security";
 
 function fixture() {
   const detail = healthFixture(), target = healthUpdates().runs[0].targets[0];
@@ -28,6 +29,54 @@ function fixture() {
   const report: AutomaticControl = { targetId: target.id, identity: source.identity, attemptedAt: at, checkedAt: at, checks: [healthCheck({ phase: "before", checkedAt: at })], updates: ["library 1.0.0 → 2.0.0"], warnings: [] };
   return { detail, target, source, report };
 }
+
+test("Une publication Railway Vigie sans commit rattache le relevé npm à son déploiement et à son image", async () => {
+  const { detail, target, report } = fixture();
+  const [deployment] = detail.railway![0].services[0].activeDeployments;
+  const evidence = deployment.evidence!;
+  evidence.repository = null;
+  evidence.commit = null;
+  assert.equal(controlSource(target, detail), null);
+  target.npmDeploymentId = deployment.id;
+  const source = controlSource(target, detail)!;
+  const publication = source.railwayPublication!;
+  assert.equal(source.commit, null);
+  assert.equal(publication.imageDigest, evidence.imageDigest);
+  let releaseReads = 0;
+  const release = { deploymentId: deployment.id, projectId: target.projectId, connectionId: target.connectionId,
+    repository: target.repository!, root: target.root, commit: "a".repeat(40), lockName: "package-lock.json",
+    node: "26.13.0", files: { manifest: "{}", lock: "{}" } };
+  const readers = {
+    release: async () => { releaseReads++; return release; },
+    runtime: async () => [1, 2].map(() => ({ name: "library", version: "1.0.0", ecosystem: "npm" })),
+    scan: async () => assert.fail("Un inventaire du conteneur est disponible"),
+    advisories: async (items: { name: string; version: string }[]) => {
+      assert.equal(items.length, 1);
+      return items.map(item => ({ ...item, ids: ["GHSA-example"] }));
+    },
+    details: async () => [1, 2].map(() => ({ ...healthCheck().findings[0], usage: "runtime" as const })),
+  };
+  const runtime = await scanRailwayPublication(target, publication, readers);
+  assert.equal(releaseReads, 2);
+  assert.equal(runtime.checks[0].findings.length, 1);
+  assert.equal(runtime.securityCoverage?.packages, 1);
+  const state = { ...healthUpdates(), targets: [target], automaticControls: [{ ...report, ...runtime, identity: source.identity }] };
+  assert.equal(projectSecurity(detail, state).services[0].scope, "Paquets npm observés dans le conteneur Railway actif");
+  const lock = await scanRailwayPublication(target, publication, { ...readers, runtime: async () => undefined,
+    scan: async (files, options) => {
+      assert.equal(files[1].path, release.lockName);
+      assert.equal(options.root, target.root);
+      return { checks: [healthCheck({ findings: [] })], updates: [], warnings: [],
+        securityCoverage: { scope: "sources", packages: 1, limitations: options.limitations! } };
+    },
+  });
+  assert.equal(lock.securityCoverage?.railwayNpm, "release-lock");
+  await assert.rejects(scanRailwayPublication(target, publication, { ...readers, release: async () => undefined }), /reçu de publication/);
+  evidence.imageDigest = "sha256:" + "c".repeat(64);
+  assert.notEqual(controlSource(target, detail)?.identity, source.identity);
+  deployment.id = "redéployé";
+  assert.equal(controlSource(target, detail), null);
+});
 
 test("Railpack : le scan image suit sa propre cadence et réutilise uniquement l’inventaire attesté", async () => {
   const { detail, target, report } = fixture();
