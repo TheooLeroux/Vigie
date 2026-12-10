@@ -50,17 +50,17 @@ export function railwayPostgresCommand(target: RailwayDatabase, database?: strin
     'PGOPTIONS="-c default_transaction_read_only=on" PGAPPNAME=vigie-platform-backup ' + command;
 }
 
-async function transferDump(args: string[], archive: string, options: { cwd: string; env: NodeJS.ProcessEnv }) {
+export async function transferRailwayArchive(args: string[], archive: string, options: { cwd: string; env: NodeJS.ProcessEnv }, maxBytes = maxDumpBytes) {
   const child = spawn("ssh", args, { ...options, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
     timeout: 20 * 60_000, killSignal: "SIGKILL" });
   const exited = new Promise<void>((resolve, reject) => {
-    child.once("error", () => reject(new Error("Le transfert PostgreSQL Railway n’a pas démarré.")));
-    child.once("close", status => status === 0 ? resolve() : reject(new Error("Le transfert PostgreSQL Railway a échoué.")));
+    child.once("error", () => reject(new Error("Le transfert de l’archive Railway n’a pas démarré.")));
+    child.once("close", status => status === 0 ? resolve() : reject(new Error("Le transfert de l’archive Railway a échoué.")));
   });
   let bytes = 0;
   const bound = new Transform({ transform(chunk: Buffer, _encoding, callback) {
     bytes += chunk.length;
-    if (bytes > maxDumpBytes) callback(new Error("Dump PostgreSQL Railway trop volumineux."));
+    if (bytes > maxBytes) callback(new Error("Archive Railway trop volumineuse."));
     else callback(null, chunk);
   } });
   const streamed = pipeline(child.stdout, bound, createWriteStream(archive, { flags: "wx", mode: 0o600 }));
@@ -134,7 +134,7 @@ export async function inspectLinkedRailway(connectionId: string, project: Railwa
       for (const [index, name] of names.entries()) {
         const file = "database-" + volume.volumeId + "-" + index + ".dump";
         databases.push({ file, windowsClient: 18, requiredTables: [], allowEmpty: true,
-          capture: async archive => { await viaSsh(async (args, options) => { await transferDump(args, archive, options); return {}; }, name); },
+          capture: async archive => { await viaSsh(async (args, options) => { await transferRailwayArchive(args, archive, options); return {}; }, name); },
         });
       }
     }

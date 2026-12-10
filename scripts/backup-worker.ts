@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { backupHostingInstallations } from "../src/lib/hosting-discovery";
 import { hostingConnections } from "../src/lib/hosting-connections";
-import { claimBackupAccount, cleanupAbandonedBackupUploads, hasVerifiedSiteBackup, runBackup, verifyBackupRoundtrip } from "../src/lib/backups";
+import { claimBackupAccount, cleanupAbandonedBackupUploads, hasVerifiedBackup, runBackup, verifyBackupRoundtrip } from "../src/lib/backups";
 import { runCommand } from "../src/lib/updates/process";
 import { shellQuote } from "../src/lib/shell-quote";
 import { allowBackupSsh } from "./backup-o2switch-firewall";
@@ -249,7 +249,7 @@ async function main(args: string[]) {
         }
         const source = { installationId: site.id, projectId: site.projectId, domain };
         const startedAt = new Date();
-        if (wordpressFleet && !preflight && !verifyR2 && await hasVerifiedSiteBackup(source, startedAt)) continue;
+        if (wordpressFleet && !preflight && !verifyR2 && await hasVerifiedBackup(source, startedAt)) continue;
         if (process.env.VIGIE_BACKUP_MANAGE_FIREWALL === "1") {
           const lease = firewallLeases.get(account.id) ?? allowBackupSsh(account.id, host, account.username);
           firewallLeases.set(account.id, lease);
@@ -294,7 +294,7 @@ async function main(args: string[]) {
           continue;
         }
         const saved = await runBackup(source, collect, startedAt);
-        if (wordpressFleet && !saved && !await hasVerifiedSiteBackup(source, startedAt)) {
+        if (wordpressFleet && !saved && !await hasVerifiedBackup(source, startedAt)) {
           throw new Error("Aucune copie vérifiée pour le projet et le créneau. Reprise au prochain passage.");
         }
         if (saved) console.log("ZIP vérifié pour " + domain + ".");

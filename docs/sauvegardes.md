@@ -33,9 +33,11 @@ Le worker relit le ZIP dans R2 et vérifie son empreinte avant de le publier. L�
 
 ## NES App sur Railway
 
-Le workflow dédié archive les sources des commits réellement déployés pour le frontend, le backend et la documentation, avec le relevé des déploiements de production et les empreintes d’image. Il vérifie que le backend utilise la base sauvegardée. Un changement de périmètre, l’apparition d’un volume ou un déploiement qui change pendant la collecte bloque la publication. Le proxy Tailscale figure dans le relevé par référence d’image. L’archive contient des sources Git, pas les images OCI internes de Railway.
+GitHub Actions lit les fichiers du backend, du frontend et de la documentation sur les instances Railway de production. Le proxy Tailscale est référencé par son empreinte d’image. Le worker vérifie le rattachement Vigie, les déploiements, les volumes attendus et les destinations de stockage avant de publier.
 
-Le dump PostgreSQL de Supabase contient les schémas `public`, `auth`, `storage` et `supabase_migrations`, avec les données. Il est lu intégralement pour vérification sans connexion à une cible. Les objets binaires Supabase Storage et les buckets R2 de NES App sont distincts de ce dump. Les variables secrètes Railway restent dans Railway.
+Le ZIP contient les trois archives de fichiers, le dump PostgreSQL des schémas `public`, `auth`, `storage` et `supabase_migrations`, les objets Supabase Storage et ceux des trois buckets R2 applicatifs. Le manifeste relie chaque objet à sa clé d’origine et à son empreinte SHA-256. Les variables de configuration secrètes restent à rétablir lors d’un redéploiement.
+
+Le mode manuel `capture` couvre le créneau hebdomadaire. Avec `VIGIE_BACKUP_LINKED_NES=1`, un passage quotidien à 3 h 43 (Paris) vérifie la copie du créneau et reprend les créneaux courants incomplets. La variable d’environnement GitHub `VIGIE_BACKUP_RAILWAY_KNOWN_HOST` contient la clé publique du relais Railway déjà approuvée par l’opérateur.
 
 ## Vigie sur Vercel
 

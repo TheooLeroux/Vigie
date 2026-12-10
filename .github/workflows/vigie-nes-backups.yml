@@ -1,6 +1,9 @@
 name: Vigie backups · NES App
 
 on:
+  schedule:
+    - cron: '43 3 * * *'
+      timezone: Europe/Paris
   workflow_call:
     inputs:
       mode:
@@ -11,7 +14,7 @@ on:
       mode:
         description: Vérification sans publication ou capture du créneau
         type: choice
-        options: [verify, capture]
+        options: [verify, verify-data, verify-r2, capture]
         default: verify
 
 permissions:
@@ -23,10 +26,10 @@ concurrency:
 
 jobs:
   backup:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name != 'schedule' || vars.VIGIE_BACKUP_LINKED_NES == '1')
     environment: vigie-nes-backups
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -39,9 +42,11 @@ jobs:
       - name: Préparer le client PostgreSQL 17
         shell: bash
         run: bash scripts/prepare-backup-postgres.sh 17
-      - name: Sauvegarder les sources Railway et la base Supabase
+      - name: Collecter les fichiers Railway, la base et les objets NES
         env:
-          DATABASE_URL: ${{ secrets.VIGIE_BACKUP_DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.VIGIE_LINKED_BACKUP_DATABASE_URL }}
+          VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_LINKED_BACKUP_CONNECTOR_KEY }}
+          VIGIE_BACKUP_RAILWAY_KNOWN_HOST: ${{ vars.VIGIE_BACKUP_RAILWAY_KNOWN_HOST }}
           VIGIE_BACKUP_S3_BUCKET: ${{ secrets.VIGIE_BACKUP_S3_BUCKET }}
           VIGIE_BACKUP_S3_ENDPOINT: ${{ secrets.VIGIE_BACKUP_S3_ENDPOINT }}
           VIGIE_BACKUP_S3_KEY_ID: ${{ secrets.VIGIE_BACKUP_S3_KEY_ID }}
@@ -50,30 +55,24 @@ jobs:
           VIGIE_NES_DATABASE_PASSWORD: ${{ secrets.VIGIE_NES_DATABASE_PASSWORD }}
           VIGIE_NES_RAILWAY_TOKEN: ${{ secrets.VIGIE_NES_RAILWAY_TOKEN }}
           VIGIE_BACKUP_INVENTORY_DATABASE_URL: ${{ secrets.VIGIE_BACKUP_INVENTORY_DATABASE_URL }}
-          VIGIE_BACKUP_GITHUB_APP_ID: ${{ vars.VIGIE_BACKUP_GITHUB_APP_ID }}
-          VIGIE_BACKUP_GITHUB_APP_KEY: ${{ secrets.VIGIE_BACKUP_GITHUB_APP_KEY }}
-          SOURCE_KEY: ${{ secrets.VIGIE_NES_GITHUB_KEY }}
-          SOURCE_HOSTS: ${{ vars.VIGIE_NES_GITHUB_KNOWN_HOSTS }}
           SUPABASE_CA: ${{ vars.VIGIE_NES_SUPABASE_CA }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ inputs.mode || 'automatic' }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           private=$(mktemp -d)
           trap 'if mountpoint -q "$private"; then sudo umount "$private"; fi; rmdir "$private"' EXIT
-          sudo mount -t tmpfs -o "noswap,nodev,nosuid,noexec,mode=0700,uid=$(id -u),gid=$(id -g),size=2G" tmpfs "$private"
+          sudo mount -t tmpfs -o "noswap,nodev,nosuid,noexec,mode=0700,uid=$(id -u),gid=$(id -g),size=6G" tmpfs "$private"
           mkdir "$private/scratch"
-          printf '%s\n' "$SOURCE_KEY" > "$private/identity"
-          printf '%s\n' "$SOURCE_HOSTS" > "$private/known_hosts"
           printf '%s\n' "$SUPABASE_CA" > "$private/supabase.crt"
-          unset SOURCE_KEY SOURCE_HOSTS SUPABASE_CA
-          export GIT_SSH_COMMAND="ssh -F /dev/null -i $private/identity -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$private/known_hosts -o GlobalKnownHostsFile=/dev/null"
+          unset SUPABASE_CA
           export VIGIE_NES_SUPABASE_CA="$private/supabase.crt"
           export VIGIE_BACKUP_SCRATCH_DIRECTORY="$private/scratch"
           args=()
           case "$MODE" in
             verify) args+=(--verify) ;;
+            verify-data) args+=(--verify-data) ;;
             capture) ;;
             automatic) args+=(--automatic) ;;
             automatic-verify) args+=(--automatic-verify) ;;

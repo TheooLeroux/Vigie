@@ -106,7 +106,7 @@ export async function archiveSources(folder: string, services: BackupService[], 
   return archives;
 }
 
-async function captureDatabase(folder: string, database: BackupDatabase, environment?: NodeJS.ProcessEnv): Promise<Dump> {
+export async function captureDatabase(folder: string, database: BackupDatabase, environment?: NodeJS.ProcessEnv): Promise<Dump> {
   const windows = process.platform === "win32";
   const archive = join(folder, database.file);
   const output = windows
