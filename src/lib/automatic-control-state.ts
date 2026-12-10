@@ -10,6 +10,7 @@ import { controlInterval, observationIsFresh, wordpressObservationLifetime } fro
 export { controlInterval };
 export const controlRenewalInterval = controlInterval - 10 * 60_000;
 export type SecurityCoverageDetails = {
+  functionPackages?: import("./updates/vercel-function-packages").FunctionPackages[];
   scope: "dependencies" | "wordpress" | "image" | "sources";
   limitations: string[];
   packages?: number;
@@ -91,6 +92,7 @@ type ControlSource = {
   deploymentId?: string;
   hosting?: boolean;
   dependencyBuild?: VercelDeployment["dependencyBuild"];
+  prebuilt?: true;
   nextHost?: string;
   viteHost?: string;
   craHost?: string;
@@ -103,6 +105,7 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
   let image: string | undefined;
   let deploymentId: string | undefined;
   let dependencyBuild: VercelDeployment["dependencyBuild"];
+  let prebuilt: true | undefined;
   let nextHost: string | undefined;
   let viteHost: string | undefined;
   let craHost: string | undefined;
@@ -122,6 +125,7 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
     commit = deployment.repository ? deployment.commit : null;
     deploymentId = deployment.id;
     dependencyBuild = deployment.dependencyBuild;
+    prebuilt = deployment.prebuilt;
     const host = project.domains.find(domain => domain.verified && !domain.redirect && domain.environment === "production")?.name;
     if (deployment.framework === "nextjs") nextHost = host;
     if (deployment.framework === "create-react-app") craHost = host;
@@ -153,7 +157,7 @@ export function controlSource(target: UpdateTarget, detail: ProjectObservationDe
     // Freshness and content changes are checked separately from source identity.
     hosting = true; deployments = [site.kind];
   } else return null;
-  return { commit, image, deploymentId, hosting, ...(dependencyBuild && { dependencyBuild }), ...(nextHost && { nextHost }), ...(viteHost && { viteHost }), ...(craHost && { craHost }), identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments]) };
+  return { commit, image, deploymentId, hosting, ...(prebuilt && { prebuilt }), ...(dependencyBuild && { dependencyBuild }), ...(nextHost && { nextHost }), ...(viteHost && { viteHost }), ...(craHost && { craHost }), identity: JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments]) };
 }
 
 export function automaticControlFresh(control: AutomaticControl, now = Date.now()) {
