@@ -1,5 +1,5 @@
 import type { BackupComponent, BackupGroup } from "@/lib/backups";
-import type { Project } from "@/lib/types";
+import type { Project, Service } from "@/lib/types";
 
 export const scopes = {
   all: "Tous les sites pris en charge",
@@ -28,6 +28,20 @@ export function sourceLabel(source: BackupGroup) {
 }
 
 type CatalogProject = { id: string; name: string; project?: Project; sources: BackupGroup[] };
+
+export function backupHost(entry: CatalogProject, services: Service[], publicProvider?: string) {
+  if (publicProvider) return publicProvider;
+  const projectServices = services.filter(service => service.projectId === entry.project?.id && service.provider);
+  const webHost = projectServices.find(service => service.kind === "web")?.provider;
+  if (webHost) return webHost;
+  for (const source of entry.sources) {
+    const [provider] = source.id.split(":");
+    if (provider === "vercel") return "Vercel";
+    if (provider === "railway") return "Railway";
+    if (provider === "o2switch") return "o2switch";
+  }
+  return projectServices.find(service => service.kind === "api")?.provider;
+}
 
 export function catalogProjects(groups: BackupGroup[], projects: Project[]) {
   const known = new Map(projects.map(project => [project.id, project]));

@@ -1322,7 +1322,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                       </section>
                     )}
                     {view === "backup" && (
-                      <BackupsPanel request={api} projects={data.projects} onProject={openProject} />
+                      <BackupsPanel request={api} projects={data.projects} services={data.services} publicHosting={data.publicHosting} onProject={openProject} />
                     )}
                     {view === "activity" && (
                       <ActivityPanel

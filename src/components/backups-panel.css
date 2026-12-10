@@ -11,6 +11,12 @@
 .backup-project summary:hover,.backup-project[open] summary { background: var(--soft); }
 .backup-project summary:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
 .backup-project summary > svg { flex: none; color: var(--green); }
+.backup-host { display: grid; place-items: center; flex: 0 0 18px; height: 18px; color: var(--ink); }
+.backup-host-mark { width: 18px; height: 18px; background-color: currentColor; mask: var(--host-mark) center / contain no-repeat; }
+.backup-host-mark.vercel { --host-mark: url("./hosting-marks/vercel.svg"); }
+.backup-host-mark.railway { --host-mark: url("./hosting-marks/railway.svg"); }
+.backup-host-mark.shopify { --host-mark: url("./hosting-marks/shopify.svg"); }
+.backup-host-mark.o2switch { mask: none; background: url("./hosting-marks/o2switch.png") center / contain no-repeat; }
 .backup-project[open] .backup-chevron { transform: rotate(90deg); }
 .backup-identity,.backup-meta,.backup-slot li > span { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .backup-identity { font-size: 13px; }

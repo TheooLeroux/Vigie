@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Archive, ChevronRight, Download, Plus, RefreshCw, Search } from "lucide-react";
+import { ChevronRight, Download, Plus, RefreshCw, Search, Server } from "lucide-react";
 import type { BackupGroup } from "@/lib/backups";
-import type { Project } from "@/lib/types";
-import { backupHistory, catalogProjects, matchesSearch, scopes, sourceLabel } from "./backup-catalog";
+import type { Project, Service, WorkspaceData } from "@/lib/types";
+import { backupHistory, backupHost, catalogProjects, matchesSearch, scopes, sourceLabel } from "./backup-catalog";
 import { Field, formatDate, Modal } from "./ui";
 import "./backups-panel.css";
 
@@ -20,8 +20,10 @@ type Request = {
   (path: "backups", method: "POST", payload: { scope: string; site?: string }): Promise<Receipt>;
 };
 
-export function BackupsPanel({ request, projects, onProject }: {
-  request: Request; projects: Project[]; onProject: (id: string) => void;
+const hostMarks = new Set(["vercel", "railway", "o2switch", "shopify"]);
+
+export function BackupsPanel({ request, projects, services, publicHosting, onProject }: {
+  request: Request; projects: Project[]; services: Service[]; publicHosting?: WorkspaceData["publicHosting"]; onProject: (id: string) => void;
 }) {
   const [groups, setGroups] = useState<BackupGroup[] | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -102,13 +104,18 @@ export function BackupsPanel({ request, projects, onProject }: {
       <p className="backup-count" role="status">{visible.length} projet{visible.length > 1 ? "s" : ""}{query.trim() ? " pour cette recherche" : " dans le catalogue"}</p>
       {!visible.length && <p className="backup-message">{query.trim() ? "Aucun projet ne correspond à la recherche." : "Aucun projet ni aucune sauvegarde à afficher."}</p>}
       {visible.map(entry => {
+        const host = backupHost(entry, services, publicHosting?.[entry.id]?.provider);
+        const mark = host?.toLowerCase();
+        const hostLabel = host || "Hébergeur inconnu";
         const history = backupHistory(entry.sources);
         const issues = entry.sources.filter(source => source.latestAttempt.state !== "ready");
         const available = entry.sources.flatMap(source => source.backups).length;
         return <details className="backup-project" key={entry.id}>
           <summary>
             <ChevronRight className="backup-chevron" size={16} aria-hidden="true" />
-            <Archive size={16} aria-hidden="true" />
+            <span className="backup-host" role="img" aria-label={hostLabel} title={hostLabel}>
+              {mark && hostMarks.has(mark) ? <span className={`backup-host-mark ${mark}`} /> : <Server size={16} />}
+            </span>
             <span className="backup-identity"><strong>{entry.name}</strong>{entry.project?.url && <small>{entry.project.url}</small>}</span>
             <span className="backup-meta">{available ? available + (available === 1 ? " archive" : " archives") : "Aucune archive"}
               {issues.length > 0 && <small>{attemptLabels[issues[0].latestAttempt.state]}{issues.length > 1 && " · +" + (issues.length - 1)}</small>}
