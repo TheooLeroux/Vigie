@@ -7,7 +7,7 @@ import type { SecurityFinding, UpdateState, UpdateTarget } from "./updates/types
 import { descriptiveTitle } from "./advisory-title";
 import { groupVulnerabilityReferences, severityOrder } from "./vulnerability-references";
 import { activeRailpackImageReport, railpackImageIdentity } from "./updates/railpack-image-report";
-import { astroScopeLimitation, installedWorkspaceVersions, packageVersionKey, sharedWorkspaceCoverage, sharedWorkspaceFinding, unversionedGoogleFonts } from "./vercel-security-scope";
+import { astroScopeLimitation, installedWorkspaceVersions, packageVersionKey, sharedWorkspaceCoverage, sharedWorkspaceFinding, unversionedGoogleFonts, verifiedApexNodeBranch } from "./vercel-security-scope";
 
 export type CoverageStatus = "covered" | "partial" | "missing" | "pending" | "stale" | "error" | "unsupported";
 export const coverageLabels: Record<CoverageStatus, string> = {
@@ -16,6 +16,7 @@ export const coverageLabels: Record<CoverageStatus, string> = {
 };
 export type ServiceCoverage = {
   id: string; name: string; provider: string; status: CoverageStatus; scope: string;
+  statusLabel?: string;
   reason: string; action: string; limitations: string[]; checkedAt?: string; packages?: number;
   repository?: string | null; commit?: string | null;
   railpackImageCheckedAt?: string;
@@ -128,6 +129,12 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
     return outcome("pending", "Aucun rapport automatique enregistré pour ce service.", "Attendre le prochain contrôle ou actualiser les relevés.");
   }
   if (!controlMatches(control, target, detail) || !automaticControlFresh(control)) return outcome("stale", "Le rapport a expiré, le déploiement a changé ou le relevé hébergeur doit être renouvelé.", "Actualiser les relevés et analyser le déploiement actuel.", last);
+  const managedNodeBranch = verifiedApexNodeBranch(target, detail, control);
+  if (managedNodeBranch) return outcome("covered", "Les sources et le verrou des deux fonctions ont été vérifiés. Aucune dépendance npm n’a été identifiée.", "", {
+    ...last, statusLabel: `Sources vérifiées · Node ${managedNodeBranch} géré par Vercel`,
+    scope: "Sources des fonctions /api/book et /api/contact", packages: 0,
+    limitations: [...(evidence?.limitations ?? []), "La branche Node est lue dans le réglage du déploiement. La version d’exécution exacte et le contenu du livrable restent à confirmer."],
+  });
   if (evidence?.npmAudit && !evidence.nextSite && !evidence.viteSite && !evidence.craSite) return outcome("partial", "Audit npm effectué à la publication.", "", {
     ...last, limitations: evidence.limitations,
   });
@@ -228,7 +235,8 @@ export function projectSecurity(detail: ProjectObservationDetail, state?: Update
   const auditOnly = buildAudits.length > 0 && buildAudits.length === analyzedServices &&
     !services.some(service => service.evidence?.nextSite || service.evidence?.viteSite || service.evidence?.craSite);
   const lastKnown = !known && !partial ? lastRecordedSecurity(detail.project.id, targets, state) : undefined;
-  const label = !services.length && publicHosting(detail.routing)?.provider === "Shopify" ? "Sécurité Shopify non couverte" :
-    known && services.every(service => service.evidence?.staticSite) ? "Fichiers servis vérifiés" : coverageLabels[status];
+  const scopedLabel = known && services.length === 1 ? services[0].statusLabel : undefined;
+  const label = scopedLabel ?? (!services.length && publicHosting(detail.routing)?.provider === "Shopify" ? "Sécurité Shopify non couverte" :
+    known && services.every(service => service.evidence?.staticSite) ? "Fichiers servis vérifiés" : coverageLabels[status]);
   return { ...vulnerabilityCounts(vulnerabilities), vulnerabilities, signals, alerts, buildAudits, auditOnly, services, known, partial, status, label, coveredServices, analyzedServices, totalServices: services.length, checkedAt, lastKnown };
 }
