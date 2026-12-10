@@ -101,7 +101,8 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
   const Icon = hasAlerts ? ShieldAlert : staticOnly ? FileCode : security.known ? ShieldCheck : CircleHelp;
   const title = security.count > 0 ? `${security.count} faille${security.count > 1 ? "s" : ""} connue${security.count > 1 ? "s" : ""}` : hasAlerts ? "Alertes de sécurité" :
     staticOnly ? staticSites.length === 1 ? "Site HTML statique" : "Sites HTML statiques" :
-    security.status === "error" && !loading ? "Contrôle de sécurité indisponible" : security.known ? "Aucune vulnérabilité connue" :
+    security.status === "error" && !loading ? "Contrôle de sécurité indisponible" : security.known ?
+      security.services.length === 1 && security.services[0].statusLabel ? "Sources vérifiées" : "Aucune vulnérabilité connue" :
     waitingForPublication ? "Contrôle en attente de publication" : security.partial ? "Résultats partiels" : "Sécurité à vérifier";
   return <article className={`project-health-card project-security-card ${hasAlerts ? "danger" : "neutral"}`}>
     <div className="security-panel-heading"><div className="project-health-title"><Icon size={20} aria-hidden="true" /><div><span>Sécurité</span><h2>{title}</h2></div></div>
@@ -148,7 +149,7 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
       <summary>Couverture et actions par service</summary>
       {!security.services.length && <p>Aucun service rattaché ne fournit de périmètre analysable. Relier le projet à son hébergement et identifier ses sources ou son inventaire.</p>}
       <div className="security-service-list">{security.services.map(service => <section className="security-service" key={service.id}>
-        <div><strong>{service.name}</strong><span className={`badge ${service.status === "covered" ? "sage" : "neutral"}`}>{coverageLabels[service.status]}</span></div>
+        <div><strong>{service.name}</strong><span className={`badge ${service.status === "covered" ? "sage" : "neutral"}`}>{service.statusLabel ?? coverageLabels[service.status]}</span></div>
         <p>{service.scope}{service.packages !== undefined ? ` · ${service.packages} composant(s) identifié(s)` : ""}</p>
         <p>{service.reason}</p>
         {service.evidence?.source && <small>Lecture : {service.evidence.source === "vercel" ? service.evidence.npmAudit ? "audit npm du build Vercel" : "fichiers du déploiement Vercel" : service.evidence.source === "railway" ? "dépendances du conteneur Railway actif" : service.evidence.source === "hosting" ? "fichiers de l’hébergement" : "sources GitHub"}{service.evidence.files !== undefined ? ` · ${service.evidence.files} fichier(s)` : ""}{service.evidence.deploymentId ? ` · ${service.evidence.deploymentId}` : ""}</small>}

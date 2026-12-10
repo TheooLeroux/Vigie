@@ -16,6 +16,7 @@ import { npmDependencyUsage } from "../src/lib/updates/dependency-usage";
 import { railpackImageIdentity, railpackImageReport } from "../src/lib/updates/railpack-image-report";
 import type { VercelDeployment } from "../src/lib/vercel-types";
 import { astroScopeLimitation, sharedWorkspaceCoverage, sharedWorkspaceFinding, unversionedGoogleFonts } from "../src/lib/vercel-security-scope";
+import { sourceSnapshotScopeLimitation } from "../src/lib/updates/source-files";
 
 function fixture(findings = healthCheck().findings) {
   const detail = healthFixture(), target = healthUpdates().runs[0].targets[0], now = new Date().toISOString();
@@ -75,6 +76,30 @@ test("Vue d’ensemble : le bloc HTML valide le périmètre des fichiers de prod
   detail.vercel![0].production = { ...deployment, id: "dpl_other" };
   assert.doesNotMatch(render(), /Fichiers servis vérifiés|security-static-site/);
   assert.equal(projectSecurity(detail, state).status, "stale");
+});
+
+test("Apex : le statut distingue le réglage Node et les sources de l’archive vérifiée", () => {
+  const { detail, target, report, state, deployment, now } = vercelFixture();
+  target.remoteId = detail.vercel![0].id = "prj_JCmCVnSFt2kHAztq9jVuAQ8l1rCy";
+  deployment.nodeBranch = "24.x";
+  deployment.analysis = { status: "observed", checkedAt: now, truncated: false, languages: ["JavaScript"],
+    runtimes: [{ name: "nodejs", functions: 2 }], technologies: [] };
+  target.vercelArchive = { deploy: deployment.id, kind: "empty", count: 10,
+    tree: "87a5d5e36811ff64cd11c559bf1f49da4424bce49be489f082e2e5644c69346e" };
+  report.identity = controlSource(target, detail)!.identity;
+  report.checks[0].status = "passed";
+  report.securityCoverage = { scope: "sources", source: "vercel", deploymentId: deployment.id, packages: 0,
+    filesRead: ["api/book.js", "api/contact.js", "lib/submissions.js", "package.json", "package-lock.json"],
+    limitations: [sourceSnapshotScopeLimitation] };
+
+  const label = "Sources vérifiées · Node 24.x géré par Vercel";
+  const summary = summarizeProject(detail.project, detail, state);
+  assert.equal(summary.unknownLabel, label);
+  assert.equal(summary.coverageStatus, "covered");
+  assert.match(renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates: state })), /Sources vérifiées · Node 24\.x géré par Vercel/);
+
+  target.vercelArchive.tree = "d".repeat(64);
+  assert.equal(projectSecurity(detail, state).status, "partial");
 });
 
 test("Astro : Google Fonts seul laisse le périmètre des pages et du verrou couvert", () => {

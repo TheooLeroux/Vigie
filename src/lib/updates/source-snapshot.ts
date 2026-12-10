@@ -8,7 +8,7 @@ import type { SecurityFinding } from "./types";
 import { browserDependencies, queryKnownPackages, type BrowserPackage } from "./browser-dependencies";
 import { scanNodeSources, securityCheck } from "./security";
 import { scanDependencyFiles } from "./source-monitor";
-import { dependencyFiles } from "./source-files";
+import { dependencyFiles, sourceSnapshotScopeLimitation } from "./source-files";
 export { inspectableSource } from "./source-files";
 
 export type SourceFile = { path: string; content: string };
@@ -73,7 +73,7 @@ export async function scanSourceSnapshot(files: SourceFile[], options: { source:
     const codeFiles = files.filter(file => /\.(?:html?|[cm]?jsx?|tsx?|css)$/i.test(file.path));
     if (codeFiles.length) {
       if (!unique.length && !limitations.length) analyzed = true;
-      limitations.push("Les fichiers HTML/JavaScript/CSS sont inventoriés et leurs références de bibliothèques analysées. Le code personnalisé, les bibliothèques intégrées et les chargements construits dynamiquement demandent une analyse complémentaire.");
+      limitations.push(sourceSnapshotScopeLimitation);
     }
     for (const file of files.filter(file => /(?:requirements\.txt|pyproject\.toml|composer\.json|Cargo\.toml)$/.test(file.path))) {
       const root = file.path.slice(0, file.path.lastIndexOf("/") + 1);
