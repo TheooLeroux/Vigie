@@ -453,11 +453,15 @@ test("Vue d’ensemble : les blocs avec faille, sans faille et en attente sont v
     checks: [healthCheck({ tool: "Trivy", phase: "before", status: "passed", findings: [] })],
   });
   const html = renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates: state }));
-  const overview = html.split("Couverture et actions par service")[0];
+  assert.doesNotMatch(html, /Couverture et actions par service/);
+  const [overview, workerBlock, frontendBlock] = html.split('<details class="security-findings-block">');
+  assert.match(overview, /Détails du contrôle.*30 composant\(s\) identifié\(s\)/);
+  assert.match(workerBlock, /30 composant\(s\) identifié\(s\)/);
+  assert.match(frontendBlock, /Attendre le prochain contrôle/);
   assert.match(overview, /1 faille connue/);
-  assert.deepEqual([...overview.matchAll(/Bloc : <strong>([^<]+)<\/strong>/g)].map(match => match[1]), ["Backend", "Worker", "Frontend"]);
-  assert.match(overview, /Worker<\/strong><\/span><span[^>]*>Aucune faille connue/);
-  assert.match(overview, /Frontend<\/strong><\/span><span[^>]*>Analyse attendue/);
+  assert.deepEqual([...html.matchAll(/Bloc : <strong>([^<]+)<\/strong>/g)].map(match => match[1]), ["Backend", "Worker", "Frontend"]);
+  assert.match(workerBlock, /Worker<\/strong><\/span><span[^>]*>Aucune faille connue/);
+  assert.match(frontendBlock, /Frontend<\/strong><\/span><span[^>]*>Analyse attendue/);
 });
 
 test("Vue d’ensemble : les bases rattachées figurent avec les services, même si la base est le seul bloc", () => {
@@ -468,7 +472,7 @@ test("Vue d’ensemble : les bases rattachées figurent avec les services, même
   ];
   const render = () => renderToStaticMarkup(createElement(ProjectHealthSummary, { detail, updates: state }));
   const html = render();
-  const list = html.split("security-current-findings")[1].split("Couverture et actions par service")[0];
+  const list = html.split("security-current-findings")[1];
   assert.match(list, /Bloc : <strong>Backend/);
   assert.match(list, /Base de données : <strong>NES App · Supabase/);
   assert.match(list, /Premier relevé en attente/);

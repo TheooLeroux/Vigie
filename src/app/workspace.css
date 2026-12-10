@@ -182,7 +182,11 @@ details[open] > .security-group-heading::before { transform: rotate(90deg); }
 .security-block-status { flex-wrap: wrap; align-items: center; }
 .security-block-status .security-group-name { flex: 1 1 12ch; }
 .security-block-status .badge { max-width: 100%; margin-inline-start: auto; white-space: normal; }
-.security-block-coverage { display: grid; gap: 4px; padding: 10px 14px; }
+.security-block-coverage { display: grid; gap: 8px; padding: 12px 14px; overflow-wrap: anywhere; }
+.security-block-report { border-top: 1px solid var(--line); }
+.security-block-report > summary { padding: 10px 14px; color: var(--text); font-size: 12px; }
+.security-block-report summary, .security-block-coverage summary { cursor: pointer; }
+.security-block-coverage details[open] > summary { margin-bottom: 6px; }
 .security-current-findings > .security-findings-block > .security-group-heading {
   align-items: center;
   padding: 10px 14px;

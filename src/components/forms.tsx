@@ -3,9 +3,12 @@ import { useState, type FormEvent } from "react";
 import {
   Check,
   AlertCircle,
+  Building2,
+  Globe2,
   Loader2,
 } from "lucide-react";
 import { Field, Modal } from "./ui";
+import "./project-edit-form.css";
 import type {
   Project,
   ProjectDetail,
@@ -38,10 +41,12 @@ function Actions({
   onClose,
   busy,
   label = "Enregistrer",
+  canSubmit = true,
 }: {
   onClose: () => void;
   busy: boolean;
   label?: string;
+  canSubmit?: boolean;
 }) {
   return (
     <div className="modal-actions">
@@ -53,7 +58,7 @@ function Actions({
       >
         Annuler
       </button>
-      <button className="button primary" type="submit" disabled={busy}>
+      <button className="button primary" type="submit" disabled={busy || !canSubmit}>
         {busy ? <Loader2 className="spin" size={16} /> : <Check size={16} />}{" "}
         {label}
       </button>
@@ -83,9 +88,15 @@ export function ProjectForm({
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const [clientId, setClientId] = useState(
-    project.clientId || "",
+  const [initial] = useState(() => ({
+    name: project.name, url: project.url, description: project.description, clientId: project.clientId || "",
+  }));
+  const [draft, setDraft] = useState(initial);
+  const changes = Object.fromEntries(
+    Object.entries(draft).filter(([key, value]) => value !== initial[key as keyof typeof initial]),
   );
+  const { clientId } = draft;
+  const setClientId = (id: string) => setDraft(previous => ({ ...previous, clientId: id }));
   const [newClientName, setNewClientName] = useState("");
   const [localClients, setLocalClients] = useState<Client[]>([]);
   async function addClient() {
@@ -103,7 +114,8 @@ export function ProjectForm({
     }
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
-    const v = values(e);
+    e.preventDefault();
+    if (busy || !Object.keys(changes).length) return;
     if (clientId === "__new") {
       setError("Créez le client avant d’enregistrer le projet.");
       return;
@@ -112,12 +124,8 @@ export function ProjectForm({
     setError("");
     try {
       await onSubmit({
-        ...v,
-        clientId: clientId || null,
-        tags: String(v.tags || "")
-          .split(",")
-          .map((t) => t.trim())
-          .filter(Boolean),
+        ...changes,
+        ...(Object.hasOwn(changes, "clientId") && { clientId: clientId || null }),
       });
     } catch (e) {
       setError((e as Error).message);
@@ -128,111 +136,81 @@ export function ProjectForm({
   return (
     <Modal
       title="Modifier le projet"
-      description="Mettez à jour les informations de référence du projet."
+      description={project.name}
       onClose={() => !busy && onClose()}
       wide
     >
-      <form onSubmit={submit}>
-        <div className="form-grid">
-          <Field label="Nom du projet *">
-            <input
-              name="name"
-              autoFocus
-              required
-              maxLength={200}
-              placeholder="Ex. Site de l’agence"
-              defaultValue={project?.name}
-            />
-          </Field>
-          <Field label="URL principale">
-            <input
-              name="url"
-              type="url"
-              placeholder="https://exemple.fr"
-              defaultValue={project?.url}
-            />
-          </Field>
-          <Field label="Client ou organisation">
-            <select
-              value={clientId}
-              onChange={(e) => setClientId(e.target.value)}
-            >
-              <option value="">À rattacher</option>
-              {[
-                ...clients,
-                ...localClients.filter(
-                  (c) => !clients.some((existing) => existing.id === c.id),
-                ),
-              ]
-                .sort((a, b) => a.name.localeCompare(b.name, "fr"))
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              <option value="__new">+ Créer un client</option>
-            </select>
-          </Field>
-          {clientId === "__new" && (
-            <div className="field span-2">
-              <label htmlFor="new-client-name">Nom du nouveau client</label>
-              <div className="inline-client-create">
-                <input
-                  id="new-client-name"
-                  value={newClientName}
-                  onChange={(e) => setNewClientName(e.target.value)}
-                  maxLength={200}
-                />
-                <button
-                  type="button"
-                  className="button secondary"
-                  disabled={busy || !newClientName.trim()}
-                  onClick={addClient}
-                >
-                  Créer le client
-                </button>
-              </div>
+      <form className="project-edit-form" onSubmit={submit}>
+        <div className="project-edit-body">
+          <fieldset disabled={busy}>
+            <legend><Globe2 size={16} aria-hidden="true" />Identité du site</legend>
+            <div className="project-edit-fields">
+              <Field label="Nom du projet">
+                <input name="name" autoFocus required maxLength={200} value={draft.name}
+                  onChange={e => setDraft({ ...draft, name: e.target.value })} />
+              </Field>
+              <Field label="URL principale">
+                <input name="url" type="url" maxLength={2000} placeholder="https://exemple.fr" value={draft.url}
+                  onChange={e => setDraft({ ...draft, url: e.target.value })} />
+              </Field>
+              <Field label="Description et notes" span>
+                <textarea name="description" rows={3} maxLength={10000} placeholder="À quoi sert ce site ?"
+                  value={draft.description} onChange={e => setDraft({ ...draft, description: e.target.value })} />
+              </Field>
             </div>
-          )}
-          <Field label="Criticité">
-            <select
-              name="criticality"
-              defaultValue={project?.criticality || "standard"}
-            >
-              <option value="standard">Standard</option>
-              <option value="important">Important</option>
-              <option value="critical">Critique</option>
-            </select>
-          </Field>
-          <Field
-            label="Étiquettes"
-            hint="Séparez les étiquettes par une virgule."
-          >
-            <input
-              name="tags"
-              placeholder="Vitrine, E-commerce…"
-              defaultValue={project?.tags.join(", ")}
-            />
-          </Field>
-          <Field
-            label="Description et notes"
-            span
-            hint="Conservez les mots de passe et clés dans votre coffre habituel."
-          >
-            <textarea
-              name="description"
-              rows={3}
-              maxLength={10000}
-              placeholder="Rôle du site, particularités, informations utiles…"
-              defaultValue={project?.description}
-            />
-          </Field>
+          </fieldset>
+          <fieldset disabled={busy}>
+            <legend><Building2 size={16} aria-hidden="true" />Rattachement</legend>
+            <Field label="Client ou organisation">
+              <select
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+              >
+                <option value="">À rattacher</option>
+                {[
+                  ...clients,
+                  ...localClients.filter(
+                    (c) => !clients.some((existing) => existing.id === c.id),
+                  ),
+                ]
+                  .sort((a, b) => a.name.localeCompare(b.name, "fr"))
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                <option value="__new">+ Créer un client</option>
+              </select>
+            </Field>
+            {clientId === "__new" && (
+              <div className="field span-2">
+                <label htmlFor="new-client-name">Nom du nouveau client</label>
+                <div className="inline-client-create">
+                  <input
+                    id="new-client-name"
+                    value={newClientName}
+                    onChange={(e) => setNewClientName(e.target.value)}
+                    maxLength={200}
+                  />
+                  <button
+                    type="button"
+                    className="button secondary"
+                    disabled={busy || !newClientName.trim()}
+                    onClick={addClient}
+                  >
+                    Créer le client
+                  </button>
+                </div>
+              </div>
+            )}
+          </fieldset>
         </div>
         <FormError error={error} />
         <Actions
           onClose={onClose}
           busy={busy}
-          label="Enregistrer les modifications"
+          canSubmit={Object.keys(changes).length > 0 && !!draft.name.trim() && clientId !== "__new"}
+          label="Enregistrer"
         />
       </form>
     </Modal>
