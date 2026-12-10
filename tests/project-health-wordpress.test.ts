@@ -197,7 +197,8 @@ test("Disponibilité : les composants manuels n’empêchent pas un WordPress te
   state.runs[0].results[0].manualUpdates = [{package:"plugins/private-pro",version:"3",reason:"Privé",action:"Intervention manuelle"}];
   let html = renderToStaticMarkup(createElement(UpdateReadiness,{state}));
   assert.match(html,/WordPress est prêt pour une maintenance/);
-  assert.match(html,/Ils ne bloquent pas/);
+  assert.match(html,/extensions et les thèmes compatibles/);
+  assert.match(html,/Le cœur WordPress conserve sa version/);
   state.enabled = false;
   state.disabledReason = "Exécuteur déconnecté.";
   state.targets[0].unavailable = "Le contrôle de l’agent a expiré.";
