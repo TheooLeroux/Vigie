@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 const config: NextConfig = {
   serverExternalPackages: ["node:sqlite"],
   outputFileTracingIncludes: {
+    "/api/maintenance/installed-packages": ["./generated/vercel-installed-packages.json"],
     "/api/*": ["./connectors/wordpress/vigie-observer.php", "./generated/vercel-worker.b64"],
   },
   poweredByHeader: false,

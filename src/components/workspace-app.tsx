@@ -72,6 +72,7 @@ import { ProjectSupabase } from "./project-supabase";
 import { ProjectNeon } from "./project-neon";
 import { ProjectRailwayPostgres } from "./project-railway-postgres";
 import { ProjectConvex } from "./project-convex";
+import { ProjectVercelInstalled } from "./project-vercel-installed";
 import { ProjectRouting } from "./project-routing";
 import { ProjectAvailability } from "./fleet-observations";
 import { VercelInventoryPanel } from "./vercel-panel";
@@ -768,6 +769,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
             {detail.neon?.map(({ ref, report }) => <ProjectNeon key={ref} report={report} />)}
             {detail.railwayPostgres !== undefined && <ProjectRailwayPostgres report={detail.railwayPostgres} />}
             {detail.convex !== undefined && <ProjectConvex report={detail.convex} />}
+            {detail.vercelInstalled !== undefined && <ProjectVercelInstalled report={detail.vercelInstalled} />}
             <ProjectRouting report={detail.routing} />
             {detail.publicAvailability && <ProjectAvailability {...detail.publicAvailability} />}
             <RailwayMoves key={p.id} projectId={p.id} moves={detail.railwayMoves ?? []} request={api} onRefresh={refresh} />

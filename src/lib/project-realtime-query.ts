@@ -4,12 +4,14 @@ import { supabaseMonitorKey, supabaseTargets } from "./supabase-monitor";
 import { neonMonitorKey, neonTargets } from "./neon-monitor";
 import { railwayPostgresMonitorKey, railwayPostgresTarget } from "./railway-postgres-monitor";
 import { convexMonitorKey, convexTarget } from "./convex-monitor";
+import { installedReportKey, vigieInstalledTarget } from "./vercel-installed-packages";
 
-const databaseLinks = [
+const reportLinks = [
   ...supabaseTargets.flatMap(target => target.projectIds.map(id => `('${id}', '${supabaseMonitorKey(target)}')`)),
   ...neonTargets.map(target => `('${target.projectId}', '${neonMonitorKey(target)}')`),
   `('${railwayPostgresTarget.projectId}', '${railwayPostgresMonitorKey}')`,
   `('${convexTarget.projectId}', '${convexMonitorKey}')`,
+  `('${vigieInstalledTarget.projectId}', '${installedReportKey}')`,
 ].join(", ");
 
 // Only revisions leave Neon. The live engine computes these on its
@@ -43,7 +45,7 @@ availability AS (
   UNION ALL SELECT 'availability:' || id, id, 'detail', md5(item::text || expires_at)
     FROM availability WHERE item IS NOT NULL
   UNION ALL SELECT c.cache_key, p.id, 'detail', c.expires_at
-    FROM wordpress_catalog c JOIN (VALUES ${databaseLinks}) AS link(project_id, cache_key) ON link.cache_key = c.cache_key
+    FROM wordpress_catalog c JOIN (VALUES ${reportLinks}) AS link(project_id, cache_key) ON link.cache_key = c.cache_key
     JOIN projects p ON p.id = link.project_id WHERE p.workspace = 'live'
   UNION ALL SELECT 'project:' || id, id, 'project', md5(data || COALESCE(client_id, '')) FROM projects WHERE workspace = 'live'
   UNION ALL SELECT 'client:' || id, NULL, 'workspace', md5(data) FROM clients WHERE workspace = 'live'
