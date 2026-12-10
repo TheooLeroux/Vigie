@@ -70,6 +70,7 @@ import {
 import { ProjectVersions } from "./project-versions";
 import { ProjectSupabase } from "./project-supabase";
 import { ProjectNeon } from "./project-neon";
+import { ProjectRailwayPostgres } from "./project-railway-postgres";
 import { ProjectRouting } from "./project-routing";
 import { ProjectAvailability } from "./fleet-observations";
 import { VercelInventoryPanel } from "./vercel-panel";
@@ -764,6 +765,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
             )}
             {detail.supabase?.map(({ ref, report }) => <ProjectSupabase key={ref} report={report} />)}
             {detail.neon?.map(({ ref, report }) => <ProjectNeon key={ref} report={report} />)}
+            {detail.railwayPostgres !== undefined && <ProjectRailwayPostgres report={detail.railwayPostgres} />}
             <ProjectRouting report={detail.routing} />
             {detail.publicAvailability && <ProjectAvailability {...detail.publicAvailability} />}
             <RailwayMoves key={p.id} projectId={p.id} moves={detail.railwayMoves ?? []} request={api} onRefresh={refresh} />
