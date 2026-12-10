@@ -6,7 +6,7 @@ import { observedProjectDetail } from "../src/lib/project-observations";
 import { controlSource } from "../src/lib/automatic-control-state";
 import { productionTargetHeld } from "../src/lib/production-observation";
 import { postgresPool } from "../src/lib/storage";
-import { githubRequest, githubUpdateToken, repositoryAllowed } from "../src/lib/updates/github";
+import { githubRequest, githubUpdateToken, repositoryAllowed, GitHubAccessError } from "../src/lib/updates/github";
 import { prepareUpdateTargets } from "../src/lib/updates/targets";
 
 async function main() {
@@ -25,7 +25,18 @@ async function main() {
       if (!commit || !/^[a-f0-9]{40}$/.test(commit)) throw new Error("Commit de production absent.");
       const token = githubUpdateToken(target.repository);
       const get = (path: string) => githubRequest("/repos/" + target.repository + "/contents/" + path + "?ref=" + commit, token);
-      const root = await get("").catch(() => { throw new Error("Racine du dépôt illisible au commit de production."); });
+      const root = await get("").catch(async error => {
+        if (!(error instanceof GitHubAccessError)) throw error;
+        const path = "/repos/" + target.repository;
+        const status = (suffix: string) => githubRequest(path + suffix, token).then(() => 200).catch(e => {
+          if (e instanceof GitHubAccessError) return e.githubStatus;
+          throw e;
+        });
+        console.error(JSON.stringify({ project: detail.project.name, repository: target.repository, branch: target.branch, commit,
+          repositoryHttp: await status(""), commitHttp: await status("/commits/" + commit),
+          branchHttp: target.branch ? await status("/branches/" + encodeURIComponent(target.branch)) : null, contentsHttp: error.githubStatus }));
+        throw error;
+      });
       const files = new Set<string>(root.map((f: {name: string}) => f.name));
       const content = async (path: string) => {
         const f = await get(path);
