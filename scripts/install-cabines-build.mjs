@@ -21,7 +21,7 @@ async function main() {
   if (action === "publish" && expected === mainRef.commit.sha && prior?.object.sha === expected) return;
   check(mainRef.commit.sha === base, "La branche principale a changé depuis le contrôle.");
   const script = await readFile(new URL("./build-lescabines-api.mjs", import.meta.url), "utf8");
-  check(blob(script) === "ddeb3df374c1fd99405f7f597f987a5b8b99e0e6", "Le constructeur a changé.");
+  check(blob(script) === "324ccfd301de6a3e68cff61fb1919a1c0f38ed43", "Le constructeur a changé.");
   const files = [];
   for (const [file, hash] of [["package.json","42f5b378a0f2a2985944357259a53276e4f0b9bbf987083f0c708490fcdb0f78"],["vercel.json","b437d0cd5eedb0079a6e2735ec3a094cce654055ebfadcc580c685d972ca92b9"]]) {
     const path = "apps/api/" + file, source = await api("/contents/" + path + "?ref=" + base);

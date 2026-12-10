@@ -1,7 +1,10 @@
 // Build Output API adapter for the Git-linked lescabines-api project.
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -101,6 +104,35 @@ function inventory(folder) {
   return { privatePackages: [...privatePackages].sort(), js, files: files.length, digest: hash(JSON.stringify(files.sort())), packages: [...versions.values()].sort((a,b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)) };
 }
 
+async function verifyHealth(folder, handler) {
+  // Start the shipped files outside the checkout so missing dependencies cannot
+  // resolve from its node_modules. The health endpoint does not access the database.
+  const isolated = join(work, "health");
+  cpSync(folder, isolated, { recursive: true });
+  const reservation = createServer();
+  reservation.listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const { port } = reservation.address();
+  await new Promise(resolve => reservation.close(resolve));
+  const child = spawn(process.execPath, [handler], { cwd: isolated, stdio: "ignore", env: {
+    NODE_ENV: "production", API_PORT: String(port), SUPABASE_URL: "https://example.invalid",
+    SUPABASE_SERVICE_ROLE_KEY: "local-health-test", PIN_PEPPER: "local-health-test",
+  } });
+  const closed = once(child, "close");
+  try {
+    for (let attempt = 0; attempt < 50 && child.exitCode === null; attempt++) {
+      const response = await fetch("http://127.0.0.1:" + port + "/sante", { redirect: "error", signal: AbortSignal.timeout(800) }).catch(() => undefined);
+      if (response?.ok) {
+        const health = await response.json();
+        if (health.statut === "ok" && health.service === "api-lescabines") return;
+        break;
+      }
+      await delay(200);
+    }
+    throw Error("La fonction produite ne répond pas correctement sur /sante.");
+  } finally { child.kill("SIGKILL"); await closed; }
+}
+
 try {
   mkdirSync(checkout);
   const archive = join(work, "source.tar");
@@ -135,6 +167,7 @@ try {
   const config = json(join(fn, ".vc-config.json"));
   if (readdirSync(join(output, "functions")).join() !== "index.func" || config.runtime !== "nodejs24.x" ||
       !lstatSync(join(fn, config.handler)).isFile()) throw Error("Sortie Fastify inattendue.");
+  await verifyHealth(fn, config.handler);
   const report = { commit, route: "index", runtime: config.runtime, ...inventory(fn) };
   const raw = Buffer.from(JSON.stringify(report)), digest = hash(raw);
   const routing = json(join(output, "config.json"));
