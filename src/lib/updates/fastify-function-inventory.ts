@@ -12,6 +12,8 @@ const count = z.number().int().min(0).max(100_000);
 const pkg = z.object({ name: z.string().regex(/^(?:@[\w.-]+\/)?[\w.-]+$/).max(214), version: z.string().max(128).refine(v => valid(v) === v) });
 const list = z.array(pkg).max(2000);
 const scriptReport = z.object({ files: count, identical: count, mapped: count, unidentified: count, bundled: list,
+  reproduced: z.array(z.object({ path: z.string().max(500), name: pkg.shape.name, version: pkg.shape.version,
+    modules: count.positive(), commit: z.string().regex(/^[a-f0-9]{40}$/), sha256: z.string().regex(/^[a-f0-9]{64}$/) })).max(100).optional(),
   opaque: z.array(z.string().min(1).max(500).regex(/^[^\x00-\x1f\\]+$/)).max(4000) });
 export type FunctionJavaScript = z.infer<typeof scriptReport>;
 const schema = z.object({ commit: z.string().regex(/^[a-f0-9]{40}$/), route: z.literal("index"), runtime: z.literal("nodejs24.x"),

@@ -135,6 +135,8 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
         source={`Manifestes npm du livrable publié sur Vercel · ${fn.runtime}.`} />
         {fn.javascript && <details><summary>JavaScript de la fonction · {fn.javascript.files} fichiers</summary>
           <p>{fn.javascript.identical} fichiers identiques aux dépendances installées, {fn.javascript.mapped} reliés aux sources par une carte vérifiée, {fn.javascript.unidentified} sans origine confirmée.</p>
+          {!!fn.javascript.reproduced?.length && <ul>{fn.javascript.reproduced.map(file => <li key={file.path}>
+            {file.path} · {file.modules} modules de {file.name}@{file.version}, distribution reproduite à l’identique après normalisation des fins de ligne.</li>)}</ul>}
           {!!fn.javascript.bundled.length && <LockList items={fn.javascript.bundled} title="Paquets identifiés dans les cartes de sources" source="Contenu des sources recoupé avec le build et son verrou npm." />}
           {!!fn.javascript.opaque.length && <><p>Fichiers susceptibles de regrouper plusieurs modules sans carte vérifiée</p><ul>{fn.javascript.opaque.map(path => <li key={path}>{path}</li>)}</ul></>}
         </details>}

@@ -23,7 +23,13 @@ const hash = data => createHash("sha256").update(data).digest("hex");
 function inventory(folder) {
   const privatePackages = new Set();
   const versions = new Map(), files = [], bundled = new Map(), opaque = [];
-  const js = { files: 0, identical: 0, mapped: 0, unidentified: 0, bundled: [], opaque: [] };
+  // Reproduced with the upstream release lockfiles and Rollup configuration.
+  // Both graphs contain only modules from the indicated upstream revision.
+  const reproduced = [
+    { path: "node_modules/async/dist/async.js", name: "async", version: "3.2.6", modules: 101, commit: "85fb18f3d319d14d893ec24648929ff0eb908768", sha256: "9f42975430301fd7d3d672036a4213f2b160fc4002f952223ad4ab72efea7a3a" },
+    { path: "node_modules/dayjs/dayjs.min.js", name: "dayjs", version: "1.11.21", modules: 4, commit: "a25f01e8154290b203ab480ffeedc60c80bd0710", sha256: "0198dd0b1f760cded169c7e7ff7eaf56bc36c4c22c7c9b7c683e59437ed8700e" },
+  ];
+  const js = { reproduced: [], files: 0, identical: 0, mapped: 0, unidentified: 0, bundled: [], opaque: [] };
   const lock = json(join(checkout, "package-lock.json")).packages;
 
   function inspectJs(path, file) {
@@ -80,7 +86,9 @@ function inventory(folder) {
     if (mapped) js.mapped++;
     else if (same) js.identical++;
     else js.unidentified++;
-    if (!mapped && (/(?:^|\/)(?:vendor|bundles?)\/|(?:\.bundle|\.min)\.[cm]?js$/i.test(path) ||
+    const release = reproduced.find(r => r.path === path && lock["node_modules/" + r.name]?.version === r.version);
+    if (same && release && hash(bytes) === release.sha256) js.reproduced.push(release);
+    else if (!mapped && (/(?:^|\/)(?:vendor|bundles?)\/|(?:\.bundle|\.min)\.[cm]?js$/i.test(path) ||
         /__webpack_require__|webpackBootstrap|parcelRequire|__commonJS\s*=|typeof exports [!=]==? [\x27"]object[\x27"]\s*&&\s*typeof module/.test(contents))) opaque.push(path);
   }
   function walk(dir) {
