@@ -16,6 +16,7 @@ export type UpdateTarget = {
   unavailable: string | null;
   builder?: string;
   npmDeploymentId?: string;
+  standalonePnpm?: import("./standalone-pnpm").StandalonePnpm;
   capability?: import("./capabilities").MaintenanceCapability;
 };
 export type UpdateStage = "queued" | "checking" | "updating" | "publishing" | "verifying" | "completed" | "failed" | "attention";

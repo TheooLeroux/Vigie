@@ -19,6 +19,7 @@ export type PreviewRun = {
   manager?: "npm" | "pnpm";
   autoPromote?: boolean;
   hostedRoutes?: number;
+  runtimeProfile?: string;
   staticFramework?: "astro" | "vite" | "create-react-app";
   expectedVersions?: Record<string, string>;
   npmAllowances?: import("./hosted-npm-plan").HostedNpmPlan["allowances"];
@@ -32,10 +33,12 @@ export type PreviewTarget = {
 function reason(project: Project, remote: VercelProjectView, staticFramework?: string) {
   if (project.lifecycle !== "active") return "Projet archivé.";
   if (!remote.configured || remote.missingSince || remote.connectionError) return "Connexion Vercel à actualiser.";
-  if (staticFramework ? remote.framework && remote.framework !== staticFramework : remote.framework !== "nextjs") return remote.framework
+  const framework = remote.framework ?? remote.production?.framework;
+  const mixed = framework === "vite" || framework === "create-react-app";
+  if (staticFramework ? framework && framework !== staticFramework : framework !== "nextjs" && !mixed) return remote.framework
     ? `Framework ${remote.framework}. Le moteur prend en charge Next.js.`
     : "Framework du projet à confirmer dans Vercel.";
-  if (remote.rootDirectory || remote.customBuildSettings) return "Configuration de build personnalisée à qualifier.";
+  if (remote.rootDirectory || remote.customBuildSettings && !mixed) return "Configuration de build personnalisée à qualifier.";
   if (remote.production?.state !== "READY" || !remote.production.commit || !remote.repository ||
       remote.repository.toLowerCase() !== remote.production.repository?.toLowerCase()) return "Source de la production à confirmer dans Vercel.";
   if (process.env.VIGIE_UPDATES_ENABLED !== "1") return "Mises à jour désactivées.";

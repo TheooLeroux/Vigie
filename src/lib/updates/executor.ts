@@ -2,6 +2,7 @@ import { updateRailwayPnpm } from "./railway-pnpm";
 import { activeNpmReleaseSource } from "./npm-release-source";
 import { awaitProductionUpdate, startProductionUpdate } from "./preview-service";
 import { randomUUID } from "node:crypto";
+import { runProductionWordPress } from "./wordpress-production";
 import { readAutomaticControls } from "../automatic-control-storage";
 import { mkdtemp, writeFile, readFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -796,7 +797,9 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
           }
           if (!executeGroup && !run.purpose && targets[0].mode === "git" && !npmTargets.has(targets[0].id) && !pnpmTargets.has(targets[0].id) && !hostedStatics.has(targets[0].id))
             throw new ApiError("Cette source ne dispose pas encore d’une publication directe qualifiée chez son hébergeur.", 409);
-          if (hostedStatics.has(targets[0].id)) {
+          if (!executeGroup && targets[0].mode === "wordpress") {
+            await runProductionWordPress(targets[0], results[0], run.id, run.purpose === "assessment", progress);
+          } else if (hostedStatics.has(targets[0].id)) {
             const target = targets[0];
             const key = { projectId: target.projectId, remoteId: target.remoteId, connectionId: target.connectionId };
             await progress("updating", "Validation des dépendances sur les sources hébergées par Vercel.");

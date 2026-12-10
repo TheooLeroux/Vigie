@@ -58,7 +58,7 @@ async function main() {
   const sha = process.env.VIGIE_SOURCE_SHA;
   if (!sha || !/^[a-f0-9]{40}$/.test(sha) || (process.env.VIGIE_BUILD_PROVIDER !== "railway" && (process.env.VERCEL_ENV !== "production" || sha !== process.env.VERCEL_GIT_COMMIT_SHA)))
     throw new Error("Identité du build pnpm non confirmée.");
-  if (["pnpm-workspace.yaml", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lock", "bun.lockb"].some(existsSync))
+  if ((existsSync("pnpm-workspace.yaml") && digest(read("pnpm-workspace.yaml")) !== process.env.VIGIE_PNPM_WORKSPACE_HASH) || ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lock", "bun.lockb"].some(existsSync))
     throw new Error("Verrou pnpm autonome requis.");
   const original = read("package.json"), raw = read(lock), manifest = JSON.parse(original);
   const version = pnpmVersion(manifest, raw);

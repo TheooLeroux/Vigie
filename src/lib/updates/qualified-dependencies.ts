@@ -5,7 +5,7 @@ import { ApiError } from "../api-error";
 export function qualifiedDependencies(target: UpdateTarget, control?: AutomaticControl) {
   const q = control?.sourceQualification;
   if (!q) return;
-  if (target.mode !== "git" || q.family !== "node" || q.sharedLock || !q.scripts.includes("build") ||
+  if (target.mode !== "git" || q.family !== "node" || (q.sharedLock && !(q.lock === "pnpm-lock.yaml" && !target.root && target.standalonePnpm?.commit === q.commit)) || !q.scripts.includes("build") ||
       !q.manifests.includes("package.json") || !["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"].includes(q.lock ?? "")) return;
   const [id, project, connection, repository, root, deployments] = JSON.parse(control!.identity);
   if (control!.error || id !== target.id || project !== target.projectId || connection !== target.connectionId ||

@@ -1,4 +1,5 @@
 import { recordedNpmDeployments } from "./npm-release-source";
+import { readStandalonePnpm } from "./standalone-pnpm";
 import { productionTargetHeld, railwayProductionServices } from "../production-observation";
 import { hostingControlIssue } from "../hosting-controls";
 import { suspendedVercelSibling } from "./source-impact";
@@ -8,7 +9,7 @@ import { projectHostingInstallations } from "../hosting-discovery";
 import { requireProject } from "../db";
 import { ApiError } from "../http";
 import { githubUpdateToken, repositoryAllowed } from "./github";
-import { readConfiguredUpdateTargets } from "./storage";
+import { readConfiguredUpdateTargets, readUpdateSource } from "./storage";
 import type { UpdateTarget } from "./types";
 import { maintenanceCapability } from "./capabilities";
 import { readAutomaticControls } from "../automatic-control-storage";
@@ -49,17 +50,25 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
       targets.push({ id: `hosting:${item.id}`, projectId, name: item.domains[0] || project.name, provider: "o2switch", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: null, branch: null, root: item.documentRoot, url: item.domains[0] ? `https://${item.domains[0]}/` : null, mode: "archive", configured: true, unavailable: "Maintenance spécifique à qualifier.", capability: maintenanceCapability({ provider: "o2switch", repository: null, root: item.documentRoot, url: null, mode: "archive" }, { installation: item.kind }) });
       continue;
     }
+    const id = "wordpress:" + item.id;
+    const agent = configured.has(id) && (await readUpdateSource(id))?.settings.localAgent;
+    const ready = !!agent && agent.ready && agent.environment === "production" && item.suggestedEnvironment === "production" && !item.missingSince && !item.ignored;
     let url = item.domains[0] ? `https://${item.domains[0]}/` : null;
     try {
       const home = new URL(item.inventory?.site?.home || "");
       if (home.protocol === "https:" && !home.username && !home.password && [...item.domains, ...item.aliases].includes(home.hostname)) url = home.href;
     } catch {}
-    targets.push({ id: `wordpress:${item.id}`, projectId, name: item.domains[0] || project.name, provider: "o2switch", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: null, branch: null, root: item.documentRoot, url, mode: "wordpress", configured: false, unavailable: null });
+    targets.push({ id, projectId, name: item.domains[0] || project.name, provider: "o2switch", connectionId: item.connectionId, remoteId: item.id, environmentId: null, repository: null, branch: null, root: item.documentRoot, url, mode: "wordpress", configured: ready, unavailable: ready ? null : "Agent de production WordPress à confirmer.",
+      capability: { family: "wordpress", workload: "web", status: ready ? "automatic" : "qualify", adapter: ready ? "wordpress" : null, label: "WordPress", reason: ready ? "Extensions et thèmes vérifiés par l’agent de production." : "Agent de production WordPress à confirmer." } });
   }
   const receipts = await recordedNpmDeployments(targets.filter(t => t.provider === "railway" && t.mode === "git").map(t => t.id));
+  const standalone = await readStandalonePnpm(vercel.filter(v => !v.excluded && !v.rootDirectory).map(v => ({ id: `vercel:${v.connectionId}:${v.id}`, commit: v.production?.commit })));
   function qualify(controls: ReadonlyMap<string, AutomaticControl>, fleet = vercel) {
     return targets.map(target => {
       const cached = controls.get(target.id);
+      const receipt = standalone.get(target.id);
+      const q = cached?.sourceQualification;
+      const independent = q && receipt?.commit === q.commit && q.lock === "pnpm-lock.yaml" && !q.root ? receipt : undefined;
       const v = vercel.find(item => item.connectionId === target.connectionId && item.id === target.remoteId);
       const r = railway.flatMap(item => item.connectionId === target.connectionId ? item.services : []).find(item => item.id === target.remoteId && item.environmentId === target.environmentId);
       const active = r?.activeDeployments;
@@ -68,10 +77,10 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
       const capability = fromNpmArchive && target.url ? {
         family: "node" as const, workload: "web" as const, adapter: "node-web" as const, status: "automatic" as const,
         label: "Application Node", reason: "Dépendances identifiées par le reçu du déploiement Railway actif.",
-      } : target.capability || maintenanceCapability(target, target.mode === "wordpress" ? { installation: "wordpress" } : v ? { framework: v.production?.framework || v.framework, runtimes: v.production?.analysis?.status === "observed" && !v.production.analysis.truncated && !v.production.analysis.refreshFailed ? v.production.analysis.runtimes.map(item => item.name) : undefined, commit: v.production?.commit, source: cached?.sourceQualification } : { framework: evidence?.framework, staticSite: evidence?.staticSite, image: r?.image, cron: r?.cronSchedule, commit: evidence?.commit, source: cached?.sourceQualification });
+      } : target.capability || maintenanceCapability(target, target.mode === "wordpress" ? { installation: "wordpress" } : v ? { framework: v.production?.framework || v.framework, runtimes: v.production?.analysis?.status === "observed" && !v.production.analysis.truncated && !v.production.analysis.refreshFailed ? v.production.analysis.runtimes.map(item => item.name) : undefined, commit: v.production?.commit, source: independent ? { ...q, sharedLock: false } : q } : { framework: evidence?.framework, staticSite: evidence?.staticSite, image: r?.image, cron: r?.cronSchedule, commit: evidence?.commit, source: cached?.sourceQualification });
       const sibling = capability.status === "automatic" && suspendedVercelSibling(target, fleet);
       const displaced = productionTargetHeld({ routing }, target.provider, target.remoteId);
-      return { ...target, ...(fromNpmArchive && { npmDeploymentId: active![0].id }), capability, unavailable: project.lifecycle !== "active" ? "Projet archivé." : displaced ? "Ce service ne correspond plus à la destination publique confirmée." : capability.status !== "automatic" ? capability.reason : sibling ? `Publication suspendue. La branche déploie aussi ${sibling.name} sur Vercel.` : target.unavailable || (!target.url && capability.adapter !== "node-worker" && capability.adapter !== "railway-image" ? "Renseignez une URL pour vérifier le site après publication." : !target.configured ? "Configurez l’accès de mise à jour une première fois." : target.mode === "git" ? !target.branch && !fromNpmArchive ? "Synchronisez l’hébergement pour identifier la branche de production." : !(target.provider === "vercel" && capability.adapter === "node-static") && (!repositoryAllowed(target.repository!) || !githubUpdateToken(target.repository!)) ? "Autorisez ce dépôt dans les accès de mise à jour GitHub." : null : target.mode === "archive" && !configured.has(target.id) ? "Ajoutez les sources du projet une première fois." : null) };
+      return { ...target, ...(independent && { standalonePnpm: independent }), ...(fromNpmArchive && { npmDeploymentId: active![0].id }), capability, unavailable: project.lifecycle !== "active" ? "Projet archivé." : displaced ? "Ce service ne correspond plus à la destination publique confirmée." : capability.status !== "automatic" ? capability.reason : sibling ? `Publication suspendue. La branche déploie aussi ${sibling.name} sur Vercel.` : target.unavailable || (!target.url && capability.adapter !== "node-worker" && capability.adapter !== "railway-image" ? "Renseignez une URL pour vérifier le site après publication." : !target.configured ? "Configurez l’accès de mise à jour une première fois." : target.mode === "git" ? !target.branch && !fromNpmArchive ? "Synchronisez l’hébergement pour identifier la branche de production." : !(target.provider === "vercel" && capability.adapter === "node-static") && (!repositoryAllowed(target.repository!) || !githubUpdateToken(target.repository!)) ? "Autorisez ce dépôt dans les accès de mise à jour GitHub." : null : target.mode === "archive" && !configured.has(target.id) ? "Ajoutez les sources du projet une première fois." : null) };
     });
   }
   return { ids: targets.map(target => target.id), targets, qualify };

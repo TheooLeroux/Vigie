@@ -1,5 +1,7 @@
 import { parseArgs } from "node:util";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { inspectProductionWordPress } from "../src/lib/updates/wordpress-production";
+import { hostingInstallation } from "../src/lib/hosting-discovery";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,16 +23,20 @@ async function main() {
   for (const id of ids) {
     try {
       const control = controls.get(id);
-      if (!control) throw new Error("Récolte absente.");
-      const projectId = z.string().uuid().parse(JSON.parse(control.identity)[1]);
+      const projectId = z.string().uuid().parse(id.startsWith("wordpress:")
+        ? (await hostingInstallation(id.slice(10)))?.project?.id : control && JSON.parse(control.identity)[1]);
       const detail = await observedProjectDetail(projectId, "live");
       const target = (await prepareUpdateTargets(detail)).targets.find(t => t.id === id);
       if (!target || target.unavailable || !target.configured || detail.project.lifecycle !== "active" ||
           productionTargetHeld(detail, target.provider, target.remoteId)) throw new Error(target?.unavailable || "Cible de production indisponible.");
-      if (target.provider === "vercel") {
-        const { manager, staticFramework, scope } = await hostedDependencyPreflight({ projectId, connectionId: target.connectionId, remoteId: target.remoteId });
-        console.log(JSON.stringify({ project: detail.project.name, service: target.name, manager, framework: staticFramework ?? "nextjs", commit: scope.commit, deploymentId: scope.productionId }));
+      if (target.mode === "wordpress") {
+        const { plan, home } = await inspectProductionWordPress(target, randomUUID());
+        console.log(JSON.stringify({ project: detail.project.name, service: target.name, home, wordpress: plan.wordpress.current, php: plan.php, plugins: plan.plugins.length, themes: plan.themes.length }));
+      } else if (target.provider === "vercel") {
+        const { manager, framework, scope } = await hostedDependencyPreflight({ projectId, connectionId: target.connectionId, remoteId: target.remoteId });
+        console.log(JSON.stringify({ project: detail.project.name, service: target.name, manager, framework, commit: scope.commit, deploymentId: scope.productionId }));
       } else {
+        if (!control) throw new Error("Récolte absente.");
         const { commit, deploymentId } = await railwayPnpmPreflight(target, control);
         let archive;
         if (values["read-railway-sources"]) {

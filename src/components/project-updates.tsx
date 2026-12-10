@@ -61,7 +61,7 @@ export function UpdateReadiness({ state }: { state: UpdateState }) {
       <p>{target.unavailable || target.capability?.reason}</p>
     </li>)}</ul>}
     {state.targets.length === 0 && <p>Aucun service de mise à jour rattaché. Consultez les connexions et la configuration.</p>}
-    {wordpress && <p>Les composants manuels sont conservés et signalés. Ils ne bloquent pas la mise à jour du cœur et des autres extensions compatibles.</p>}
+    {wordpress && <p>L’agent peut mettre à jour les extensions et les thèmes compatibles. Le cœur WordPress conserve sa version.</p>}
   </div>;
 }
 export function WordPressManualUpdates({ run, observations, targets = [] }: { run?: UpdateRun; observations?: UpdateState["currentSecurity"]; targets?: UpdateTarget[] }) {

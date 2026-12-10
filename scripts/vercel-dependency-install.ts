@@ -98,11 +98,12 @@ function verifyFiles(file: string, c: Candidate) {
 }
 
 function applicationBuild(manifest: State["manifest"], cwd: string) {
+  if (process.env.VIGIE_BUILD_SCRIPT && !manifest.scripts?.[process.env.VIGIE_BUILD_SCRIPT]) throw new Error("Script de production absent du manifeste.");
   const commands = ["typecheck", "test"].filter((k) => manifest.scripts?.[k]).map(k =>
     k === "test" && manifest.scripts[k].trim() === "react-scripts test"
       ? ["npm", "run", k, "--", "--watch=false", "--passWithNoTests"] : ["npm", "run", k]);
   commands.push(
-    manifest.scripts?.build ? ["npm", "run", "build"] : [process.execPath, "node_modules/next/dist/bin/next", "build"],
+    manifest.scripts?.[process.env.VIGIE_BUILD_SCRIPT || "build"] ? ["npm", "run", process.env.VIGIE_BUILD_SCRIPT || "build"] : [process.execPath, "node_modules/next/dist/bin/next", "build"],
   );
   for (const [command, ...args] of commands) {
     const r = spawnSync(command, args, { cwd, encoding: "utf8", timeout: 300_000, maxBuffer: 16_000_000 });
