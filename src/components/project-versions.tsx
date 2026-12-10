@@ -70,6 +70,11 @@ function NextVersions({ site, lock, packages, shared }: { site: NonNullable<Secu
     </p> : <p>Node.js · Version exacte en exécution non confirmée</p>}
     {packages !== undefined && <LockList items={lockOnly} title={`Verrou du commit${shared ? " partagé" : ""} · ${packages} paquets analysés`}
       source="Composants résolus dans le verrou Git au commit déployé." />}
+    {site.trace && <details><summary>Traces du build Next.js · {site.trace.routes.length} routes</summary>
+      {site.trace.routes.map(route => <LockList key={route.route} items={route.packages}
+        title={`${route.route} · ${route.packages.length} couples paquet/version`}
+        source={`Fichiers référencés par Next.js au build et versions recoupées avec le verrou. Empreintes sans correspondance dans le verrou · ${route.unmatched}.`} />)}
+    </details>}
     {site.limitations.map(item => <p key={item}>{item}</p>)}
   </div>;
 }

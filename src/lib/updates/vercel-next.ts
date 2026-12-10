@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { nextTraceVersions } from "./next-trace-versions";
 import { Parser } from "htmlparser2";
 import { valid } from "semver";
 import type { AutomaticControl, SecurityCoverageDetails } from "../automatic-control-state";
@@ -138,6 +139,7 @@ export async function scanVercelNext(target: UpdateTarget, deploymentId: string,
   const complete = lock && direct && react.length === 2;
   return { ...baseline, checks, ...(!complete && { coverage: "partial" as const }), securityCoverage: {
     scope: "dependencies", limitations: [], ...baseline.securityCoverage, deploymentId,
-    nextSite: { host, path: url.pathname, node, components, limitations },
+    nextSite: { host, path: url.pathname, node, components, limitations,
+      trace: nextTraceVersions(lines, commit, baseline.securityCoverage?.lockVersions ?? []) },
   } };
 }
