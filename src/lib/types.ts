@@ -227,6 +227,7 @@ export type Inventory = {
   componentCount: number;
 };
 export type Activity = {
+  focusClearedAt?: string;
   collectionId?: string;
   actorName?: string;
   actorEmail?: string;

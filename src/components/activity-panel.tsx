@@ -147,6 +147,8 @@ export function ActivityPanel({
   const [kind, setKind] = useState("");
   const [since, setSince] = useState("");
   const [page, setPage] = useState(0);
+  const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState("");
   const projects = (allProjects ? allProjects.map(item => [item.id, item.name]) : [
     ...new Map(
       items
@@ -157,7 +159,7 @@ export function ActivityPanel({
   const filtered = request ? [] : items
     .filter(
       (item) =>
-        (view === "complete" || activityOutcome(item)) &&
+        (view === "complete" || (!item.focusClearedAt && activityOutcome(item))) &&
         (!(projectId || project) || item.projectId === (projectId || project)) &&
         (!kind || category(item.action) === kind) &&
         (!since || activityDay(item.createdAt) >= since) &&
@@ -171,7 +173,7 @@ export function ActivityPanel({
   if (kind) params.set("kind", kind);
   if (since) params.set("since", since);
   const queryKey = params.toString();
-  const [result, setResult] = useState<{ key: string; items: Activity[]; total: number; page: number } | null>(null);
+  const [result, setResult] = useState<{ key: string; items: Activity[]; total: number; page: number; seenAt: string } | null>(null);
   const remote = result?.key === queryKey ? result : null;
   const [loading, setLoading] = useState(!!request), [error, setError] = useState(""), [attempt, setAttempt] = useState(0);
   const { subscribe } = useProjectRealtime();
@@ -207,6 +209,25 @@ export function ActivityPanel({
   const resultLabel = total === 1 ? "entrée" : "entrées";
   const filterCount = [project, kind, since].filter(Boolean).length;
   const hasFilters = !!(query || filterCount);
+  async function clearFocus() {
+    if (!request || !remote?.seenAt || clearing) return;
+    const scope = hasFilters || projectId ? "dans cette sélection" : "dans tout l’espace";
+    if (!window.confirm(`Vider « À suivre » pour toute l’équipe ?\n\n${total} ${resultLabel} ${scope}. Le journal complet conservera ces événements.`)) return;
+    setClearing(true);
+    setClearError("");
+    try {
+      await request("activity/clear-focus", "POST", {
+        seenAt: remote.seenAt, projectId: projectId || project || undefined, query, kind: kind || undefined, since: since || undefined,
+      });
+      setResult(null);
+      setPage(0);
+      setAttempt(value => value + 1);
+    } catch (error) {
+      setClearError(error instanceof Error ? error.message : "Le journal n’a pas pu être actualisé.");
+    } finally {
+      setClearing(false);
+    }
+  }
   function reset() {
     setQuery("");
     setProject("");
@@ -320,7 +341,13 @@ export function ActivityPanel({
       <div className="activity-results" role="status">
         {pending && !remote ? "Recherche dans l’historique…" : !error || remote ? `${countFormat.format(total)} ${resultLabel}` : null}
         {loading && remote && <span className="activity-limit">Actualisation…</span>}
+        {view === "focus" && remote?.seenAt && total > 0 && (
+          <button type="button" className="text-button" disabled={clearing || pending} onClick={clearFocus}>
+            {clearing ? "Remise à zéro…" : "Vider « À suivre »"}
+          </button>
+        )}
       </div>
+      {view === "focus" && clearError && <p className="activity-error" role="alert">{clearError}</p>}
       {error && <p className="activity-error" role="alert">{error} <button className="text-button" onClick={() => setAttempt(value => value + 1)}>Réessayer</button></p>}
       {(pending || error) && !remote ? null : !visible.length ? (
         <EmptyState
