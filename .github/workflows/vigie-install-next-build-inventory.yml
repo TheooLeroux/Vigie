@@ -7,7 +7,7 @@ on:
         description: Préparer les builds Preview ou publier les versions vérifiées
         required: true
         type: choice
-        options: [prepare, publish]
+        options: [prepare, publish, prepare-git, publish-git]
       selection:
         description: Nom du projet, retry ou all
         required: true
