@@ -18,7 +18,7 @@ export function trustedRequestOrigin(request: Request): string | null {
     // Vercel invokes Cron Jobs on the production deployment's generated host.
     // The scheduled route separately verifies its bearer secret.
     const cronHost = vercel && process.env.VERCEL_ENV === "production" && request.method === "GET" &&
-      url.pathname === "/api/maintenance/security-watch" ? process.env.VERCEL_URL : undefined;
+      ["/api/maintenance/security-watch", "/api/maintenance/daily"].includes(url.pathname) ? process.env.VERCEL_URL : undefined;
     return configured.protocol === "https:" && protocol === "https:" && (host === configured.host || host === cronHost)
       ? `https://${host}` : null;
   } catch { return null; }

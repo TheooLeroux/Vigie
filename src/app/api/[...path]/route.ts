@@ -1,4 +1,6 @@
 import { startProductionUpdate, previewStatus } from "@/lib/updates/preview-service";
+import { readDailySchedule, saveDailySchedule } from "@/lib/daily-schedule";
+import { dailyCatalog } from "@/lib/daily-maintenance";
 import { randomUUID } from "node:crypto";
 import { observedProjectDetail } from "@/lib/project-observations";
 import { collectNewProject } from "@/lib/first-project-collection";
@@ -115,6 +117,13 @@ async function handleRequest(request: Request, context: Context) {
     const { path } = await context.params;
     const [root, id, child] = path;
     const method = request.method;
+    if (root === "daily-schedule" && path.length === 1) {
+      if (method === "GET") {
+        const [settings, sites] = await Promise.all([readDailySchedule(), dailyCatalog()]);
+        return Response.json({ settings, sites });
+      }
+      if (method === "POST") return Response.json(await saveDailySchedule(await body(request)));
+    }
     if (method === "POST" && root === "activity" && id === "clear-focus" && path.length === 2)
       return Response.json(await clearActivityFocus(await body(request), workspace));
     if (method === "POST" && root === "backups" && path.length === 1) {

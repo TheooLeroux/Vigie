@@ -11,19 +11,19 @@ export async function backupSiteOptions() {
     vercelState({ includeDisplayLabels: false }), backupHostingInstallations(), list<Project>("projects", "live"),
   ]);
   const active = new Map(projects.filter(project => project.lifecycle === "active").map(project => [project.id, project.name]));
-  const options = new Map<string, string>();
+  const options = new Map<string, { projectId: string; label: string }>();
   for (const site of inventory.projects) {
     const name = site.projectId && active.get(site.projectId);
     if (!name || site.excluded || site.missingSince || !site.configured || site.connectionError) continue;
-    options.set("vercel:" + site.id, name + " · " + site.name);
+    options.set("vercel:" + site.id, { projectId: site.projectId!, label: name + " · " + site.name });
   }
   for (const site of installations) {
     const name = site.projectId && active.get(site.projectId);
     const domain = site.domains.find(domain => z.hostname().safeParse(domain).success);
     if (!name || !domain || site.kind !== "wordpress" || site.suggestedEnvironment !== "production" || site.ignored || site.missingSince) continue;
-    options.set("wordpress:" + domain, name + " · " + domain);
+    options.set("wordpress:" + domain, { projectId: site.projectId!, label: name + " · " + domain });
   }
-  return [...options].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label, "fr"));
+  return [...options].map(([value, option]) => ({ value, ...option })).sort((a, b) => a.label.localeCompare(b.label, "fr"));
 }
 
 const target = z.discriminatedUnion("scope", [

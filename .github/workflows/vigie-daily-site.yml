@@ -1,0 +1,76 @@
+name: Vigie · maintenance quotidienne d’un site
+on:
+  workflow_call:
+    inputs:
+      project:
+        required: true
+        type: string
+      slot:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  prepare:
+    outputs:
+      proceed: ${{ steps.request.outputs.proceed }}
+      backups: ${{ steps.request.outputs.backups }}
+      update: ${{ steps.request.outputs.update }}
+    environment: vigie-maintenance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+      - id: request
+        run: node scripts/request-daily-phase.mjs
+        env:
+          PHASE: prepare
+          SLOT: ${{ inputs.slot }}
+          REVISION: ${{ inputs.revision }}
+          PROJECT: ${{ inputs.project }}
+          VIGIE_URL: ${{ vars.VIGIE_URL }}
+          VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
+  backup:
+    needs: prepare
+    if: needs.prepare.outputs.proceed == 'true' && needs.prepare.outputs.backups != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        target: ${{ fromJSON(needs.prepare.outputs.backups) }}
+    uses: ./.github/workflows/vigie-manual-backups.yml
+    with:
+      scope: ${{ matrix.target.scope }}
+      site: ${{ matrix.target.site }}
+      slot: ${{ inputs.slot }}
+    secrets: inherit
+  update:
+    needs: [prepare, backup]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.update == 'true' &&
+      (needs.backup.result == 'success' || (needs.backup.result == 'skipped' && needs.prepare.outputs.backups == '[]')) }}
+    environment: vigie-maintenance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+      - id: request
+        run: node scripts/request-daily-phase.mjs
+        env:
+          PHASE: update
+          SLOT: ${{ inputs.slot }}
+          REVISION: ${{ inputs.revision }}
+          PROJECT: ${{ inputs.project }}
+          VIGIE_URL: ${{ vars.VIGIE_URL }}
+          VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
