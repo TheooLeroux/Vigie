@@ -11,14 +11,20 @@ const stateLabels: Record<AvailabilityState, string> = {
 
 export function ProjectAvailability({ checkedAt, project }: { checkedAt: string; project: FleetProjectAvailability }) {
   const recent = observationIsFresh(checkedAt, deploymentObservationLifetime);
-  return <section className="panel project-section">
-    <strong>Disponibilité depuis GitHub Actions</strong>
-    <p>{recent ? "Relevé" : "Dernier relevé périmé"} du {formatDate(checkedAt)}</p>
+  return <section className="production-availability">
+    <header><h2>Disponibilité des URL</h2>
+      <small>GitHub Actions · {recent ? "Relevé" : "Dernier relevé périmé"} du <time dateTime={checkedAt}>{formatDate(checkedAt)}</time></small>
+    </header>
     {!project.targets.length && <p>Aucune URL publique éligible.</p>}
-    {project.targets.length > 0 && <ul>{project.targets.map(target => (
-      <li key={target.url}>{target.url} · {stateLabels[target.state]}{target.status && ` · HTTP ${target.status}`}
-        {target.redirect === "followed" && " · redirection suivie"}
-        {target.htmlTitle !== undefined && (target.htmlTitle ? " · titre HTML trouvé" : " · titre HTML absent")}</li>
+    {project.targets.length > 0 && <ul className="availability-targets">{project.targets.map(target => (
+      <li key={target.url}>
+        <div className="availability-address"><span>{target.url}</span>
+          {target.redirect === "followed" && <small>Redirection suivie</small>}
+          {target.htmlTitle === false && <small>Titre HTML absent</small>}
+        </div>
+        <span className="availability-state" data-state={recent ? target.state : "unknown"}>{stateLabels[target.state]}</span>
+        <span className="availability-code">{target.status ? `HTTP ${target.status}` : "Sans code HTTP"}</span>
+      </li>
     ))}</ul>}
   </section>;
 }

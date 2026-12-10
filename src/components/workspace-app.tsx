@@ -754,16 +754,10 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
             id="project-technical"
             aria-label="Suivi technique du projet"
           >
-            <div className="project-section-title">
-              <div>
-                <h2>Services et hébergements</h2>
-                <p>
-                  {connected
-                    ? "Versions, déploiements actifs et date du dernier relevé."
-                    : "Liez ce projet à son hébergeur pour retrouver ses informations techniques."}
-                </p>
-              </div>
-            </div>
+            {(detail.routing || detail.publicAvailability) && <div className="project-production">
+              <ProjectRouting report={detail.routing} />
+              {detail.publicAvailability && <ProjectAvailability {...detail.publicAvailability} />}
+            </div>}
             {!connected && (
               <div className="panel project-connect">
                 <Server size={23} />
@@ -785,9 +779,8 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
             )}
             <ProjectDatabases key={`databases-${p.id}`} projectId={p.id} blocks={detail.databaseBlocks}
               active={p.lifecycle === "active"} request={api} onRefresh={() => readDetail(p.id)} />
+            {connected && <div className="project-section-title"><h2>Services et hébergements</h2></div>}
             {detail.vercelInstalled !== undefined && <ProjectVercelInstalled report={detail.vercelInstalled} />}
-            <ProjectRouting report={detail.routing} />
-            {detail.publicAvailability && <ProjectAvailability {...detail.publicAvailability} />}
             <RailwayMoves key={`railway-moves-${p.id}`} projectId={p.id} moves={detail.railwayMoves ?? []} request={api} onRefresh={refresh} />
             <ProjectVersions detail={detail} updates={projectUpdateState?.projectId === p.id ? projectUpdateState.state : undefined} />
             {detail.vercel?.map((item) => (
@@ -859,10 +852,6 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
               <span>{detail.services.length} service{detail.services.length > 1 ? "s" : ""}</span>
             </summary>
             <div className="panel-heading">
-              <div>
-                <h2>Environnements et services manuels</h2>
-                <p>Les services et environnements ajoutés à la fiche.</p>
-              </div>
               <button
                 className="button secondary small"
                 onClick={() => setDialog("environment")}
