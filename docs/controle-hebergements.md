@@ -132,8 +132,10 @@ Les tests simulent notamment la suppression du dossier MU-plugins après restaur
 
 Le contrôle et sa réparation ne lancent aucune mise à jour du contenu, sauvegarde ou restauration du site. Les erreurs sont visibles dans Vigie et les échecs du workflow ; aucune notification externe supplémentaire n’est créée.
 
-## Base Supabase de NES App
+## Bases Supabase
 
-GitHub Actions relève la base de production dans le cycle de disponibilité, avec une réservation de quatorze minutes. Le bloc Supabase de la fiche NES App lit le rapport publié dans Vigie. Un échec conserve la dernière mesure de la source, avec sa date et son état.
+GitHub Actions relève les bases de production de NES App, 3dquote, Tokoia et Les Cabines dans le cycle de disponibilité. Chaque base dispose d’une réservation de quatorze minutes et son rapport est publié dans Vigie. Une source en erreur conserve sa dernière mesure datée.
 
-Les accès sont définis dans l’environnement GitHub « vigie-maintenance ». Le mot de passe du rôle dédié `vigie_nes_monitor` est enregistré sous `VIGIE_NES_SUPABASE_PASSWORD` et la CA du pooler sous `VIGIE_NES_SUPABASE_CA`. Le secret `VIGIE_NES_SUPABASE_MANAGEMENT_TOKEN` est limité au projet Supabase de NES App, avec « Project settings » et « Advisors » en lecture seule. La date d’expiration est visible dans Supabase, dans « Account → Access Tokens ».
+L’environnement GitHub « vigie-maintenance » contient la CA du pooler, un mot de passe SQL par base et les jetons de gestion limités aux paramètres et diagnostics en lecture seule. NES App conserve son rôle `vigie_nes_monitor` et ses secrets existants. Les trois autres bases ont chacune un rôle `vigie_supabase_monitor` dans leur propre projet Supabase. Le jeton `VIGIE_SUPABASE_FLEET_MANAGEMENT_TOKEN` est limité à ces trois projets. La date d’expiration des jetons est visible dans « Account → Access Tokens ».
+
+Pour pgvector, le collecteur compare la version SQL aux avis du PostgreSQL CNA publiés dans CVE.org. Le contrôle utilise aussi l’architecture rapportée par le serveur pour un avis limité aux systèmes 32 bits.

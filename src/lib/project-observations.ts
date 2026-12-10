@@ -7,19 +7,19 @@ import { readProjectRouting } from "./production-routing";
 import { monitoredPublicUrl, readFleetAvailability } from "./fleet-availability";
 import type { ProjectDetail, Workspace } from "./types";
 import { readCatalogReports } from "./hosting-storage";
-import { nesAppSupabase, nesSupabaseMonitorKey, type SupabaseReport } from "./supabase-monitor";
+import { supabaseMonitorKey, supabaseTargets, type SupabaseReport } from "./supabase-monitor";
 
 // The stored project record contains no provider observations. Both HTTP views
 // and background scans must assemble the same complete snapshot.
 export async function observedProjectDetail(id: string, workspace: Workspace): Promise<ProjectDetail> {
   const detail = await projectDetail(id, workspace);
-  const tracksSupabase = workspace === "live" && id === nesAppSupabase.projectId;
+  const supabaseLinks = workspace === "live" ? supabaseTargets.filter(target => target.projectIds.includes(id)) : [];
   const [hosting, vercel, railway, routing, railwayMoves, availability, supabase] = await Promise.allSettled([
     projectHostingInstallations(id), vercelState({ projectIds: [id] }), railwayTrackingState({ projectIds: [id], includeDisplayLabels: true }),
     workspace === "live" ? readProjectRouting(id, detail.project.url) : null,
     workspace === "live" ? listRailwayMoveCandidates(id) : [],
     workspace === "live" ? readFleetAvailability() : null,
-    tracksSupabase ? readCatalogReports<SupabaseReport>([nesSupabaseMonitorKey]) : null,
+    readCatalogReports<SupabaseReport>(supabaseLinks.map(supabaseMonitorKey)),
   ]);
   const unavailableProviders = [
     ...(hosting.status === "rejected" ? ["o2switch" as const] : []),
@@ -28,8 +28,10 @@ export async function observedProjectDetail(id: string, workspace: Workspace): P
   ];
   const fleet = availability.status === "fulfilled" ? availability.value : null;
   const health = fleet?.projects.find(project => project.id === id && project.primaryUrl === monitoredPublicUrl(detail.project.url));
-  return { ...detail, ...(tracksSupabase && { supabase: supabase.status === "fulfilled" ? supabase.value?.get(nesSupabaseMonitorKey) ?? null : null }),
-    unavailableProviders, hosting: hosting.status === "fulfilled" ? hosting.value : [],
+  return { ...detail, ...(supabaseLinks.length > 0 && { supabase: supabaseLinks.map(target => ({
+    ref: target.ref,
+    report: supabase.status === "fulfilled" ? supabase.value.get(supabaseMonitorKey(target)) ?? null : null,
+  })) }), unavailableProviders, hosting: hosting.status === "fulfilled" ? hosting.value : [],
     vercel: vercel.status === "fulfilled" ? vercel.value.projects : [], railway: railway.status === "fulfilled" ? railway.value.projects : [],
     railwayMoves: railwayMoves.status === "fulfilled" ? railwayMoves.value : undefined,
     publicAvailability: fleet && health ? { checkedAt: fleet.checkedAt, project: health } : undefined,

@@ -7,6 +7,7 @@ import { projectRealtimeSql } from "../src/lib/project-realtime-query";
 import { changedProjects, hasProjectChanges } from "../src/lib/project-realtime";
 import { fleetAvailabilityKey } from "../src/lib/fleet-availability";
 import { securityWatchSnapshotKey } from "../src/lib/security-watch";
+import { supabaseMonitorKey, supabaseTargets } from "../src/lib/supabase-monitor";
 
 test("PostgreSQL : événements de workers, rapports Railway sans sources, suppression et révocation", { skip: !process.env.VIGIE_UPDATES_TEST_DATABASE_URL }, async () => {
   const url = new URL(process.env.VIGIE_UPDATES_TEST_DATABASE_URL!);
@@ -54,6 +55,11 @@ test("PostgreSQL : événements de workers, rapports Railway sans sources, suppr
     assert.deepEqual((await read()).find(row => row.key === securityWatchSnapshotKey), {
       key: securityWatchSnapshotKey, project_id: null, kind: "watch", revision,
     });
+    const supabase = supabaseTargets.find(target => target.name === "Tokoia")!;
+    await db.query("INSERT INTO projects(id,workspace,data) VALUES ($1,'live','{}')", [supabase.projectIds[0]]);
+    const beforeSupabase = await read();
+    await db.query("INSERT INTO wordpress_catalog VALUES ($1,'{}',$2)", [supabaseMonitorKey(supabase), revision]);
+    assert.deepEqual(changedProjects(beforeSupabase, await read()).projects, [supabase.projectIds[0]]);
     await db.query(`UPDATE "user" SET "emailVerified"=false`);
     assert.deepEqual(await read(), []);
     await db.query(`UPDATE "user" SET "emailVerified"=true`);

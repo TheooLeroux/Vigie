@@ -250,7 +250,7 @@ export type WorkspaceData = {
 export type ProjectObservationDetail = Pick<ProjectDetail, "project" | "hosting" | "vercel" | "railway" | "routing" | "unavailableProviders">;
 
 export type ProjectDetail = {
-  supabase?: import('./supabase-monitor').SupabaseReport | null;
+  supabase?: import('./supabase-monitor').ProjectSupabaseReport[];
   publicAvailability?: { checkedAt: string; project: import("./fleet-availability").FleetProjectAvailability };
   railwayMoves?: import('./railway-relocations').RailwayMoveCandidate[];
   routing?: import('./production-routing').ProjectRoutingReport | null;

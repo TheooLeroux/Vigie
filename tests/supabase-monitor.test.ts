@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ProjectSupabase } from "../src/components/project-supabase";
 import { postgresAdvisories, readExtensionAdvisories, supabaseDiagnostics } from "../src/lib/supabase-advisories";
 import { extensionInventoryKey, type SupabaseReading, type SupabaseReport } from "../src/lib/supabase-monitor";
+import { pgvectorAdvisory } from "../src/lib/pgvector-advisories";
 
 test("Le catalogue PostgreSQL retient les correctifs de la branche active", () => {
   const html = `<table>
@@ -86,4 +87,17 @@ test("Le catalogue distingue un quota épuisé et reporte la reprise au cycle su
     return new Response("sensitive provider body", { status: 403, headers: { "X-RateLimit-Remaining": "0" } });
   }), { message: "Catalogue GitHub supabase/pg_graphql · HTTP 403 · quota épuisé" });
   assert.equal(calls, 1);
+});
+
+test("L’avis pgvector est filtré par version et par architecture", () => {
+  const reading = {
+    cveMetadata: { cveId: "CVE-2026-18022", state: "PUBLISHED" },
+    containers: { cna: {
+      title: "Test", affected: [{ product: "pgvector", defaultStatus: "unaffected",
+        versions: [{ status: "affected", version: "0", versionType: "semver", lessThan: "0.8.6" }] }],
+    } },
+  };
+  assert.deepEqual(pgvectorAdvisory(reading, "0.8.0", 32)?.fixedIn, ["0.8.6"]);
+  assert.equal(pgvectorAdvisory(reading, "0.8.0", 64), null);
+  assert.equal(pgvectorAdvisory(reading, "0.8.6", 32), null);
 });
