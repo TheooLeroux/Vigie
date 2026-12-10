@@ -34,12 +34,22 @@ async function main() {
         });
         const owner = target.repository!.split("/")[0];
         const user = await githubRequest("/user", token).catch(() => undefined);
-        const query = encodeURIComponent(commit + " user:" + owner);
+        const query = encodeURIComponent("hash:" + commit + " user:" + owner);
         const matches = await githubRequest("/search/commits?q=" + query + "&per_page=20", token).catch(() => undefined);
         const visibleAtCommit = Array.isArray(matches?.items) ? [...new Set(matches.items.filter((item: any) =>
           item.sha === commit && item.repository?.owner?.login?.toLowerCase() === owner.toLowerCase()).map((item: any) => item.repository.full_name))] : null;
+        const ownerQuery = encodeURIComponent("user:" + owner + " in:name " + target.repository!.split("/")[1]);
+        const byName = await githubRequest("/search/repositories?q=" + ownerQuery + "&per_page=20", token).catch(() => undefined);
+        const metadata = await fetch("https://api.github.com/user", { headers: { Authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(15000) });
+        const scopes = metadata.headers.get("x-oauth-scopes")?.split(",").map(s => s.trim());
+        await metadata.body?.cancel();
+        const ownerCredentials: Record<string,string> = JSON.parse(process.env.VIGIE_UPDATES_GITHUB_TOKENS || "{}");
+        const alternate = Object.entries(ownerCredentials).find(([name,value]) => name.toLowerCase() === owner.toLowerCase() && value && value !== token)?.[1];
+        const alternateOwnerRepoHttp = alternate ? await githubRequest(path,alternate).then(() => 200).catch(e => e instanceof GitHubAccessError ? e.githubStatus : null) : undefined;
         console.error(JSON.stringify({ project: detail.project.name, repository: target.repository, branch: target.branch, commit,
-          authenticatedAs: user?.login, visibleAtCommit,
+          authenticatedAs: user?.login, credentialKind: token.startsWith("github_pat_") ? "fine-grained" : token.startsWith("ghp_") ? "classic" : "other",
+          classicRepoScope: scopes ? scopes.includes("repo") : undefined, visibleAtCommit, alternateOwnerRepoHttp,
+          visibleByName: byName?.items?.map((item: any) => item.full_name),
           repositoryHttp: await status(""), commitHttp: await status("/commits/" + commit),
           branchHttp: target.branch ? await status("/branches/" + encodeURIComponent(target.branch)) : null, contentsHttp: error.githubStatus }));
         throw error;
