@@ -1,3 +1,4 @@
+import { hostedCraRoutes } from "./hosted-cra-output";
 import { createHash } from "node:crypto";
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
@@ -124,21 +125,21 @@ export async function buildStaticCandidate(folder: string, target: UpdateTarget,
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }
 
-export function assertStaticDeployment(deployment: any, target: UpdateTarget, reference: { deploymentId: string; commit?: string }) {
+export function assertStaticDeployment(deployment: any, target: UpdateTarget, reference: { deploymentId: string; commit?: string }, hostedCra = false) {
   if (deployment.id !== reference.deploymentId || deployment.projectId !== target.remoteId || deployment.readyState !== "READY" || deployment.target !== "production" || reference.commit && deployment.meta?.githubCommitSha !== reference.commit || normalize(deployment.projectSettings?.rootDirectory) !== target.root) return fail("Le déploiement statique ne correspond pas au projet, à la racine et au commit attendus.");
   if (target.mode === "git" && (`${deployment.meta?.githubCommitOrg}/${deployment.meta?.githubCommitRepo}`.toLowerCase() !== target.repository?.toLowerCase() || deployment.meta?.githubCommitRef !== target.branch)) return fail("La source de ce déploiement statique n’est pas celle du service sélectionné.");
-  if (!Array.isArray(deployment.lambdas) || deployment.lambdas.length > 100 || deployment.lambdas.some((build: any) => build.readyState !== "READY" || !Array.isArray(build.output) || build.output.some((output: any) => output.type !== "file")) || runtimeEvidence(deployment.meta?.lambdaRuntimeStats).length || deployment.crons?.length || deployment.functions && Object.keys(deployment.functions).length) return fail("La sortie hébergée contient des fonctions, tâches ou éléments dont le caractère statique n’est pas confirmé.");
+  if (!Array.isArray(deployment.lambdas) || deployment.lambdas.length > 100 || deployment.lambdas.some((build: any) => build.readyState !== "READY" || !Array.isArray(build.output) || (build.output.some((output: any) => output.type !== "file") && !(hostedCra && hostedCraRoutes(deployment) !== undefined))) || runtimeEvidence(deployment.meta?.lambdaRuntimeStats).length || deployment.crons?.length || deployment.functions && Object.keys(deployment.functions).length) return fail("La sortie hébergée contient des fonctions, tâches ou éléments dont le caractère statique n’est pas confirmé.");
   if (typeof deployment.url !== "string" || !/^[a-zA-Z0-9-]+\.vercel\.app$/.test(deployment.url)) return fail("Le domaine immuable du déploiement statique n’est pas qualifié.");
   return new URL(`https://${deployment.url}/`);
 }
-export async function staticPreflight(target: UpdateTarget, reference: { deploymentId: string; commit?: string }, read = vercelUpdateRequest) {
+export async function staticPreflight(target: UpdateTarget, reference: { deploymentId: string; commit?: string }, read = vercelUpdateRequest, hostedCra = false) {
   const project = await read(target, `/v9/projects/${target.remoteId}`);
   if (project.id !== target.remoteId || project.targets?.production?.id !== reference.deploymentId || normalize(project.rootDirectory) !== target.root) return fail("Le déploiement statique actif a changé.");
   if (target.mode === "git" && (project.link?.type !== "github" || `${project.link.org}/${project.link.repo}`.toLowerCase() !== target.repository?.toLowerCase() || project.link.productionBranch && project.link.productionBranch !== target.branch)) return fail("La source de production du site statique a changé.");
   const deployment = await read(target, `/v13/deployments/${reference.deploymentId}`);
   const output = (deployment.projectSettings?.framework || target.capability?.staticFramework) === "create-react-app" ? "build" : "dist";
   if ((project.framework || null) !== (deployment.projectSettings?.framework || null) || [project.outputDirectory, deployment.projectSettings?.outputDirectory].some(directory => directory && normalize(directory) !== output) || project.buildCommand || project.installCommand || project.commandForIgnoringBuildStep) return fail("Les paramètres de build statique Vercel ont changé ou demandent une qualification dédiée.");
-  assertStaticDeployment(deployment, target, reference);
+  assertStaticDeployment(deployment, target, reference, hostedCra);
   let url: URL;
   try { url = new URL(target.url || ""); } catch { return fail("Le site statique doit avoir un domaine public qualifié."); }
   if (url.protocol !== "https:" || url.username || url.password || url.port && url.port !== "443" || url.pathname !== "/" || url.search || url.hash) return fail("Le contrôle statique demande la racine d’un domaine HTTPS public.");
@@ -150,7 +151,7 @@ export async function staticPreflight(target: UpdateTarget, reference: { deploym
       return fail("Le domaine public n’est pas rattaché au déploiement de production attendu.");
     }
   }
-  return { url, framework: deployment.projectSettings?.framework as string, commit: deployment.meta?.githubCommitSha as string | undefined };
+  return { url, hostedRoutes: hostedCra ? hostedCraRoutes(deployment) : undefined, framework: deployment.projectSettings?.framework as string, commit: deployment.meta?.githubCommitSha as string | undefined };
 }
 export class StaticFileUnavailable extends ApiError {
   constructor(readonly httpStatus: number) {

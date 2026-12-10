@@ -10,8 +10,9 @@ import { publishNpmProposal } from "../src/lib/updates/npm-publication";
 import { pinHostedManifest } from "../src/lib/updates/hosted-npm-plan";
 import type { UpdateTarget } from "../src/lib/updates/types";
 
-for (const provider of ["railway", "vercel"] as const) {
-  test(provider + " publie uniquement les octets validés et reprend la même publication", async () => {
+for (const [provider, manager] of [["railway", "npm"], ["vercel", "npm"], ["railway", "pnpm"]] as const) {
+  const lockName = manager === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json";
+  test(provider + " " + manager + " publie uniquement les octets validés et reprend la même publication", async () => {
     const source = await mkdtemp(join(tmpdir(), "vigie-envoi-"));
     const journal = new ProposalJournal(":memory:", "test");
     try {
@@ -34,18 +35,19 @@ for (const provider of ["railway", "vercel"] as const) {
       };
       const initial = { manifest: '{"name":"test"}', lock: "{}" },
         best = { manifest: '{"name":"test","version":"2.0.0"}', lock: '{"packages":{}}' };
-      const names = ["app/package.json", "app/package-lock.json"];
+      const names = ["app/package.json", "app/" + lockName];
       await mkdir(join(source, "app"));
       await writeFile(join(source, names[0]), initial.manifest);
       await writeFile(join(source, names[1]), initial.lock);
-      const input = {
+      const input: Parameters<typeof publishNpmProposal>[0] = {
         target,
         source,
         names,
         previousId: "previous",
         node: "24.0.0",
         commit: "a".repeat(40),
-        lockName: "package-lock.json" as const,
+        lockName,
+        pnpmVersion: manager === "pnpm" ? "9.15.9" : undefined,
         initial,
         best,
         journal,
@@ -82,7 +84,8 @@ for (const provider of ["railway", "vercel"] as const) {
         railway: async () => {
           assert.equal(provider, "railway");
           const config = JSON.parse(await readFile(join(source, "app/railpack.json"), "utf8"));
-          assert.ok(
+          if (manager === "pnpm") assert.ok(config.steps.install.commands.some((c: unknown) => typeof c === "string" && c.includes("pnpm@9.15.9") && c.includes("--frozen-lockfile")));
+          else assert.ok(
             config.steps.install.commands.some((c: unknown) => typeof c === "string" && c.startsWith("npm ci "))
           );
           return send();

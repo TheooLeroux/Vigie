@@ -1,3 +1,6 @@
+import { updateRailwayPnpm } from "./railway-pnpm";
+import { activeNpmReleaseSource } from "./npm-release-source";
+import { awaitProductionUpdate, startProductionUpdate } from "./preview-service";
 import { randomUUID } from "node:crypto";
 import { readAutomaticControls } from "../automatic-control-storage";
 import { mkdtemp, writeFile, readFile, rm, mkdir } from "node:fs/promises";
@@ -759,16 +762,23 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
       await progress("checking", "Vérification des accès et de la configuration du projet.");
       if (process.env.VIGIE_UPDATES_RUNNER_SETUP_OK !== undefined && process.env.VIGIE_UPDATES_RUNNER_SETUP_OK !== "true") throw new ApiError("L’installation vérifiée des outils de sécurité ou de déploiement a échoué. Aucun service n’a été modifié.", 503);
       const controls = !executeGroup && !run.purpose ? await readAutomaticControls(run.targets.filter(t => t.mode === "git").map(t => t.id)) : new Map();
+      const hostedStatics = new Set(run.targets.filter(t => !executeGroup && !run.purpose && t.mode === "git" && vercelStaticTarget(t)).map(t => t.id));
+      const pnpmTargets = new Set<string>();
+      for (const target of run.targets) {
+        if (executeGroup || run.purpose || target.provider !== "railway" || target.mode !== "git") continue;
+        if (target.npmDeploymentId ? (await activeNpmReleaseSource(target.id))?.lockName === "pnpm-lock.yaml" :
+            controls.get(target.id)?.sourceQualification?.lock === "pnpm-lock.yaml") pnpmTargets.add(target.id);
+      }
       const npmTargets = new Set(run.targets.filter(t => {
         const qualification = controls.get(t.id)?.sourceQualification;
-        if (executeGroup || run.purpose || t.mode !== "git") return false;
+        if (executeGroup || run.purpose || t.mode !== "git" || pnpmTargets.has(t.id) || hostedStatics.has(t.id)) return false;
         if (t.npmDeploymentId) return true;
         if (!qualification) return t.capability?.family === "node";
         return qualification.family === "node" && ["package-lock.json", "npm-shrinkwrap.json"].includes(qualification.lock?.split("/").at(-1));
       }).map(t => t.id));
       const groups = new Map<string, UpdateTarget[]>();
       for (const target of run.targets) {
-        const scope = npmTargets.has(target.id) ? target.id : executionGroup(target);
+        const scope = npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedStatics.has(target.id) ? target.id : executionGroup(target);
         groups.set(scope, [...groups.get(scope) || [], target]);
       }
       const failures: string[] = [];
@@ -784,9 +794,25 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
             const lock = await db.prepare("SELECT run_id FROM update_locks WHERE scope=?").get(updateScope(target)) as { run_id: string } | undefined;
             if (lock?.run_id !== id) throw new ApiError("Le verrou de mise à jour n’est plus détenu par ce traitement.", 409);
           }
-          if (!executeGroup && !run.purpose && targets[0].mode === "git" && !npmTargets.has(targets[0].id))
+          if (!executeGroup && !run.purpose && targets[0].mode === "git" && !npmTargets.has(targets[0].id) && !pnpmTargets.has(targets[0].id) && !hostedStatics.has(targets[0].id))
             throw new ApiError("Cette source ne dispose pas encore d’une publication directe qualifiée chez son hébergeur.", 409);
-          if (npmTargets.has(targets[0].id)) {
+          if (hostedStatics.has(targets[0].id)) {
+            const target = targets[0];
+            const key = { projectId: target.projectId, remoteId: target.remoteId, connectionId: target.connectionId };
+            await progress("updating", "Validation des dépendances sur les sources hébergées par Vercel.");
+            const started = await startProductionUpdate(key, run.id);
+            if (started?.requestId !== run.id) throw new ApiError("Une autre mise à jour est en cours.");
+            const finished = await awaitProductionUpdate(key, run.id);
+            results[0].deploymentId = finished.deploymentId;
+            results[0].stage = "completed";
+            results[0].message = finished.message;
+          } else if (pnpmTargets.has(targets[0].id)) {
+            await progress("updating", "Validation du verrou pnpm du service Railway.");
+            const published = await updateRailwayPnpm(targets[0], controls.get(targets[0].id));
+            results[0].deploymentId = published.deploymentId;
+            results[0].stage = "completed";
+            results[0].message = published.deploymentId ? "Versions pnpm validées et actives en production." : "Aucune amélioration supplémentaire validée.";
+          } else if (npmTargets.has(targets[0].id)) {
             await progress("updating", "Validation npm et publication directe chez l’hébergeur.");
             const output = await runCommand(process.execPath, ["--import", "tsx", "scripts/propose-node.ts", "--deploy", "--target", targets[0].id],
               { cwd: process.cwd(), timeout: 90 * 60_000 });

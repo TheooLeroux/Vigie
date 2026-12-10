@@ -15,7 +15,11 @@ export type PreviewRun = {
   message: string;
   url?: string;
   lockDigest?: string;
+  previousLockDigest?: string;
+  manager?: "npm" | "pnpm";
   autoPromote?: boolean;
+  hostedRoutes?: number;
+  staticFramework?: "astro" | "vite" | "create-react-app";
   expectedVersions?: Record<string, string>;
   npmAllowances?: import("./hosted-npm-plan").HostedNpmPlan["allowances"];
   npmOverrides?: import("./hosted-npm-plan").HostedNpmPlan["overrides"];
@@ -25,10 +29,10 @@ export type PreviewTarget = {
   remoteId: string; connectionId: string; name: string; reason: string; run?: PreviewRun;
 };
 
-function reason(project: Project, remote: VercelProjectView) {
+function reason(project: Project, remote: VercelProjectView, staticFramework?: string) {
   if (project.lifecycle !== "active") return "Projet archivé.";
   if (!remote.configured || remote.missingSince || remote.connectionError) return "Connexion Vercel à actualiser.";
-  if (remote.framework !== "nextjs") return remote.framework
+  if (staticFramework ? remote.framework && remote.framework !== staticFramework : remote.framework !== "nextjs") return remote.framework
     ? `Framework ${remote.framework}. Le moteur prend en charge Next.js.`
     : "Framework du projet à confirmer dans Vercel.";
   if (remote.rootDirectory || remote.customBuildSettings) return "Configuration de build personnalisée à qualifier.";
@@ -38,10 +42,11 @@ function reason(project: Project, remote: VercelProjectView) {
   return "";
 }
 
-export function previewTargets(project: Project, detail: ProjectObservationDetail | null, updates: UpdateState | null): PreviewTarget[] {
+export function previewTargets(project: Project, detail: ProjectObservationDetail | null, updates: UpdateState | null, includeStatic = false): PreviewTarget[] {
+  const staticTarget = (id: string, connection: string) => includeStatic && updates?.targets.find(t => t.remoteId === id && t.connectionId === connection && !t.unavailable && t.capability?.adapter === "node-static")?.capability?.staticFramework || undefined;
   return (detail?.vercel ?? []).filter(remote => !remote.excluded && updates?.targets.some(t =>
     t.remoteId === remote.id && t.connectionId === remote.connectionId && t.provider === "vercel" &&
-    t.capability?.family === "node" && t.capability.workload === "web"))
+    t.capability?.family === "node" && (t.capability.workload === "web" || staticTarget(remote.id, remote.connectionId))))
     .map(remote => ({ remoteId: remote.id, connectionId: remote.connectionId, name: remote.name,
-      reason: detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote) }));
+      reason: detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote, staticTarget(remote.id, remote.connectionId)) }));
 }

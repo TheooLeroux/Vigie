@@ -98,7 +98,9 @@ function verifyFiles(file: string, c: Candidate) {
 }
 
 function applicationBuild(manifest: State["manifest"], cwd: string) {
-  const commands = ["typecheck", "test"].filter((k) => manifest.scripts?.[k]).map((k) => ["npm", "run", k]);
+  const commands = ["typecheck", "test"].filter((k) => manifest.scripts?.[k]).map(k =>
+    k === "test" && manifest.scripts[k].trim() === "react-scripts test"
+      ? ["npm", "run", k, "--", "--watch=false", "--passWithNoTests"] : ["npm", "run", k]);
   commands.push(
     manifest.scripts?.build ? ["npm", "run", "build"] : [process.execPath, "node_modules/next/dist/bin/next", "build"],
   );
@@ -205,6 +207,7 @@ async function build(state: State) {
   const finalLock = digest(readFileSync(state.file, "utf8"));
   if (process.env.VIGIE_EXPECTED_NPM_LOCK && process.env.VIGIE_EXPECTED_NPM_LOCK !== finalLock)
     throw new Error("Le verrou final diffère du déploiement actif.");
+  console.log("VIGIE_BASE_LOCK " + digest(state.originalLock));
   console.log("VIGIE_NPM_LOCK " + finalLock);
   console.log("VIGIE_NPM_OK");
   await collectInstalledBuildLog().catch(() => console.warn("Vigie · relevé des paquets du build incomplet."));

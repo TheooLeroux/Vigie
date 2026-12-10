@@ -42,6 +42,7 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
         id: dependencies
+      - run: node --import tsx scripts/prepare-vercel-worker.ts
       - run: npm install --global @railway/cli@5.71.0
         id: railway
       - name: Installer les scanners de sécurité vérifiés

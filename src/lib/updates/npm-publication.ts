@@ -23,7 +23,8 @@ type Publication = {
   node: string;
   commit: string;
   previousArchive?: boolean;
-  lockName: "package-lock.json" | "npm-shrinkwrap.json";
+  lockName: "package-lock.json" | "npm-shrinkwrap.json" | "pnpm-lock.yaml";
+  pnpmVersion?: string;
   initial: Files;
   best: Files;
   journal: ProposalJournal;
@@ -44,7 +45,7 @@ export async function publishNpmProposal(input: Publication, provider = hosts) {
   const { target, previousId, source, node, best, initial, lockName, journal } = input;
   if (target.provider !== "vercel" && target.provider !== "railway")
     throw new Error("Cette cible ne déploie pas de service npm.");
-  if (!previousId || !["package-lock.json", "npm-shrinkwrap.json"].includes(lockName))
+  if (!previousId || !["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"].includes(lockName))
     throw new Error("Source de déploiement incomplète.");
   const candidate = fingerprint(best);
   if (candidate === fingerprint(initial)) return { status: "aucun changement" };
@@ -100,16 +101,20 @@ export async function publishNpmProposal(input: Publication, provider = hosts) {
   }
 
   const check = `printf '%s\\n' '${hash(best.manifest)}  package.json' '${hash(best.lock)}  ${lockName}' | sha256sum -c -`;
-  const install =
-    check +
-    " && npm ci --strict-peer-deps --legacy-peer-deps=false --engine-strict --include=dev --include=optional --include=peer --no-audit --no-fund && " +
-    check;
+  const pnpm = lockName === "pnpm-lock.yaml";
+  if (pnpm && (target.provider !== "railway" || !/^\d+\.\d+\.\d+$/.test(input.pnpmVersion ?? "")))
+    throw new Error("Gestionnaire pnpm non confirmé pour la publication.");
+  const installCommand = pnpm
+    ? `npx --yes --package=pnpm@${input.pnpmVersion} -- pnpm install --prod=false --frozen-lockfile --strict-peer-dependencies`
+    : "npm ci --strict-peer-deps --legacy-peer-deps=false --engine-strict --include=dev --include=optional --include=peer --no-audit --no-fund";
+  const install = check + " && " + installCommand + " && " + check;
   await writeFile(join(folder, "package.json"), best.manifest);
   await writeFile(join(folder, lockName), best.lock);
   if (target.provider === "railway") {
     if (!target.environmentId || names.has(".railwayignore") || names.has(prefix + ".railwayignore"))
       throw new Error("Le périmètre de l’envoi Railway doit être confirmé.");
     if (names.has(prefix + "Dockerfile")) {
+      if (pnpm) throw new Error("Le parcours pnpm requiert Railpack.");
       const path = join(folder, "Dockerfile");
       const original = await readFile(path, "utf8");
       const directCi = /^([ \t]*RUN[ \t]+)npm ci(?:[ \t]+--(?:no-audit|no-fund))*[ \t]*\r?$/gim;
@@ -138,7 +143,7 @@ export async function publishNpmProposal(input: Publication, provider = hosts) {
           { src: lockName, dest: lockName },
           { src: checksumFile, dest: checksumFile },
           "sha256sum -c " + checksumFile,
-          "npm ci --strict-peer-deps --legacy-peer-deps=false --engine-strict --include=dev --include=optional --include=peer --no-audit --no-fund",
+          installCommand,
           "sha256sum -c " + checksumFile,
         ],
       };

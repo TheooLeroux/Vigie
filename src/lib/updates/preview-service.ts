@@ -9,6 +9,9 @@ import { readProjectObservationBatch } from "../project-observation-batch";
 import type { Project } from "../types";
 import { vercelState, withVercelCredentials } from "../vercel";
 import { confirmedSource, inspectDependencyBuild, submitProductionBuild, vercelPreviewApi } from "./preview-provider";
+import { readAutomaticControls } from "../automatic-control-storage";
+import { qualifiedDependencies } from "./qualified-dependencies";
+import { staticPreflight } from "./vercel-static";
 import { previewTargets, type PreviewRun } from "./preview-targets";
 
 const schema = `CREATE TABLE IF NOT EXISTS vercel_preview_runs (
@@ -145,26 +148,49 @@ export async function reconcileDependencyBuilds() {
   }));
 }
 
-export async function startProductionUpdate(key: Key, requestId: string, plan?: import("./hosted-npm-plan").HostedNpmPlan) {
+export async function hostedDependencyPreflight(key: Key) {
   const project = await requireProject(key.projectId, "live");
   const projects = await list<Project>("projects", "live");
   const observation = (await readProjectObservationBatch([project], projects)).get(key.projectId);
-  const target = previewTargets(project, observation?.detail ?? null, observation?.updates ?? null)
+  const target = previewTargets(project, observation?.detail ?? null, observation?.updates ?? null, true)
     .find(t => t.connectionId === key.connectionId && t.remoteId === key.remoteId);
   if (!target || target.reason) throw new ApiError(target?.reason || "Ce service ne propose pas de mise à jour Node.", 409);
-  const store = await hostingStorage();
-  const previous = await store.prepare("SELECT data FROM wordpress_catalog WHERE cache_key=?").get(receiptKey(key, requestId)) as {data: string} | undefined;
-  if (previous) return JSON.parse(previous.data) as PreviewRun;
-  const existing = await current(key);
-  if (existing && (existing.requestId === requestId || ["starting", "building"].includes(existing.state))) return previewStatus(key);
   const remote = observation!.detail.vercel!.find(p => p.id === key.remoteId && p.connectionId === key.connectionId)!;
+  const service = observation!.updates!.targets.find(t => t.connectionId === key.connectionId && t.remoteId === key.remoteId)!;
+  const control = (await readAutomaticControls([service.id])).get(service.id);
+  const profile = qualifiedDependencies(service, control);
+  if (control?.sourceQualification && !profile) throw new ApiError("Le verrou ou les scripts du service nécessitent une qualification dédiée.", 409);
+  const staticFramework = service.capability?.adapter === "node-static" ? profile?.framework : undefined;
+  if (service.capability?.adapter === "node-static" && (!staticFramework || profile?.manager !== "npm"))
+    throw new ApiError("Le framework et le verrou npm du site statique doivent être confirmés.", 409);
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
     const scope = { teamId, projectId: key.remoteId, productionId: remote.production!.id, commit: remote.production!.commit! };
     const api = vercelPreviewApi(token, teamId);
     const providerProject = await api("/v9/projects/" + key.remoteId);
     const live = providerProject.targets?.production;
-    if (live?.id !== scope.productionId && live?.meta?.githubCommitSha === scope.commit) scope.productionId = live.id;
-    const [source, bundle] = await Promise.all([confirmedSource(scope, api), readFile(join(process.cwd(), "generated/vercel-worker.b64"), "utf8")]);
+    if (live?.id !== scope.productionId && live?.meta?.githubCommitSha === scope.commit && !profile) scope.productionId = live.id;
+    if (profile && (profile.commit !== scope.commit || profile.deploymentId !== scope.productionId))
+      throw new ApiError("La récolte ne décrit plus la production Vercel active.", 409);
+    const staticSite = staticFramework && await staticPreflight(service, { deploymentId: scope.productionId, commit: scope.commit }, undefined, staticFramework === "create-react-app");
+    const source = await confirmedSource(scope, api, staticFramework);
+    const receipt = !profile && await current(key);
+    const previousManager = receipt && receipt.state === "ready" && receipt.deploymentId === scope.productionId && receipt.commit === scope.commit ? receipt.manager : undefined;
+    return { scope, source, manager: profile?.manager ?? previousManager ?? "npm", staticFramework, hostedRoutes: staticSite?.hostedRoutes };
+  });
+}
+
+export async function startProductionUpdate(key: Key, requestId: string, plan?: import("./hosted-npm-plan").HostedNpmPlan) {
+  await requireProject(key.projectId, "live");
+  const store = await hostingStorage();
+  const previous = await store.prepare("SELECT data FROM wordpress_catalog WHERE cache_key=?").get(receiptKey(key, requestId)) as {data: string} | undefined;
+  if (previous) return JSON.parse(previous.data) as PreviewRun;
+  const existing = await current(key);
+  if (existing && (existing.requestId === requestId || ["starting", "building"].includes(existing.state))) return previewStatus(key);
+  const { scope, source, manager, staticFramework, hostedRoutes } = await hostedDependencyPreflight(key);
+  if (manager === "pnpm" && plan) throw new ApiError("Une proposition npm ne correspond pas au verrou pnpm.", 409);
+  return withVercelCredentials(key.connectionId, async (token, teamId) => {
+    const api = vercelPreviewApi(token, teamId);
+    const bundle = await readFile(join(process.cwd(), "generated", manager === "pnpm" ? "vercel-pnpm-worker.b64" : "vercel-worker.b64"), "utf8");
     if (!bundle.length || bundle.length > 60_000) throw new ApiError("Programme de qualification indisponible.", 503);
     let active = existing?.state === "ready" && existing.commit === scope.commit && existing.lockDigest ? existing : undefined;
     if (active && active.deploymentId !== scope.productionId) {
@@ -173,11 +199,11 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
       if (!lines.includes("VIGIE_NPM_OK") || !lines.includes("VIGIE_NPM_LOCK " + active.lockDigest)) active = undefined;
     }
     const baseline = !plan && active?.changes?.length ? {
-      commit: scope.commit, productionId: scope.productionId,
+      lockDigest: active.lockDigest, commit: scope.commit, productionId: scope.productionId,
       versions: Object.fromEntries(active.changes.map(p => [p.name, p.to])),
       overrides: active.npmOverrides ?? {}, allowances: active.npmAllowances ?? [],
     } : undefined;
-    const run: PreviewRun = { autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
+    const run: PreviewRun = { manager, previousLockDigest: active?.lockDigest, staticFramework, hostedRoutes, autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
     const db = await storage();
     const claimed = await db.prepare(`INSERT INTO vercel_preview_runs(connection_id,remote_id,project_id,request_id,active,data) VALUES(?,?,?,?,1,?)
       ON CONFLICT(connection_id,remote_id) DO UPDATE SET project_id=excluded.project_id,request_id=excluded.request_id,active=1,data=excluded.data

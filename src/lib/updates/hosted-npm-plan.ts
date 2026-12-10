@@ -1,5 +1,6 @@
 import { valid } from "semver";
 export type HostedNpmPlan = {
+  lockDigest?: string;
   commit: string;
   productionId: string;
   versions: Record<string, string>;

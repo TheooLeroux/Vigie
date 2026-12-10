@@ -3,7 +3,7 @@ const config: NextConfig = {
   serverExternalPackages: ["node:sqlite"],
   outputFileTracingIncludes: {
     "/api/maintenance/installed-packages": ["./generated/vercel-installed-packages.json"],
-    "/api/*": ["./connectors/wordpress/vigie-observer.php", "./generated/vercel-worker.b64"],
+    "/api/*": ["./connectors/wordpress/vigie-observer.php", "./generated/vercel-worker.b64", "./generated/vercel-pnpm-worker.b64"],
   },
   poweredByHeader: false,
   devIndicators: false,

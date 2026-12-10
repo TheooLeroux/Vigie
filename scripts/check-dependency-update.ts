@@ -1,0 +1,52 @@
+import { parseArgs } from "node:util";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pnpmVersion } from "./pnpm-dependency-build";
+import { z } from "zod";
+import { postgresPool } from "../src/lib/storage";
+import { readAutomaticControls } from "../src/lib/automatic-control-storage";
+import { observedProjectDetail } from "../src/lib/project-observations";
+import { productionTargetHeld } from "../src/lib/production-observation";
+import { hostedDependencyPreflight } from "../src/lib/updates/preview-service";
+import { railwayPnpmPreflight, readRailwayPnpmArchive } from "../src/lib/updates/railway-pnpm";
+import { prepareUpdateTargets } from "../src/lib/updates/targets";
+
+async function main() {
+  const { values } = parseArgs({ options: { target: { type: "string", multiple: true }, "read-railway-sources": { type: "boolean" } } });
+  const ids = [...new Set(values.target ?? (process.env.VIGIE_PREFLIGHT_TARGETS ?? "").split(/\s+/).filter(Boolean))];
+  if (process.env.VIGIE_UPDATES_ENABLED !== "1" || !ids.length) throw new Error("Indiquer au moins une cible --target de Vigie avec les mises à jour activées.");
+  const controls = await readAutomaticControls(ids);
+  for (const id of ids) {
+    try {
+      const control = controls.get(id);
+      if (!control) throw new Error("Récolte absente.");
+      const projectId = z.string().uuid().parse(JSON.parse(control.identity)[1]);
+      const detail = await observedProjectDetail(projectId, "live");
+      const target = (await prepareUpdateTargets(detail)).targets.find(t => t.id === id);
+      if (!target || target.unavailable || !target.configured || detail.project.lifecycle !== "active" ||
+          productionTargetHeld(detail, target.provider, target.remoteId)) throw new Error(target?.unavailable || "Cible de production indisponible.");
+      if (target.provider === "vercel") {
+        const { manager, staticFramework, scope } = await hostedDependencyPreflight({ projectId, connectionId: target.connectionId, remoteId: target.remoteId });
+        console.log(JSON.stringify({ project: detail.project.name, service: target.name, manager, framework: staticFramework ?? "nextjs", commit: scope.commit, deploymentId: scope.productionId }));
+      } else {
+        const { commit, deploymentId } = await railwayPnpmPreflight(target, control);
+        let archive;
+        if (values["read-railway-sources"]) {
+          const work = await mkdtemp(join(tmpdir(), "vigie-read-pnpm-"));
+          try {
+            const { files } = await readRailwayPnpmArchive(target, commit, work);
+            archive = { pnpm: pnpmVersion(JSON.parse(files.manifest), files.lock), lockSha256: createHash("sha256").update(files.lock).digest("hex") };
+          } finally { await rm(work, { recursive: true, force: true }); }
+        }
+        console.log(JSON.stringify({ project: detail.project.name, service: target.name, manager: "pnpm", root: target.root, commit, deploymentId, archive }));
+      }
+    } catch (error) {
+      console.error(JSON.stringify({ id, error: error instanceof Error ? error.message : String(error) }));
+      process.exitCode = 1;
+    }
+  }
+}
+main().catch(error => { console.error(error.message); process.exitCode = 1; })
+  .finally(async () => { if (process.env.DATABASE_URL) await postgresPool().end(); });

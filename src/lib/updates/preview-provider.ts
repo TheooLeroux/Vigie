@@ -1,3 +1,4 @@
+import { hostedCraRoutes } from "./hosted-cra-output";
 import { ApiError } from "../api-error";
 import type { PreviewRun } from "./preview-targets";
 
@@ -16,7 +17,7 @@ export function vercelPreviewApi(token: string, teamId: string): PreviewApi {
   };
 }
 
-export async function confirmedSource(scope: PreviewScope, api: PreviewApi) {
+export async function confirmedSource(scope: PreviewScope, api: PreviewApi, staticFramework?: PreviewRun["staticFramework"]) {
   const { teamId, projectId, productionId, commit } = scope;
   if (!/^team_[\w-]+$/.test(teamId) || !/^prj_[\w-]+$/.test(projectId) || !deploymentId.test(productionId) || !/^[a-f0-9]{40}$/.test(commit))
     throw new ApiError("Identité du déploiement incomplète.", 409);
@@ -26,13 +27,13 @@ export async function confirmedSource(scope: PreviewScope, api: PreviewApi) {
   if (project.latestDeployments?.some((d: {id?: string; target?: string; readyState?: string}) =>
     d.target === "production" && d.id !== productionId && ["QUEUED", "INITIALIZING", "BUILDING"].includes(d.readyState ?? "")))
     throw new ApiError("Vercel construit déjà un déploiement de production pour ce projet.", 409);
-  if (project.framework !== "nextjs" || project.rootDirectory || project.installCommand || project.buildCommand || project.outputDirectory || project.commandForIgnoringBuildStep)
-    throw new ApiError("Cette mise à jour nécessite un build Next.js standard à la racine du projet.", 409);
+  if ((staticFramework ? (project.framework && project.framework !== staticFramework) || (base.projectSettings?.framework ?? null) !== (project.framework ?? null) : project.framework !== "nextjs") || project.rootDirectory || project.installCommand || project.buildCommand || project.outputDirectory || project.commandForIgnoringBuildStep)
+    throw new ApiError("Cette mise à jour nécessite un build standard du framework qualifié à la racine du projet.", 409);
   const git = base.gitSource;
   if (base.id !== productionId || base.projectId !== projectId || base.target !== "production" || base.readyState !== "READY" ||
       git?.type !== "github" || !git.repoId || project.link?.type !== "github" || String(git.repoId) !== String(project.link.repoId) ||
       git.sha !== commit || base.meta?.githubCommitSha !== commit) throw new ApiError("Le commit ou le dépôt de la production ne correspond plus au relevé.", 409);
-  return { name: project.name, repoId: git.repoId };
+  return { name: project.name, repoId: git.repoId, ...(staticFramework && { staticFramework }) };
 }
 
 export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>>, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false) {
@@ -40,6 +41,7 @@ export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">,
   const deployment = await api("/v13/deployments?forceNew=1", "POST", {
     target: "production", project: scope.projectId, name: source.name, gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit },
     projectSettings: {
+      ...(source.staticFramework && { outputDirectory: source.staticFramework === "create-react-app" ? "build" : "dist" }),
       installCommand: 'test "$VERCEL_ENV" = production && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs',
       buildCommand: 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build',
     },
@@ -103,6 +105,21 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
           new Set(changes.map(c => c.name)).size !== changes.length || changes.some(c => run.expectedVersions![c.name] !== c.to)))
         return failed("Les versions du build diffèrent de la combinaison validée.");
       if (!changes.length) return failed("Le build ne confirme aucune version directe.");
+      const baseDigest = run.previousLockDigest ?? lines.find(line => /^VIGIE_BASE_LOCK [a-f0-9]{64}$/.test(line))?.split(" ")[1];
+      if (baseDigest && lockDigest === baseDigest)
+        return { ...next, ...evidence, state: "ready", deploymentId: run.productionId, message: "Verrou identique à la production. Aucune publication nécessaire." };
+      if (run.staticFramework) {
+        const expectedRoutes = run.hostedRoutes;
+        if (expectedRoutes !== undefined && hostedCraRoutes(detail) !== expectedRoutes)
+          return failed("Les routes générées par Vercel diffèrent de la production CRA.");
+        if (!Array.isArray(detail.lambdas) || detail.lambdas.some((entry: any) => entry.readyState !== "READY" ||
+            !Array.isArray(entry.output) || (expectedRoutes === undefined && entry.output.some((item: any) => item.type !== "file"))) ||
+            detail.crons?.length || Object.keys(detail.functions ?? {}).length)
+          return failed("La sortie candidate contient des éléments non statiques.");
+        const page = await http(url, { redirect: "manual", signal: AbortSignal.timeout(15_000) });
+        await page.body?.cancel();
+        if (!page.ok) return failed("Le déploiement statique candidat ne sert pas sa page d’accueil.");
+      }
       await api("/v10/projects/" + scope.projectId + "/promote/" + id, "POST", {});
       return { ...next, ...evidence, state: "building", message: "Combinaison validée. Promotion demandée à Vercel." };
     }
