@@ -8,6 +8,8 @@ import { scanNodeSources, securityCheck } from "./security";
 import { latestPackageVersion } from "./versions";
 import { mapConcurrent, withPlanningSession } from "./planning";
 import type { UpdateTarget } from "./types";
+import { npmWorkspaceVersions } from "./npm-workspace-versions";
+import { pnpmWorkspaceVersions } from "./pnpm-workspace-versions";
 import { workspaceLockCovers } from "./workspace-monitor";
 import { qualifySources, SourceQualificationError, CoverageLimit } from "./capabilities";
 import { npmDependencyUsage } from "./dependency-usage";
@@ -55,7 +57,7 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
     throw new ApiError(`Manifest ou verrou absent : analyse incomplète. Répertoire : ${target.root || "racine"}. Fichiers de dépendances détectés : ${detected.join(", ") || "aucun"}.`);
   }
   let lockBytes = lock ? await sourceFile(target.root, lock) : undefined;
-  let shared = false;
+  let shared = false, workspaceRoot = "";
   if (!lock) {
     let parent = target.root;
     for (let depth = 0; parent && depth < 20; depth++) {
@@ -69,7 +71,7 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
       const relative = parent ? target.root.slice(parent.length + 1) : target.root;
       const parentManifest = candidate === "yarn.lock" ? JSON.parse((await sourceFile(parent, "package.json")).toString("utf8")) : undefined;
       if (!workspaceLockCovers(candidate, bytes.toString("utf8"), relative, manifest, parentManifest)) continue;
-      lock = candidate; lockBytes = bytes; shared = true; break;
+      lock = candidate; lockBytes = bytes; shared = true; workspaceRoot = relative; break;
     }
   }
   if (!lock || !lockBytes) throw new SourceQualificationError("Aucun verrou de dépendances ne couvre ce service, y compris dans les workspaces parents. Analyse incomplète.", sourceQualification);
@@ -83,19 +85,28 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
     const findings = await dependencies.scan(folder, [""], ["package.json", lock], undefined, async (_names, inventory) => { packages = inventory || []; });
     const npmLock = lock === "package-lock.json" || lock === "npm-shrinkwrap.json" ? lockBytes.toString("utf8") : "";
     if (observeNpmLock && npmLock && !sourceQualification.sharedLock) observeNpmLock(npmLock);
-    const sections = [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies];
-    const versioned = sections.some(section => section?.next) ? new Set(["next", "react", "react-dom", "typescript"])
-      : sections.some(section => section?.vite) ? new Set(["vite", "react", "react-dom", "typescript", ...sections.flatMap(section => Object.keys(section || {}))])
-      : sections.some(section => section?.["react-scripts"])
-        ? new Set(sections.flatMap(section => Object.keys(section || {}))) : undefined;
-    const lockVersions = target.provider === "vercel" && versioned
-      ? [...new Map(packages.flatMap(({ name, version }) => versioned.has(name) && version && valid(version)
-        ? [[name + "@" + version, { name, version }] as const] : [])).values()]
-      : undefined;
+    const locked = new Map<string, { name: string; version: string }>();
+    for (const { name, version } of packages) {
+      if (version && valid(version)) locked.set(name + "@" + version, { name, version });
+    }
+    const lockVersions = target.provider === "vercel" ? [...locked.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)) : undefined;
     const warnings = ["Analyse des dépendances verrouillées du commit déployé ; l’image système, les secrets et le code applicatif ne sont pas analysés."];
     if (shared || sourceQualification.sharedLock) {
-      warnings.push("Analyse du verrou partagé du dépôt, qui référence ce workspace. Les alertes couvrent aussi d’autres services ; leur applicabilité à ce service doit être confirmée. Les versions disponibles de ses dépendances ne sont pas isolées par ce contrôle.");
-      const securityCoverage: SecurityCoverageDetails = { scope: "dependencies", packages: packages.length, limitations: [warnings[1]], lockVersions };
+      let workspaceLock: SecurityCoverageDetails["workspaceLock"];
+      if (target.provider === "vercel" && lock === "pnpm-lock.yaml") {
+        const directory = workspaceRoot ? target.root.slice(0, -workspaceRoot.length).replace(/\/$/, "") : target.root;
+        workspaceLock = await pnpmWorkspaceVersions(lockBytes.toString("utf8"), workspaceRoot || ".", manifest, async relative => {
+          const path = [directory, relative === "." ? "" : relative].filter(Boolean).join("/");
+          try { return JSON.parse((await sourceFile(path, "package.json")).toString("utf8")); }
+          catch { return undefined; }
+        });
+      } else if (target.provider === "vercel" && workspaceRoot && npmLock) {
+        workspaceLock = npmWorkspaceVersions(npmLock, workspaceRoot);
+      }
+      warnings.push(workspaceLock
+        ? "Versions du workspace résolues dans le verrou. Les alertes restent calculées sur le verrou partagé et leur applicabilité au service doit être confirmée."
+        : "Analyse du verrou partagé du dépôt, qui référence ce workspace. Les alertes couvrent aussi d’autres services ; leur applicabilité à ce service doit être confirmée. Les versions disponibles de ses dépendances ne sont pas isolées par ce contrôle.");
+      const securityCoverage: SecurityCoverageDetails = { scope: "dependencies", packages: packages.length, limitations: [warnings[1]], lockVersions, workspaceLock };
       return { sourceQualification, checks: [securityCheck("OSV", "before", "Verrou partagé du dépôt · " + target.root, findings.map(finding => ({ ...finding, scope: target.root, kind: "unconfirmed" as const, explanation: "Signalement dans le verrou partagé du dépôt ; applicabilité à ce service à confirmer." })))], updates: [], warnings, securityCoverage };
     }
     const names = [...new Set(["dependencies", "devDependencies", "optionalDependencies"].flatMap(section => Object.keys(manifest[section] || {})))];

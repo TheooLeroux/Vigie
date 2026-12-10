@@ -32,7 +32,7 @@ import {
 } from "../src/lib/vercel";
 import { collectVercel } from "../src/lib/connectors/vercel";
 import { readVercelProductionPointers } from "../src/lib/connectors/vercel";
-import { vercelNpmAudit } from "../src/lib/vercel-npm-audit";
+import { publishedNpmVersions, vercelNpmAudit } from "../src/lib/vercel-npm-audit";
 import { probeMaintenance } from "../src/lib/scheduled-maintenance-probes";
 import { createHash } from "node:crypto";
 import {
@@ -154,6 +154,15 @@ test("Vercel : le zéro npm exige un rapport final cohérent, un verrou et la r�
   assert.deepEqual(vercelNpmAudit(events(0), readyAt), { checkedAt: new Date(readyAt).toISOString(), lockDigest, counts });
   assert.equal(vercelNpmAudit(events(1), readyAt), undefined);
   assert.equal(vercelNpmAudit(events(0).slice(0, 2), readyAt), undefined);
+});
+
+test("Publication npm : garder une version finale par dépendance directe et écarter un reçu ambigu", () => {
+  const change = { name: "@scope/library", to: "2.0.0" };
+  assert.deepEqual(publishedNpmVersions([change, change]), [
+    { name: "@scope/library", version: "2.0.0", origin: "Dépendance directe · publication Vercel" },
+  ]);
+  assert.deepEqual(publishedNpmVersions([change, { ...change, to: "1.0.0" }]), []);
+  assert.deepEqual(publishedNpmVersions([{ ...change, to: "^2.0.0" }]), []);
 });
 
 function fakeApi(

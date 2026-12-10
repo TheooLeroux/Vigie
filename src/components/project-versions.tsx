@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ProjectObservationDetail } from "@/lib/types";
 import { automaticControlFresh, controlMatches } from "@/lib/automatic-control-state";
 import type { UpdateState } from "@/lib/updates/types";
@@ -5,7 +6,17 @@ import { productionVersions } from "@/lib/production-observation";
 import { formatDate } from "./ui";
 import type { SecurityCoverageDetails } from "@/lib/automatic-control-state";
 
-function BundleVersions({ coverage, site }: { coverage: SecurityCoverageDetails; site: NonNullable<SecurityCoverageDetails["viteSite"] | SecurityCoverageDetails["craSite"]> }) {
+type Locked = NonNullable<SecurityCoverageDetails["lockVersions"]>;
+
+function LockList({ items, title, source }: { items: Locked; title: string; source: string }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{title}</summary><p>{source}</p>
+    {open && <ul>{items.map(item => <li key={item.name + "@" + item.version}>{item.name} <strong>{item.version}</strong></li>)}</ul>}
+  </details>;
+}
+
+function BundleVersions({ coverage, site, shared }: { shared?: boolean; coverage: SecurityCoverageDetails; site: NonNullable<SecurityCoverageDetails["viteSite"] | SecurityCoverageDetails["craSite"]> }) {
   const observed = site.components;
   const lock = coverage.lockVersions ?? coverage.inventory?.filter(item => item.origin === "package-lock.json" || item.origin === "npm-shrinkwrap.json") ?? [];
   const key = (item: { name: string; version: string }) => item.name + "@" + item.version;
@@ -31,11 +42,8 @@ function BundleVersions({ coverage, site }: { coverage: SecurityCoverageDetails;
         {item.advisories === null ? " · Avis OSV indisponibles" : " · " + item.advisories + " avis OSV"}
       </li>)}</ul>
     </div>)}
-    {!!lock.length && <details>
-      <summary>Verrou du déploiement · {coverage.packages ?? lock.length} paquets analysés</summary>
-      <p>{coverage.source === "vercel" ? "Verrou des sources du déploiement Vercel" : "Versions relevées dans le verrou Git au commit déployé"}</p>
-      {lockOnly.length > 0 && <ul>{lockOnly.map(item => <li key={key(item)}>{label(item.name)} <strong>{item.version}</strong></li>)}</ul>}
-    </details>}
+    {!!lock.length && <LockList items={lockOnly} title={`Verrou du déploiement${shared ? " partagé" : ""} · ${coverage.packages ?? lock.length} paquets analysés`}
+      source={coverage.source === "vercel" ? "Verrou des sources du déploiement Vercel" : "Versions relevées dans le verrou Git au commit déployé"} />}
     {"unverified" in site && site.unverified.length > 0 && <details>
       <summary>Modules mappés de version à confirmer</summary><p>{site.unverified.join(", ")}</p>
     </details>}
@@ -60,10 +68,8 @@ function NextVersions({ site, lock, packages, shared }: { site: NonNullable<Secu
     {runtime ? <p>Node.js · Version mesurée <strong>{runtime.version}</strong> · {runtime.region} · {formatDate(runtime.checkedAt)}
       {runtime.securityUpdate && runtime.latestVersion && <> · Mise à jour de sécurité disponible (branche {runtime.latestVersion})</>}
     </p> : <p>Node.js · Version exacte en exécution non confirmée</p>}
-    {packages !== undefined && <details><summary>Verrou du commit{shared ? " partagé" : ""} · {packages} paquets analysés</summary>
-      {lockOnly.length > 0 && <ul>{lockOnly.map(item => <li key={item.name + "@" + item.version}>{name(item.name)} <strong>{item.version}</strong> · Version du verrou</li>)}</ul>}
-      <p>Composants résolus dans le verrou Git au commit déployé.</p>
-    </details>}
+    {packages !== undefined && <LockList items={lockOnly} title={`Verrou du commit${shared ? " partagé" : ""} · ${packages} paquets analysés`}
+      source="Composants résolus dans le verrou Git au commit déployé." />}
     {site.limitations.map(item => <p key={item}>{item}</p>)}
   </div>;
 }
@@ -74,7 +80,7 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
   const inventories = new Map((updates?.targets || []).flatMap(target => {
     const report = reports.get(target.id);
     const coverage = report?.securityCoverage;
-    if (!report || (!coverage?.inventory?.length && !coverage?.staticSite && !coverage?.astroSite && !coverage?.nextSite && !coverage?.viteSite && !coverage?.craSite) || !automaticControlFresh(report) || !controlMatches(report, target, detail)) return [];
+    if (!report || (!coverage?.inventory?.length && !coverage?.lockVersions?.length && !coverage?.staticSite && !coverage?.astroSite && !coverage?.nextSite && !coverage?.viteSite && !coverage?.craSite) || !automaticControlFresh(report) || !controlMatches(report, target, detail)) return [];
     const id = target.provider === "o2switch" ? `o2switch:${target.remoteId}` : target.id;
     return [[id, { checkedAt: report.checkedAt, coverage, shared: report.sourceQualification?.sharedLock }] as const];
   }));
@@ -93,7 +99,7 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
         {service.at && <small> · Relevé du {formatDate(service.at)}</small>}
       </div>
       {inventory?.nextSite && <NextVersions site={inventory.nextSite} lock={inventory.lockVersions ?? []} packages={inventory.packages} shared={report?.shared} />}
-      {inventory && bundle && <BundleVersions coverage={inventory} site={bundle} />}
+      {inventory && bundle && <BundleVersions coverage={inventory} site={bundle} shared={report?.shared} />}
       {astro && <div>
         <p>{astro.host} · {astro.pages === 1 ? "1 page vérifiée" : astro.pages + " pages vérifiées"} · {astro.languages.join(", ")}</p>
         <ul>{astro.components.map(pkg => <li key={pkg.name + "@" + pkg.version}>
@@ -114,6 +120,12 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
           {component.name} <strong>{component.version ?? "Version non confirmée"}</strong> · {component.source}
         </li>)}
       </ul> : !output && <p>Aucune version d’exécution confirmée.</p>}
+      {inventory?.workspaceLock && <LockList items={inventory.workspaceLock.packages}
+        title={`Verrou du workspace ${inventory.workspaceLock.root} · ${inventory.workspaceLock.packages.length} couples paquet/version`}
+        source={`Dépendances directes, facultatives, paires et transitives résolues dans le verrou du commit, hors dépendances de développement. ${inventory.workspaceLock.direct.length} directes.`} />}
+      {!bundle && !inventory?.nextSite && !!inventory?.lockVersions?.length && <LockList items={inventory.lockVersions}
+        title={`Verrou du commit${report?.shared ? " partagé" : ""} · ${inventory.packages ?? inventory.lockVersions.length} paquets analysés`}
+        source="Versions relevées dans le verrou Git au commit déployé." />}
       {!bundle && !!inventory?.inventory?.length && <details><summary>{inventory.inventory.length} dépendance(s) identifiée(s)</summary>
         {report?.checkedAt && <small>Analysées le {formatDate(report.checkedAt)}</small>}
         <ul>{inventory.inventory.map(component => <li key={JSON.stringify(component)}>{component.name} <strong>{component.version}</strong> · {component.origin}</li>)}</ul>
