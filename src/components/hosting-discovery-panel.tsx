@@ -29,6 +29,9 @@ function isSiteKind(kind: HostingInstallationView["kind"]) {
 function canCreateProject(item: HostingInstallationView) {
   return isSiteKind(item.kind) && !item.inspectionError && !item.candidates.length;
 }
+function hasCollectionError(item: HostingInstallationView) {
+  return Boolean(item.inspectionError || item.inventory?.error);
+}
 
 export function HostingDiscoveryPanel({
   discovery,
@@ -48,9 +51,9 @@ export function HostingDiscoveryPanel({
   const [linking, setLinking] = useState<HostingInstallationView | null>(null),
     [busy, setBusy] = useState<string | null>(null),
     [error, setError] = useState("");
-  const visible =
-    discovery?.installations.filter((i) => !i.ignored && !i.missingSince) || [];
-  const failedSites = visible.filter((item) => item.inspectionError || item.inventory?.error);
+  const visible = (discovery?.installations ?? []).filter(i => !i.ignored && !i.missingSince)
+    .sort((a, b) => Number(hasCollectionError(a)) - Number(hasCollectionError(b)));
+  const failedSites = visible.filter(hasCollectionError);
   const linked = visible.filter((item) => item.project);
   const offered = visible.filter((item) => !item.project &&
     (isSiteKind(item.kind) || item.inspectionError || item.kind === "wordpress-incomplete" || item.candidates.length));
@@ -98,7 +101,7 @@ export function HostingDiscoveryPanel({
         {item.inventory?.php && ` · PHP ${item.inventory.php.version}`}
         {item.inventory?.observedAt &&
           ` · ${item.inventory.plugins.length} extensions`}
-        {(item.inspectionError || item.inventory?.error) && (
+        {hasCollectionError(item) && (
           <span className="badge warning">Collecte à vérifier</span>
         )}
         {item.suggestedEnvironment === "staging" && (
@@ -187,35 +190,6 @@ export function HostingDiscoveryPanel({
           {error}
         </p>
       )}
-      {failedSites.length > 0 && (
-        <section className="discovery-group">
-          <h3>Erreurs de collecte des sites ({failedSites.length})</h3>
-          <ul className="discovery-list">
-            {failedSites.map((item) => (
-              <li className="discovery-item" key={item.id}>
-                <div className="discovery-identity">
-                  <span className="discovery-icon"><AlertCircle size={16} aria-hidden="true" /></span>
-                  <span>
-                    <strong>{item.domains[0] || item.documentRoot}</strong>
-                    {item.inspectionError && (
-                      <small className="discovery-warning">
-                        Inspection de l’hébergement : {item.inspectionError}
-                        {item.observedAt && ` Dernière inspection réussie le ${formatDate(item.observedAt)}.`}
-                      </small>
-                    )}
-                    {item.inventory?.error && (
-                      <small className="discovery-warning">
-                        Inventaire WordPress : {item.inventory.error}
-                        {item.inventory.observedAt && ` Dernier inventaire réussi le ${formatDate(item.inventory.observedAt)}.`}
-                      </small>
-                    )}
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
       {discovery?.lastSuccessAt && (
         <>
           <div className="discovery-summary">
@@ -302,6 +276,35 @@ export function HostingDiscoveryPanel({
             </details>
           )}
         </>
+      )}
+      {failedSites.length > 0 && (
+        <section className="discovery-group">
+          <h3>Erreurs de collecte des sites ({failedSites.length})</h3>
+          <ul className="discovery-list">
+            {failedSites.map((item) => (
+              <li className="discovery-item" key={item.id}>
+                <div className="discovery-identity">
+                  <span className="discovery-icon"><AlertCircle size={16} aria-hidden="true" /></span>
+                  <span>
+                    <strong>{item.domains[0] || item.documentRoot}</strong>
+                    {item.inspectionError && (
+                      <small className="discovery-warning">
+                        Inspection de l’hébergement : {item.inspectionError}
+                        {item.observedAt && ` Dernière inspection réussie le ${formatDate(item.observedAt)}.`}
+                      </small>
+                    )}
+                    {item.inventory?.error && (
+                      <small className="discovery-warning">
+                        Inventaire WordPress : {item.inventory.error}
+                        {item.inventory.observedAt && ` Dernier inventaire réussi le ${formatDate(item.inventory.observedAt)}.`}
+                      </small>
+                    )}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       {linking && (
         <InstallationLinkForm
