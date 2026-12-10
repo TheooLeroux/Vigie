@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { DomUtils, parseDocument } from "htmlparser2";
 import { satisfies, valid, validRange } from "semver";
 import { z } from "zod";
@@ -37,18 +38,58 @@ const githubFindings = z.array(z.object({
   vulnerabilities: z.array(z.object({ vulnerable_version_range: z.string(), patched_versions: z.string().nullable() })),
 }));
 
-export async function readExtensionAdvisories(extensions: SupabaseInventory["extensions"]) {
-  const uncovered = extensions.filter(({ name }) => !extensionRepositories[name] && !postgresExtensions.has(name)).map(({ name }) => name);
-  const items = (await Promise.all(extensions.filter(({ name }) => !!extensionRepositories[name]).map(async ({ name, version }) => {
+export class ExtensionCatalogError extends Error {}
+
+async function readExtensionCatalog(repository: string, token: string, transport: typeof fetch) {
+  const url = `https://api.github.com/repos/${repository}/security-advisories?per_page=100&state=published`;
+  const headers = { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` };
+  const error = (reason: string) => new ExtensionCatalogError(`Catalogue GitHub ${repository} · ${reason}`);
+  for (let attempt = 0; ; attempt++) {
+    let response: Response;
+    try {
+      response = await transport(url, { headers, signal: AbortSignal.timeout(10_000), redirect: "error" });
+    } catch (cause) {
+      if (attempt === 0) {
+        await delay(500);
+        continue;
+      }
+      throw error(cause instanceof Error && cause.name === "TimeoutError" ? "délai de réponse dépassé" : "erreur réseau");
+    }
+    if (response.ok) {
+      if (response.headers.get("link")?.includes('rel="next"')) throw error("réponse paginée");
+      try { return githubFindings.parse(await response.json()); }
+      catch { throw error("réponse invalide"); }
+    }
+
+    const remaining = response.headers.get("x-ratelimit-remaining");
+    const retryAfter = response.headers.get("retry-after");
+    const reason = `HTTP ${response.status}`;
+    await response.body?.cancel().catch(() => undefined);
+    if ((response.status === 403 || response.status === 429) && remaining === "0") throw error(reason + " · quota épuisé");
+    if (attempt === 0 && response.status >= 500) {
+      // Defer to the next scheduled cycle if GitHub asks for a longer pause.
+      const seconds = retryAfter === null ? 0.5 : Number(retryAfter);
+      if (Number.isFinite(seconds) && seconds >= 0 && seconds <= 5) {
+        await delay(seconds * 1000);
+        continue;
+      }
+    }
+    throw error(reason);
+  }
+}
+
+export async function readExtensionAdvisories(extensions: SupabaseInventory["extensions"], token: string, transport = fetch) {
+  const uncovered = extensions.filter(({ name }) => !Object.hasOwn(extensionRepositories, name) && !postgresExtensions.has(name)).map(({ name }) => name);
+  const items: SupabaseAdvisory[] = [];
+  for (const { name, version } of extensions) {
+    if (!Object.hasOwn(extensionRepositories, name)) continue;
     const repository = extensionRepositories[name];
-    const response = await fetch(`https://api.github.com/repos/${repository}/security-advisories?per_page=100`, {
-      headers: { Accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10_000), redirect: "error",
-    });
-    if (!response.ok || response.headers.get("link")?.includes('rel="next"') || !valid(version)) throw new Error("Catalogue d’extension indisponible.");
-    return githubFindings.parse(await response.json()).flatMap(item => {
+    if (!valid(version)) throw new ExtensionCatalogError(`Catalogue GitHub ${repository} · version installée non reconnue`);
+    const catalog = await readExtensionCatalog(repository, token, transport);
+    items.push(...catalog.flatMap(item => {
       if (item.withdrawn_at) return [];
       const ranges = item.vulnerabilities.map(entry => ({ ...entry, range: validRange(entry.vulnerable_version_range.replace(/,/g, " ")) }));
-      if (ranges.some(entry => entry.range === null)) throw new Error("Plage d’avis d’extension non reconnue.");
+      if (ranges.some(entry => entry.range === null)) throw new ExtensionCatalogError(`Catalogue GitHub ${repository} · plage de versions non reconnue`);
       const matched = ranges.filter(entry => satisfies(version, entry.range!));
       if (!matched.length) return [];
       return [{ id: item.cve_id || item.ghsa_id, aliases: item.cve_id ? [item.ghsa_id] : [],
@@ -56,8 +97,8 @@ export async function readExtensionAdvisories(extensions: SupabaseInventory["ext
           entry.patched_versions?.split(",").map(fix => fix.trim()).filter(fix => valid(fix)) ?? []))],
         severity: item.severity === "medium" ? "moderate" as const : item.severity,
         url: `https://github.com/${repository}/security/advisories/${item.ghsa_id}` }] satisfies SupabaseAdvisory[];
-    });
-  }))).flat();
+    }));
+  }
   return { items, uncovered };
 }
 

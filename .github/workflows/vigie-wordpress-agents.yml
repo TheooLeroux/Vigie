@@ -240,6 +240,7 @@ jobs:
           VIGIE_NES_SUPABASE_PASSWORD: ${{ secrets.VIGIE_NES_SUPABASE_PASSWORD }}
           VIGIE_NES_SUPABASE_MANAGEMENT_TOKEN: ${{ secrets.VIGIE_NES_SUPABASE_MANAGEMENT_TOKEN }}
           VIGIE_NES_SUPABASE_CA: ${{ vars.VIGIE_NES_SUPABASE_CA }}
+          GITHUB_TOKEN: ${{ github.token }}
   publish:
     needs: [fleet-availability, wordpress-observations, wordpress-security, observations, providers]
     if: ${{ !cancelled() && needs.fleet-availability.result != 'skipped' && inputs.project_id == '' }}
