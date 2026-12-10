@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { valid } from "semver";
+import { publishedFastifyInventory, type FunctionJavaScript } from "./fastify-function-inventory";
 import { ApiError } from "../http";
 import { withVercelCredentials } from "../vercel";
 import { mapConcurrent } from "./planning";
 import { boundedSourceJson } from "./source-http";
 import type { UpdateTarget } from "./types";
 
-export type FunctionPackages = { route: string; functionId: string; runtime: string; packages: { name: string; version: string }[] };
+export type FunctionPackages = { route: string; functionId: string; runtime: string; javascript?: FunctionJavaScript; privatePackages?: string[]; packages: { name: string; version: string }[] };
 type Entry = { name: string; type: string; uid?: string; children?: Entry[] };
 type Read = (path: string) => Promise<any>;
 const pkgManifest = /(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/]+\/package\.json$/;
@@ -64,7 +65,7 @@ export async function readPrebuiltFunctionPackages(project: string, deployment: 
     const bytes = Buffer.from(blob.data, "base64");
     requireEvidence(createHash("sha1").update(bytes).digest("hex") === uid);
     const json = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-    blobs.set(uid, { name: json.name, version: json.version, handler: json.handler, runtime: json.runtime });
+    blobs.set(uid, { name: json.name, version: json.version, handler: json.handler, runtime: json.runtime, private: json.private });
   });
   const result: FunctionPackages[] = [];
   for (const [route, files] of routes) {
@@ -74,6 +75,7 @@ export async function readPrebuiltFunctionPackages(project: string, deployment: 
     requireEvidence(config && typeof config.runtime === "string");
     if (!/^nodejs\d+\.x$/.test(config.runtime)) continue;
     requireEvidence(typeof config.handler === "string" && files.has(config.handler));
+    const privatePackages = new Set<string>();
     const packages = new Map<string, { name: string; version: string }>();
     for (const [path, uid] of files) {
       if (!manifestFile(path)) continue;
@@ -81,15 +83,16 @@ export async function readPrebuiltFunctionPackages(project: string, deployment: 
       if (!pkgManifest.test(path) && (!pkg?.name || !pkg.version)) continue;
       requireEvidence(pkg && typeof pkg.name === "string" && /^(?:@[\w.-]+\/)?[\w.-]+$/.test(pkg.name) &&
         typeof pkg.version === "string" && valid(pkg.version));
+      if (pkg.private === true && !path.split("/").includes("node_modules")) privatePackages.add(pkg.name + "@" + pkg.version);
       packages.set(pkg.name + "@" + pkg.version, { name: pkg.name, version: pkg.version });
     }
-    result.push({ route, functionId: output.uid, runtime: config.runtime,
+    result.push({ route, functionId: output.uid, runtime: config.runtime, ...(privatePackages.size && { privatePackages: [...privatePackages].sort() }),
       packages: [...packages.values()].sort((a,b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)) });
   }
   return result.sort((a,b) => a.route.localeCompare(b.route));
 }
 
-export async function productionFunctionPackages(target: UpdateTarget, deployment: string) {
+export async function productionFunctionPackages(target: UpdateTarget, deployment: string, prebuilt = true) {
   return withVercelCredentials(target.connectionId, async (token, teamId) => {
     const deadline = AbortSignal.timeout(180_000);
     const get: Read = async path => {
@@ -104,7 +107,7 @@ export async function productionFunctionPackages(target: UpdateTarget, deploymen
       requireEvidence(project.id === target.remoteId && project.targets?.production?.id === deployment);
     };
     await check();
-    const result = await readPrebuiltFunctionPackages(target.remoteId, deployment, get);
+    const result = prebuilt ? await readPrebuiltFunctionPackages(target.remoteId, deployment, get) : await publishedFastifyInventory(deployment, get);
     await check();
     return result;
   });

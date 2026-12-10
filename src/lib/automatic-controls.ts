@@ -1,4 +1,6 @@
 import { publishedNpmVersions } from "./vercel-npm-audit";
+import { auditCabinesFunction } from "./updates/function-audit";
+import { cabinesProject } from "./updates/fastify-function-inventory";
 import { productionFunctionPackages } from "./updates/vercel-function-packages";
 import { createHash } from "node:crypto";
 import { get, list, log, requireProject } from "./db";
@@ -174,14 +176,16 @@ const sourceReaders = { dependencies: scanCurrentDependencies, railway: scanRail
 
 export async function scanAutomaticTarget(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers = sourceReaders, readFunctions = productionFunctionPackages): Promise<ControlObservation> {
   const baseline = scanSite(target, source, readers);
-  if (!source.prebuilt || !source.deploymentId || target.provider !== "vercel") return baseline;
-  const [site, functions] = await Promise.allSettled([baseline, readFunctions(target, source.deploymentId)]);
+  if (!source.deploymentId || target.provider !== "vercel" || !source.prebuilt && target.remoteId !== cabinesProject) return baseline;
+  const [site, functions] = await Promise.allSettled([baseline, readFunctions(target, source.deploymentId, !!source.prebuilt)]);
   if (site.status === "rejected" && (functions.status === "rejected" || !functions.value.length)) throw site.reason;
   const report: ControlObservation = site.status === "fulfilled" ? site.value : {
     coverage: "partial", checks: [], updates: [], warnings: ["Les sources du déploiement restent à vérifier."],
   };
   const coverage = report.securityCoverage ?? { scope: "dependencies" as const, limitations: [] };
   if (functions.status === "fulfilled" && !functions.value.length) return report;
+  if (target.remoteId === cabinesProject && functions.status === "fulfilled")
+    return auditCabinesFunction(report, functions.value, source.deploymentId, target.root);
   const limitation = functions.status === "fulfilled"
     ? "Les manifestes livrés identifient les paquets par fonction. Les modules fusionnés dans le JavaScript restent à qualifier."
     : "La lecture des manifestes des fonctions préconstruites reste à confirmer.";

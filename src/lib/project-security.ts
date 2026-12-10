@@ -145,7 +145,7 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
   if (control.checks.some(check => check.findings.some(finding => finding.kind === "unconfirmed"))) limitations.push("L’applicabilité de certains signalements au service reste à confirmer.");
   if (control.coverage === "partial" && !limitations.length) limitations.push(...control.warnings, "Une partie du service n’est pas analysée.");
   const checkedAt = [control.checkedAt, imageCheckedAt].filter(Boolean).sort()[0];
-  return outcome(limitations.length ? "partial" : "covered", limitations.length ? "Certains composants restent à vérifier." : "Le périmètre déclaré a été analysé pour l’état actuel.", limitations.length ? "Compléter les composants ou preuves indiqués ci-dessous." : "", { checkedAt, limitations: [...new Set(limitations)], packages: control.securityCoverage?.packages });
+  return outcome(limitations.length ? "partial" : "covered", limitations.length ? "Certains composants restent à vérifier." : "Le périmètre déclaré a été analysé pour l’état actuel.", limitations.length ? "Compléter les composants ou preuves indiqués ci-dessous." : "", { checkedAt, limitations: [...new Set(limitations)], packages: control.securityCoverage?.functionAudit?.versions ?? control.securityCoverage?.packages });
 }
 
 function vulnerabilityCounts(vulnerabilities: ProjectVulnerability[]) {

@@ -10,6 +10,7 @@ import { controlInterval, observationIsFresh, wordpressObservationLifetime } fro
 export { controlInterval };
 export const controlRenewalInterval = controlInterval - 10 * 60_000;
 export type SecurityCoverageDetails = {
+  functionAudit?: { versions: number; sharedOnly: number };
   functionPackages?: import("./updates/vercel-function-packages").FunctionPackages[];
   scope: "dependencies" | "wordpress" | "image" | "sources";
   limitations: string[];
