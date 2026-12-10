@@ -35,7 +35,7 @@ export async function inspectArchive(api: PreviewApi, projectId: string, deploy:
   const project = await api("/v9/projects/" + projectId);
   const base = await api("/v13/deployments/" + deploy);
   if (project.id !== projectId || project.targets?.production?.id !== deploy || base.id !== deploy || base.projectId !== projectId ||
-      base.gitSource || base.target !== "production" || base.readyState !== "READY" || !(base.source === "cli" || base.meta?.vigieArchiveTree))
+      base.gitSource || base.target !== "production" || base.readyState !== "READY" || !(["cli", "drop"].includes(base.source) || base.meta?.vigieArchiveTree))
     throw new ApiError("Archive distincte de la production Vercel active.", 409);
   const { files, tree } = await archiveTree(api, deploy);
   const result = { tree, count: files.length, deploy };
