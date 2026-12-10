@@ -12,13 +12,13 @@ import { Modal } from "./ui";
 
 type Request = (path: string, method?: string, payload?: unknown) => Promise<any>;
 
-export function DatabaseOverviewBlock({ block }: { block: ProjectDatabaseBlock }) {
+export function DatabaseOverviewBlock({ block, inDatabaseList = false }: { block: ProjectDatabaseBlock; inDatabaseList?: boolean }) {
   const provider = databaseProviderLabels[block.provider];
   const status = !block.monitored ? "Accès à configurer" : block.report ? "Voir le relevé" : "Premier relevé en attente";
   return <details className="security-findings-block">
     <summary className="security-group-heading security-block-status">
       <Database className="project-block-icon database-icon" size={16} aria-hidden="true" />
-      <span className="security-group-name">Base de données : <strong>{block.name}{block.name !== provider && ` · ${provider}`}</strong></span>
+      <span className="security-group-name">{!inDatabaseList && "Base de données : "}<strong>{block.name}{block.name !== provider && ` · ${provider}`}</strong></span>
       <span className="badge neutral">{status}</span>
     </summary>
     <DatabaseCard block={block} />
@@ -89,8 +89,8 @@ export function ProjectDatabases({ projectId, blocks, active, request, onRefresh
     </div>
     {blocks?.length === 0 && <p className="subtle">Aucune base rattachée.</p>}
     {!blocks && <p className="subtle">Rattachements des bases indisponibles.</p>}
-    {blocks?.map(block => <div key={block.id}>
-      <DatabaseCard block={block} />
+    {blocks?.map(block => <div key={block.id} className="security-current-findings">
+      <DatabaseOverviewBlock block={block} inDatabaseList />
       {active && block.linkId && <button className="text-button" type="button" disabled={busy} onClick={() => void unlink(block.linkId!)} aria-label={`Retirer ${block.name} du projet`}>Retirer du projet</button>}
     </div>)}
     {!options && error && <p className="form-error" role="alert">{error}</p>}

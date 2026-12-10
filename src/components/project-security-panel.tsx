@@ -63,6 +63,21 @@ function FindingRows({ rows }: { rows: { item: ProjectVulnerability; reason?: Re
   </ul>;
 }
 
+function ServiceCoverageDetails({ service }: { service: ServiceCoverage }) {
+  return <div className="security-block-coverage">
+    <p>{service.scope}{service.packages !== undefined ? ` · ${service.packages} composant(s) identifié(s)` : ""}</p>
+    <p>{service.reason}</p>
+    {service.evidence?.source && <small>Lecture : {sourceDescription(service.evidence)}{service.evidence.files !== undefined ? ` · ${service.evidence.files} fichier(s)` : ""}{service.evidence.deploymentId ? ` · ${service.evidence.deploymentId}` : ""}</small>}
+    {!!service.evidence?.inventory?.length && <details><summary>Composants identifiés ({service.evidence.inventory.length})</summary><ul>{service.evidence.inventory.map(item => <li key={`${item.name}@${item.version}:${item.origin}`}>{item.name} {item.version} · {item.origin}</li>)}</ul></details>}
+    {!!service.evidence?.filesRead?.length && <details><summary>Fichiers consultés ({service.evidence.filesRead.length})</summary><ul>{service.evidence.filesRead.map(path => <li key={path}>{path}</li>)}</ul></details>}
+    {service.limitations.length > 0 && <ul>{service.limitations.map(item => <li key={item}>{item}</li>)}</ul>}
+    {service.action && <p><strong>À faire :</strong> {service.action}</p>}
+    {service.repository && <small>Source : {service.repository}{service.commit ? ` · commit ${service.commit.slice(0, 12)}` : ""}</small>}
+    {service.checkedAt && <small>Dernier rapport enregistré : {date(service.checkedAt)}. {!["covered", "partial"].includes(service.status) ? "Ce rapport ne valide pas l’état actuel." : ""}</small>}
+    {service.railpackImageCheckedAt && <small>Trivy · {service.minimalStaticImage ? "Image statique déployée" : "Paquets de l’image Railpack"} contrôlés le {date(service.railpackImageCheckedAt)}.</small>}
+  </div>;
+}
+
 function Findings({ items, explain, services = [], databases, loading = false }: {
   items: ProjectVulnerability[];
   explain?: ExplainRemediation;
@@ -77,6 +92,7 @@ function Findings({ items, explain, services = [], databases, loading = false }:
     blocks.set(item.targetId, entries);
   }
   return <div className={explain ? "security-findings-group security-current-findings" : "security-findings-group"}>{[...blocks].map(([targetId, entries]) => {
+    const service = services.find(item => item.id === targetId);
     const packages = new Map<string, ProjectVulnerability[]>();
     for (const item of entries) {
       const findings = packages.get(item.package) || [];
@@ -101,6 +117,10 @@ function Findings({ items, explain, services = [], databases, loading = false }:
           <FindingRows rows={rows} />
         </details>;
       })}
+      {service && <details className="security-block-report">
+        <summary>Détails du contrôle · {service.statusLabel ?? coverageLabels[service.status]}</summary>
+        <ServiceCoverageDetails service={service} />
+      </details>}
     </details>;
   })}
     {services.filter(service => !blocks.has(service.id)).map(service =>
@@ -112,10 +132,7 @@ function Findings({ items, explain, services = [], databases, loading = false }:
             {loading ? "Chargement du contrôle" : service.statusLabel ?? (service.status === "covered" ? "Aucune faille connue" : coverageLabels[service.status])}
           </span>
         </summary>
-        <div className="security-block-coverage">
-          <p>{service.scope}</p>
-          {!loading && <p>{service.reason}</p>}
-        </div>
+        {loading ? <p className="security-block-coverage">{service.scope}</p> : <ServiceCoverageDetails service={service} />}
       </details>
     )}
     {databases?.map(block => <DatabaseOverviewBlock key={block.id} block={block} />)}
@@ -183,27 +200,7 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
       {security.signals.length > 0 && <><h3>Signalements à confirmer</h3><Findings items={security.signals} /></>}
       {security.alerts.length > 0 && <><h3>Support et autres alertes</h3><ul>{security.alerts.map(item => <li key={item}>{item}</li>)}</ul></>}
     </details>}
-    <details className="health-details security-secondary">
-      <summary>Couverture et actions par service</summary>
-      {!security.services.length && <p>Aucun service rattaché ne fournit de périmètre analysable. Relier le projet à son hébergement et identifier ses sources ou son inventaire.</p>}
-      <div className="security-service-list">{security.services.map(service => <section className="security-service" key={service.id}>
-        <div><strong>{service.name}</strong><span className={`badge ${service.status === "covered" ? "sage" : "neutral"}`}>{service.statusLabel ?? coverageLabels[service.status]}</span></div>
-        <p>{service.scope}{service.packages !== undefined ? ` · ${service.packages} composant(s) identifié(s)` : ""}</p>
-        <p>{service.reason}</p>
-        {service.evidence?.source && <small>Lecture : {sourceDescription(service.evidence)}{service.evidence.files !== undefined ? ` · ${service.evidence.files} fichier(s)` : ""}{service.evidence.deploymentId ? ` · ${service.evidence.deploymentId}` : ""}</small>}
-        {!!service.evidence?.inventory?.length && <details><summary>Composants identifiés ({service.evidence.inventory.length})</summary><ul>{service.evidence.inventory.map(item => <li key={`${item.name}@${item.version}:${item.origin}`}>{item.name} {item.version} · {item.origin}</li>)}</ul></details>}
-        {!!service.evidence?.filesRead?.length && <details><summary>Fichiers consultés ({service.evidence.filesRead.length})</summary><ul>{service.evidence.filesRead.map(path => <li key={path}>{path}</li>)}</ul></details>}
-        {service.limitations.length > 0 && <ul>{service.limitations.map(item => <li key={item}>{item}</li>)}</ul>}
-        {service.action && <p><strong>À faire :</strong> {service.action}</p>}
-        {service.repository && <small>Source : {service.repository}{service.commit ? ` · commit ${service.commit.slice(0, 12)}` : ""}</small>}
-        {service.checkedAt && <small>Dernier rapport enregistré : {date(service.checkedAt)}. {!["covered", "partial"].includes(service.status) ? "Ce rapport ne valide pas l’état actuel." : ""}</small>}
-        {service.railpackImageCheckedAt && <small>Trivy · {service.minimalStaticImage ? "Image statique déployée" : "Paquets de l’image Railpack"} contrôlés le {date(service.railpackImageCheckedAt)}.</small>}
-      </section>)}</div>
-      <p>Le périmètre couvert concerne les composants identifiés ci-dessus. Le code métier, les secrets, la configuration et les couches d’hébergement non inventoriées demandent des contrôles complémentaires.</p>
-      <p>Le compteur compte chaque vulnérabilité une seule fois par projet, même si plusieurs blocs sont concernés. Ses références CVE et GHSA sont regroupées. Une dépendance vulnérable ne prouve pas que le site a été compromis.</p>
-      <p>Contrôle automatique toutes les heures et après détection d’un nouveau déploiement. Les erreurs techniques sont réessayées après cinq minutes.</p>
-      {security.checkedAt && <p>Tous les services sont couverts ; le plus ancien contrôle date du {date(security.checkedAt)}.</p>}
-      {unavailable && <p>Contrôle à actualiser ou indisponible. Les informations déjà connues restent affichées.</p>}
-    </details>
+    {!loading && !security.services.length && <p className="security-coverage-note">Aucun service rattaché ne fournit de périmètre analysable. Relier le projet à son hébergement et identifier ses sources ou son inventaire.</p>}
+    {unavailable && <p className="security-coverage-note">Contrôle à actualiser ou indisponible. Les informations déjà connues restent affichées.</p>}
   </article>;
 }
