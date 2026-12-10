@@ -26,6 +26,7 @@ export type SecurityCoverageDetails = {
     resources: string[];
   };
   nextSite?: {
+    trace?: ReturnType<typeof import("./updates/next-trace-versions").nextTraceVersions>;
     host: string; path: string;
     limitations: string[];
     components: { name: string; version: string; origin: "build" | "browser"; advisories: number | null }[];

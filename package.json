@@ -8,6 +8,7 @@
     "predev": "tsx scripts/prepare-vercel-worker.ts",
     "prebuild": "tsx scripts/prepare-vercel-worker.ts",
     "build": "next build",
+    "postbuild": "node scripts/collect-next-traces.mjs",
     "start": "next start --hostname 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
