@@ -32,7 +32,9 @@ manifest > "$manifest_dir/before" || fail files
 if LC_ALL=C grep -zqv '^[def]:' "$manifest_dir/before"; then fail special_files; fi
 cut -z -d ' ' -f 2- "$manifest_dir/before" | tar --no-recursion --hard-dereference -czf - --null -T - || fail archive
 manifest > "$manifest_dir/after" || fail files
-cmp -s "$manifest_dir/before" "$manifest_dir/after" || fail changed
+before_hash=$(sha256sum < "$manifest_dir/before") || fail files
+after_hash=$(sha256sum < "$manifest_dir/after") || fail files
+test "$before_hash" = "$after_hash" || fail changed
 # The runner verifies these names, in archive order, against actual zero-byte entries.
 empty_hash=$(LC_ALL=C sed -zn 's/^e:[^ ]* //p' "$manifest_dir/before" | sha256sum) || fail files
 printf 'VIGIE_EMPTY_SHA256=%.64s\n' "$empty_hash" >&2`;
