@@ -110,6 +110,22 @@ export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">,
   return String(deployment.id);
 }
 
+// Only classify a configuration failure when the deployment settings and the
+// failed check independently identify the same cause.
+export function configurationFailure(run: PreviewRun, detail: {readyState: string; readySubstate?: string; projectSettings?: {nodeVersion?: string; buildCommand?: string}}, lines: string[]) {
+  if (run.environment !== "production" || !run.autoPromote) return;
+  const settings = detail.projectSettings;
+  if (detail.readyState === "ERROR") {
+    const expected = /^(\d{1,2})\.x$/.exec(run.nodeVersion ?? "")?.[1];
+    const actual = /^Node (\d{1,2})\.\d+\.\d+ ne respecte pas la contrainte du projet\./.exec(dependencyBuildError(lines) ?? "")?.[1];
+    if (expected && actual && actual !== expected && settings?.nodeVersion === actual + ".x")
+      return `Mise à jour bloquée. Vercel construit le candidat avec Node ${actual} alors que la production utilise Node ${expected}. Alignez la configuration Node puis redéployez.`;
+  }
+  if (detail.readyState === "READY" && detail.readySubstate === "STAGED" && settings?.buildCommand === "npm run build" &&
+      lines.some(line => /^> [\w@./-]+@[\w.+-]+ build$/.test(line)) && !lines.some(line => /^VIGIE_NPM_(?:OK|LOCK\b)/.test(line)))
+    return "Mise à jour bloquée. Vercel exécute npm run build sans produire le reçu de validation de Vigie. Corrigez la commande de construction puis redéployez.";
+}
+
 export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRun, api: PreviewApi, http = fetch): Promise<PreviewRun> {
   const failed = (message: string): PreviewRun => ({ ...run, state: "failed", message });
   const production = run.environment === "production";
@@ -129,6 +145,8 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
   if (["CANCELED", "ERROR", "DELETED", "BLOCKED"].includes(detail.readyState)) {
     const events = detail.readyState === "ERROR" ? await api("/v3/deployments/" + id + "/events?limit=1000&direction=backward").catch(() => undefined) : undefined;
     const lines = Array.isArray(events) ? events.flatMap(e => String(e?.text ?? e?.payload?.text ?? "").split(/\r?\n/)) : [];
+    const configuration = configurationFailure(run, detail, lines);
+    if (configuration) return { ...next, state: "failed", sourceIncompatible: true, configurationIncompatible: true, message: configuration };
     const sourceError = production && sourceBuildFailure(lines);
     if (sourceError) return { ...next, state: "failed", sourceIncompatible: true, message: sourceError };
     const message = dependencyBuildError(lines);
@@ -157,6 +175,8 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
     const promoted = detail.readySubstate === "PROMOTED" || (!detail.readySubstate && detail.aliasAssigned === true);
     if (run.autoPromote && !verified) {
       if (detail.readyStateAt && Date.now() - detail.readyStateAt < 120_000) return { ...next, state: "building", message: "Lecture du reçu de validation Vercel." };
+      const configuration = configurationFailure(run, detail, lines);
+      if (configuration) return { ...next, state: "failed", sourceIncompatible: true, configurationIncompatible: true, message: configuration };
       return failed("Le build ne confirme pas le verrou npm validé.");
     }
     if (run.autoPromote && detail.readySubstate === "STAGED") {

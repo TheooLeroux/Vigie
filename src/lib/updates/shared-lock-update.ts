@@ -36,9 +36,8 @@ export async function maintainSharedLock(target: UpdateTarget, result: UpdateRes
       "node:" + profile.node + "-bookworm","node","/worker.cjs"],{
         timeout:75*60_000,
         failureDiagnostic(lines) {
-          const step = lines.map(line => /^VIGIE_WORKSPACE_STEP (npm|pnpm) (update|ci|install|run (?:typecheck|type-check|test|build|vercel-build))$/.exec(line)).find(Boolean);
-          const code = lines.map(line => /\b(ERESOLVE|EBADENGINE|ENOSPC|EACCES|ERR_PNPM_[A-Z_]{1,60}|TS\d{4})\b/.exec(line)).find(Boolean);
-          if (step) return "Échec du contrôle workspace " + step[1] + " " + step[2] + (code ? " (" + code[1] + ")" : "") + ".";
+          const step = lines.map(line => /^VIGIE_WORKSPACE_STEP (npm|pnpm) (update|ci|install|run (?:typecheck|type-check|test|build|vercel-build))(?: (ERESOLVE|EBADENGINE|ENOSPC|EACCES|EROFS|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ERR_PNPM_[A-Z_]{1,60}|TS\d{4,5}|P10[01]\d))?$/.exec(line)).find(Boolean);
+          if (step) return "Échec du contrôle workspace " + step[1] + " " + step[2] + (step[3] ? " (" + step[3] + ")" : "") + ".";
         },
       });
     const best = {manifest:await readFile(join(out,"package.json"),"utf8"),lock:await readFile(join(out,lockName),"utf8")};
