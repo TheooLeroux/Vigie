@@ -5,6 +5,7 @@ import { valid } from "semver";
 import { compatibleVersions } from "../src/lib/updates/versions";
 import { checkPackageVersions } from "../src/lib/updates/advisories";
 import { withPlanningSession } from "../src/lib/updates/planning";
+import { hostedTestEnvironment } from "./hosted-test-environment";
 import { pinHostedManifest } from "../src/lib/updates/hosted-npm-plan";
 
 const lock = "pnpm-lock.yaml";
@@ -24,9 +25,11 @@ export function pnpmVersion(manifest: Record<string, any>, raw: string, observed
 function pnpm(version: string, args: string[], json = false, audit = false) {
   const step = args[0] === "run" ? args.slice(0, 2).join(" ") : args[0];
   if (process.env.VIGIE_BUILD_PROVIDER === "railway") console.log("VIGIE_PNPM_STEP " + step);
+  const env = args[0] === "run" && ["test", "test:e2e", "test:integration"].includes(args[1]) && process.env.VIGIE_BUILD_PROVIDER !== "railway"
+    ? hostedTestEnvironment(process.env) : process.env;
   const result = spawnSync("npx", ["--yes", "--package=pnpm@" + version, "--", "pnpm", ...args], {
     stdio: json ? ["ignore", "pipe", "inherit"] : "inherit", encoding: "utf8", timeout: 420_000, maxBuffer: 25_000_000,
-    env: { ...process.env, ...(args[0] === "run" && args[1] === "test" && { NODE_ENV: "test" }), CI: "true", npm_config_engine_strict: "true", npm_config_manage_package_manager_versions: "false" },
+    env: { ...env, ...(args[0] === "run" && args[1] === "test" && { NODE_ENV: "test" }), CI: "true", npm_config_engine_strict: "true", npm_config_manage_package_manager_versions: "false" },
   });
   if (result.error || result.signal || result.status !== 0 && !(audit && result.status === 1))
     throw new Error("Échec du contrôle pnpm " + step);

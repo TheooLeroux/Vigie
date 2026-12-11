@@ -42,8 +42,8 @@ export const strict = [
   "--include=peer",
   "--no-fund",
 ];
-export function npm(args: string[], cwd = process.cwd()) {
-  execFileSync("npm", args, { stdio: "inherit", timeout: 300_000, cwd });
+export function npm(args: string[], cwd = process.cwd(), env = process.env) {
+  execFileSync("npm", args, { stdio: "inherit", timeout: 300_000, cwd, env });
 }
 
 function capture(args: string[]) {
@@ -142,7 +142,8 @@ export function selectLock(file: string, original: string, versions: Record<stri
     );
     return { conflicts: shared };
   }
-  const winner = candidates.sort(compareLocks)[0];
+  const ranked = candidates.sort(compareLocks);
+  const winner = ranked[0];
   console.log(
     "Vigie verrou retenu",
     winner.strategy,
@@ -151,5 +152,5 @@ export function selectLock(file: string, original: string, versions: Record<stri
     winner.changes,
   );
   writeFileSync(file, winner.lock);
-  return { winner };
+  return { winner, alternatives: ranked.slice(1).filter((c, i) => ranked.findIndex(v => v.lock === c.lock) === i + 1) };
 }

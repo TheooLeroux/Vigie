@@ -7,6 +7,7 @@ import { satisfies, validRange } from "semver";
 import { CompatibilitySelectionError, compatibleVersions, verifiedPeerConflicts } from "../src/lib/updates/versions";
 import type { PeerConflict } from "../src/lib/updates/process";
 import { withPlanningSession } from "../src/lib/updates/planning";
+import { hostedTestEnvironment } from "./hosted-test-environment";
 import { checkPackageVersions, packageAdvisories } from "../src/lib/updates/advisories";
 import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
@@ -83,9 +84,21 @@ async function prepare(state: State) {
       }
       continue;
     }
-    npm(["ci", "--no-audit", ...strict]);
-    verifyInstalledTree();
-    const candidate = { versions: plan.versions, manifestHash: digest(content), lockHash: digest(result.winner.lock) };
+    let installed: string | undefined;
+    for (const choice of [result.winner, ...result.alternatives]) {
+      writeFileSync(state.file, choice.lock);
+      npm(["ci", "--no-audit", ...strict]);
+      try {
+        verifyInstalledTree();
+        installed = choice.lock;
+        break;
+      } catch (error) {
+        if (choice === result.alternatives.at(-1) || !result.alternatives.length) throw error;
+        console.warn("Arbre installé refusé pour la stratégie", choice.strategy);
+      }
+    }
+    if (!installed) throw new Error("Aucun arbre npm installé valide.");
+    const candidate = { versions: plan.versions, manifestHash: digest(content), lockHash: digest(installed) };
     verifyFiles(state.file, candidate);
     for (const warning of plan.warnings) console.log(warning);
     return candidate;
@@ -111,7 +124,7 @@ function applicationBuild(manifest: State["manifest"], cwd: string) {
     manifest.scripts?.[process.env.VIGIE_BUILD_SCRIPT || "build"] ? ["npm", "run", process.env.VIGIE_BUILD_SCRIPT || "build"] : [process.execPath, "node_modules/next/dist/bin/next", "build"],
   );
   for (const [command, ...args] of commands) {
-    const env: NodeJS.ProcessEnv = args[0] === "run" && args[1] === "test" ? { ...process.env, NODE_ENV: "test" } : process.env;
+    const env = args[0] === "run" && args[1] === "test" ? hostedTestEnvironment(process.env) : process.env;
     const r = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 300_000, maxBuffer: 16_000_000 });
     if (r.error || r.signal || r.status === null) throw r.error || new Error("Construction interrompue.");
     const output = r.stdout + "\n" + r.stderr;
@@ -221,7 +234,7 @@ async function build(state: State) {
     candidate = await prepare(state);
   }
   const integrationTests = () => {
-    for (const script of ["test:integration", "test:e2e"]) if (state.manifest.scripts?.[script]) npm(["run", script]);
+    for (const script of ["test:integration", "test:e2e"]) if (state.manifest.scripts?.[script]) npm(["run", script], process.cwd(), hostedTestEnvironment(process.env));
   };
   integrationTests();
   verifyFiles(state.file, candidate);

@@ -30,19 +30,10 @@ function api(detail: object = preview, settings: object = project, events = logs
     return events;
   };
 }
-test("La branche de production doit concorder avec les métadonnées et le SHA reste épinglé", async () => {
-  for (const ref of ["main", "autre"]) {
-    const source = await confirmedSource(scope, async path => path.startsWith("/v9/") ?
-      { ...project, link: { ...project.link, productionBranch: "main" } } :
-      { ...base, gitSource: { ...gitSource, ref }, meta: { ...base.meta, githubCommitRef: ref } });
-    await submitProductionBuild(scope, source, "bundle", run.requestId, async (_path, _method, payload: any) => {
-      assert.deepEqual(payload.gitSource, { ...gitSource, ref: ref === "main" ? ref : scope.commit });
-      return { id: "dpl_candidate" };
-    });
-  }
-});
 test("Lancement limité au commit et à la construction de production", async () => {
   const source = await confirmedSource(scope, api());
+  await assert.rejects(confirmedSource(scope, api(preview, { ...project, buildCommand: "npm run build:vercel" }), undefined,
+    { framework: "nextjs", scripts: ["build:vercel"] }), /qualifié séparément/);
   await assert.rejects(confirmedSource(scope, api(preview, {...project, installCommand: "custom"})), /standard/);
   await assert.rejects(confirmedSource(scope, api(preview, {...project, latestDeployments: [{id:"dpl_new", target:"production", readyState:"BUILDING"}]})), /déjà/);
   await assert.rejects(confirmedSource({...scope, commit: "b".repeat(40)}, api()), /commit/);

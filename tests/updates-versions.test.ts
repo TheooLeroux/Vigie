@@ -5,6 +5,12 @@ import { npmPeerConflicts, PeerResolutionError, runCommand } from "../src/lib/up
 import { dockerBaseAlternatives, dockerPackages, repairAlpineDockerfile, rewriteDockerfile, validatedDockerfileChange, versionOnlyDockerfile } from "../src/lib/updates/dockerfile";
 import { prepareNodeSources } from "../src/lib/updates/node";
 import { nodeTestEnvironment } from "../src/lib/updates/node-test-profile";
+import { hostedTestEnvironment } from "../scripts/hosted-test-environment";
+
+test("Les tests hébergés utilisent le runtime de test et aucun accès de production", () => {
+  const clean = hostedTestEnvironment({ NODE_ENV: "production", PATH: "/bin", DATABASE_URL: "fixture", VERCEL_OIDC_TOKEN: "fixture" });
+  assert.deepEqual(clean, { NODE_ENV: "test", CI: "true", PATH: "/bin" });
+});
 
 function registry(packages: Record<string, PackageVersion[]>) {
   const requests: string[] = [];
