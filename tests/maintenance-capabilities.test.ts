@@ -111,21 +111,21 @@ test("La fiche de 3DQuote propose le parcours Vercel et respecte une publication
   const site: UpdateTarget = { ...target, provider: "vercel", id: "vercel:test:quote", remoteId: "quote", name: "3DQuote", unavailable: "Maintenance générale indisponible." };
   const preview = { remoteId: site.remoteId, connectionId: site.connectionId, name: site.name, reason: "" };
   const state = { enabled: false, runs: [], targets: [site], previews: [preview] };
-  const { choices, reasons } = projectUpdateActions(state);
-  assert.deepEqual(choices, [{ id: site.id, label: "3DQuote · Vercel", preview }]);
+  const { hosted, regular, reasons } = projectUpdateActions(state);
+  assert.deepEqual(hosted, [preview]);
+  assert.deepEqual(regular, []);
   assert.equal(reasons.size, 0);
   assert.match(renderToStaticMarkup(createElement(UpdateReadiness, { state })), /1 service éligible/);
-  assert.deepEqual(projectUpdateActions({ ...state, blockedTargetIds: [site.id] }).choices, []);
-  assert.deepEqual(projectUpdateActions({ ...state, previews: [{ ...preview, reason: "Source à confirmer." }] }).choices, []);
+  assert.deepEqual(projectUpdateActions({ ...state, blockedTargetIds: [site.id] }).hosted, []);
+  assert.deepEqual(projectUpdateActions({ ...state, previews: [{ ...preview, reason: "Source à confirmer." }] }).hosted, []);
 });
 
-test("Le bouton conserve le lot Railway, le choix de l’image et le service Vercel séparé", () => {
+test("Un lancement inclut le service Vercel et tous les services Railway admissibles une seule fois", () => {
   const image: UpdateTarget = { ...target, id: "railway:image", mode: "image", name: "tailscale" };
   const site: UpdateTarget = { ...target, id: "vercel:test:web", provider: "vercel", remoteId: "web" };
   const preview = { remoteId: "web", connectionId: site.connectionId, name: site.name, reason: "" };
   const state = { enabled: true, runs: [], targets: [target, image, site], previews: [preview] };
-  assert.deepEqual(projectUpdateActions(state).choices.map(item => "preview" in item ? item.preview : item.targetIds),
-    [[target.id, image.id], preview, [image.id]]);
-  assert.deepEqual(projectUpdateActions({ ...state, blockedTargetIds: [image.id] }).choices.map(item => item.id),
-    ["services", site.id]);
+  assert.deepEqual(projectUpdateActions(state).hosted, [preview]);
+  assert.deepEqual(projectUpdateActions(state).regular, [target.id, image.id]);
+  assert.deepEqual(projectUpdateActions({ ...state, blockedTargetIds: [image.id] }).regular, [target.id]);
 });

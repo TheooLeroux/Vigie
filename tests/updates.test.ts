@@ -405,6 +405,18 @@ test("Mises à jour : une réponse de lancement perdue ne remplace pas le résul
   assert.equal(result.stage, "completed");
 });
 
+test("Un lancement de projet rejoué retrouve aussi la mise à jour terminée", async () => {
+  const { project } = await fixture();
+  const options = { requestId: crypto.randomUUID() };
+  let dispatches = 0;
+  const dispatch = async () => { dispatches++; };
+  const input = { projectId: project.id };
+  const first = await startProjectUpdate(input, dispatch, options);
+  await executeUpdate(first.id, async (_run, _targets, results) => { results[0].stage = "completed"; }, noRefresh);
+  assert.equal((await startProjectUpdate(input, dispatch, options)).id, first.id);
+  assert.equal(dispatches, 1);
+});
+
 test("Retrait Vercel : une demande en file, un clic et un bilan ne lancent plus la maintenance du serveur", async () => {
   const { project, remote, connection, target } = await fixture();
   const queued = await startProjectUpdate({ projectId: project.id }, async () => {});

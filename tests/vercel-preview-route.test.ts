@@ -45,9 +45,10 @@ test("Le tableau lance une seule mise à jour en production et retrouve le résu
   };
   try {
     assert.equal((await call(["previews", ...route.slice(1)], {requestId})).status, 410);
-    const launched = await call(route, {requestId});
+    const launched = await call(["updates", "project"], {projectId, requestId});
     assert.equal(launched.status, 202);
-    assert.equal((await launched.json()).state, "building");
+    assert.deepEqual(await launched.json(), {errors: []});
+    assert.deepEqual(await (await call(["updates", "project"], {projectId, requestId})).json(), {errors: []});
     assert.equal((await (await call(route, {requestId: randomUUID()})).json()).state, "building");
     currentId = "dpl_Preview";
     await reconcileDependencyBuilds();

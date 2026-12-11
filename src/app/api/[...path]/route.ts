@@ -25,7 +25,7 @@ import {
 } from "@/lib/railway";
 import { requireSession } from "@/lib/auth";
 import { confirmRailwayServiceMove } from "@/lib/railway-relocations";
-import { projectUpdates, startProjectUpdate, configureUpdateSource, closeInterruptedUpdate } from "@/lib/updates/service";
+import { projectUpdates, startFullProjectUpdate, startProjectUpdate, configureUpdateSource, closeInterruptedUpdate } from "@/lib/updates/service";
 import { readUpdateSource } from "@/lib/updates/storage";
 import { updateTargets } from "@/lib/updates/targets";
 import { refreshProjectHosting, retryProjectControls } from "@/lib/updates/refresh-hosting";
@@ -317,6 +317,8 @@ async function handleRequest(request: Request, context: Context) {
     }
     if (method === "POST") {
       const raw = await body(request);
+      if (root === "updates" && id === "project" && path.length === 2)
+        return Response.json(await startFullProjectUpdate(raw), { status: 202 });
       if (root === "updates" && path.length === 1)
         return Response.json(await startProjectUpdate(raw), { status: 202 });
       if (root === "updates" && id && child === "source" && path.length === 3)

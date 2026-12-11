@@ -7,7 +7,6 @@ import { formatDate } from "./ui";
 import { updateStopSummary } from "@/lib/updates/stop-summary";
 import { updateProgressStatus } from "@/lib/updates/progress";
 import { projectUpdateActions } from "@/lib/updates/project-actions";
-import { VercelPreviewAction } from "./vercel-preview-action";
 import { createRefreshQueue } from "@/lib/project-realtime";
 import { useProjectRealtime } from "./project-realtime";
 import { projectObservations } from "@/lib/observation-freshness";
@@ -203,30 +202,39 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
   const observations = detail ? projectObservations(detail) : [];
   const latest = state?.runs[0], active = latest && activeUpdateStages.includes(latest.stage);
   const assessmentActive = !!state?.assessment && activeUpdateStages.includes(state.assessment.stage);
-  const { choices, reasons } = projectUpdateActions(state);
-  const [selectedId, setSelectedId] = useState("");
-  const choice = choices.find(item => item.id === selectedId) ?? choices[0];
-  const waiting = busy || refreshingHosting || !!active || assessmentActive;
-  async function startUpdate(targetIds: string[]) {
-    setBusy(true); setError("");
-    try { await request("updates", "POST", { projectId, targetIds }); await refresh(); }
-    catch (error) { setError(error instanceof Error ? error.message : "La mise à jour n’a pas démarré."); }
-    finally { setBusy(false); }
+  const { hosted, regular, reasons } = projectUpdateActions(state);
+  const canStart = hosted.length + regular.length > 0;
+  const running = !!active || !!state?.previews?.some(target => target.run?.state === "starting" || target.run?.state === "building");
+  const waiting = busy || refreshingHosting || running || assessmentActive;
+  const requestId = useRef<string | null>(null);
+  const submitting = useRef(false);
+  const [launchError, setLaunchError] = useState("");
+  useEffect(() => {
+    if (!running) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try { await refresh(controller.signal); }
+      catch { /* Retry while the last known maintenance is active. */ }
+      if (!controller.signal.aborted) timer = setTimeout(poll, 15_000);
+    }
+    timer = setTimeout(poll, 5000);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [running, refresh]);
+  async function startUpdate() {
+    if (submitting.current || waiting || !canStart) return;
+    submitting.current = true;
+    setBusy(true); setLaunchError("");
+    try {
+      requestId.current ??= crypto.randomUUID();
+      const result = await request("updates/project", "POST", { projectId, requestId: requestId.current });
+      requestId.current = null;
+      setLaunchError(result.errors.join(" "));
+      await refresh();
+    } catch (cause) {
+      setLaunchError(cause instanceof Error ? cause.message : "Le lancement reste à vérifier.");
+    } finally { submitting.current = false; setBusy(false); }
   }
-  const action = <>
-    {choices.length > 1 && <label className="field"><span>Services à mettre à jour</span>
-      <select value={choice.id} disabled={waiting} onChange={event => setSelectedId(event.target.value)}>
-        {choices.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-      </select>
-    </label>}
-    {choices.map(item => "preview" in item && <VercelPreviewAction key={item.id} projectId={projectId}
-      target={item.preview} request={request} selected={choice.id === item.id} disabled={waiting} />)}
-    {(!choice || "targetIds" in choice) && <button className="button primary" disabled={waiting || !choice} onClick={() => choice && void startUpdate(choice.targetIds)}>
-      {busy || active ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
-      {busy || active ? "Mise à jour en cours" : "Mettre à jour"}
-    </button>}
-    {error && <p role="alert" className="updates-error">{error} <button className="text-button" onClick={() => void refresh().catch(() => {})}>Réessayer le chargement</button></p>}
-  </>;
   const closeButton = (run: Pick<UpdateRun, "id" | "stage" | "updatedAt">) => !["completed", "failed"].includes(run.stage) && Date.now() - Date.parse(run.updatedAt) > 30 * 60_000 && <button className="button secondary updates-close-button" onClick={async () => {
           if (!window.confirm("Confirmez avoir vérifié les déploiements et le site chez l’hébergeur. Clôturer ne restaure ni le code ni les données ; cela autorise une prochaine mise à jour.")) return;
           try { await request(`updates/${run.id}/close`, "POST", { confirmed: true }); await refresh(); }
@@ -235,15 +243,23 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
   const maintenanceStatus = !state ? !error && "Chargement de la maintenance…"
     : refreshingHosting ? "Actualisation des relevés en cours."
     : assessmentActive ? "Vérification des versions en cours."
-    : choices.length ? null
+    : canStart ? null
     : reasons.size === 1 ? [...reasons.values()][0]
     : !state.enabled ? state.disabledReason || "Maintenance non activée."
     : state.targets.length ? "Aucun service éligible à la maintenance automatique." : "Aucun service rattaché à la maintenance.";
-  const controls = <>{action}{maintenanceStatus && <p className="updates-note" role="status">{maintenanceStatus}</p>}</>;
+  const controls = <>
+    <button className="button primary" disabled={waiting || !canStart} title={maintenanceStatus || undefined} onClick={startUpdate}>
+      {busy || running ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
+      {busy || running ? "Mise à jour en cours" : "Mettre à jour"}
+    </button>
+    {launchError && <p role="alert" className="updates-error">{launchError}</p>}
+  </>;
   return <section id="project-updates" className={`project-updates ${embedded ? "updates-embedded" : "panel"}`} aria-label="Mises à jour du projet">
     <div className="updates-heading">{!embedded && <h2>Maintenance</h2>}
       {actionTarget ? createPortal(controls, actionTarget) : controls}
     </div>
+    {maintenanceStatus && <p className="updates-note" role="status">{maintenanceStatus}</p>}
+    {error && <p role="alert" className="updates-error">{error} <button className="text-button" onClick={() => void refresh().catch(() => {})}>Réessayer le chargement</button></p>}
     {active && <><UpdateProgress run={latest} />{closeButton(latest)}</>}
     <div className="maintenance-sections">
       {children}
@@ -263,7 +279,7 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
         <p>{run.message}</p>{closeButton(run)}
       </MaintenanceDetails>)}
       {state && <MaintenanceDetails label="Services et configuration"
-        status={choices.length && reasons.size ? `${state.targets.length - reasons.size}/${state.targets.length} services éligibles` : undefined}>
+        status={canStart && reasons.size ? `${state.targets.length - reasons.size}/${state.targets.length} services éligibles` : undefined}>
         <UpdateReadiness state={state} />
         <WordPressManualUpdates run={latest} observations={state?.currentSecurity} targets={state?.targets} />
         {!!state?.currentSecurity?.length && <details className="updates-details"><summary>Rapports de sécurité</summary>
