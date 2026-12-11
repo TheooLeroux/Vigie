@@ -57,7 +57,10 @@ import { normalizeImageDigest } from "../image-reference";
 type Progress = (stage: UpdateStage, message: string) => Promise<void>;
 const archiveScript = join(process.cwd(), "scripts", "update-archive.py");
 export async function extractArchive(archive: string, folder: string, github: boolean | "browser-test" = false): Promise<string[]> {
-  return JSON.parse(await runCommand("python3", [archiveScript, github === "browser-test" ? "extract-browser" : github ? "extract-github" : "extract", archive, folder]));
+  const mode = github === "browser-test" ? "extract-browser" : github ? "extract-github" : "extract";
+  return JSON.parse(await runCommand("python3", [archiveScript, mode, archive, folder], {
+    failureDiagnostic: lines => lines.map(l => /^ValueError: (Archive trop volumineuse|Les sources ne doivent pas contenir de secrets|Liens et fichiers spéciaux non autorisés|Chemin non autorisé dans les sources|Archive chiffrée ou dupliquée)$/.exec(l)?.[1]).find(Boolean),
+  }));
 }
 export async function publishGitVersions(repository: string, branch: string, expected: string, files: { path: string; content: string }[], transport: typeof fetch = fetch, alpineRepairs?: ReadonlyMap<string, AlpineRepair>, caddyChanges?: ReadonlyMap<string, CaddyChange>, staticRecipes?: ReadonlyMap<string, string>) {
   if (!files.length || files.some(file => !/(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|\.nvmrc|\.node-version|Dockerfile|railpack\.json)$/.test(file.path) || file.path.split("/").some(part => !part || part === "." || part === ".." || part === ".git") || /[\\\x00-\x1f]/.test(file.path))) throw new ApiError("La publication doit se limiter aux versions et aux fichiers de verrouillage.");

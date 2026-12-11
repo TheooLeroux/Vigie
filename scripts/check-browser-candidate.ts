@@ -74,12 +74,18 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
       await cp(source,dir,{recursive:true});
       const args = [...baseArgs,"--mount","type=bind,source="+dir+",target=/work"];
       const image = "node:"+process.versions.node+"-bookworm";
+      const errors = [
+        {pattern:/ENOSPC|no space left on device/i,message:"Espace disque insuffisant sur le runner navigateur."},
+        {pattern:/EACCES|permission denied/i,message:"Répertoire de qualification navigateur inaccessible."},
+        {pattern:/ERESOLVE|EBADENGINE/,message:"Le verrou npm échoue à l’installation stricte dans le runner navigateur."},
+        {pattern:/manifest unknown|not found: manifest/i,message:"L’image requise est indisponible sur le registre officiel."},
+      ];
       console.log("Contrôle Playwright", phase, "installation");
       if (phase==="candidate") {
         await runCommand("docker",[...args,"--mount","type=bind,readonly,source="+worker+",target=/worker.cjs",
-          "-e","VIGIE_SOURCE_SHA="+commit,image,"node","/worker.cjs","prepare-browser"],{timeout:12*60_000});
+          "-e","VIGIE_SOURCE_SHA="+commit,image,"node","/worker.cjs","prepare-browser"],{timeout:12*60_000,errorPatterns:errors});
       } else {
-        await runCommand("docker",[...args,image,"npm","ci","--no-audit",...strict],{timeout:6*60_000});
+        await runCommand("docker",[...args,image,"npm","ci","--no-audit",...strict],{timeout:6*60_000,errorPatterns:errors});
       }
       const manifest=await readFileChecked(join(dir,"package.json")), locked=await readFileChecked(join(dir,"package-lock.json"));
       const version=JSON.parse(locked).packages?.["node_modules/playwright-core"]?.version;
@@ -90,7 +96,7 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
       // run offline with loopback, without access to the runner or its credentials.
       const browserImage="mcr.microsoft.com/playwright:v"+version+"-noble";
       console.log("Contrôle Playwright", phase, "navigateurs", version);
-      await runCommand("docker",["pull",browserImage],{timeout:4*60_000});
+      await runCommand("docker",["pull",browserImage],{timeout:4*60_000,errorPatterns:errors});
       const node = process.execPath;
       console.log("Contrôle Playwright", phase, "tests");
       const result = await browserTests([...args,"--network=none","--mount","type=bind,readonly,source="+node+",target=/usr/local/bin/node",
