@@ -12,7 +12,7 @@ import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
 import { pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
 import { buildSuspect } from "./vercel-dependency-diagnostic";
-import { npm, selectLock, strict } from "./vercel-dependency-lock";
+import { checkHostedLockSources, npm, selectLock, strict } from "./vercel-dependency-lock";
 import { improveSecurity } from "./vercel-dependency-security";
 import { collectInstalledBuildLog } from "./collect-installed-build-log.mjs";
 
@@ -259,10 +259,7 @@ async function run() {
     throw new Error("Ce build demande un projet npm à racine unique.");
   const lock = JSON.parse(readFileSync(lockFile, "utf8"));
   if (![2, 3].includes(lock.lockfileVersion) || !lock.packages?.[""]) throw new Error("Verrou npm v2 ou v3 requis.");
-  for (const [path, entry] of Object.entries(lock.packages) as [string, { resolved?: string }][]) {
-    if (path && (!entry.resolved || new URL(entry.resolved).origin !== "https://registry.npmjs.org"))
-      throw new Error("Une source de dépendances demande une qualification dédiée.");
-  }
+  checkHostedLockSources(lock.packages);
   const direct = { ...manifest.dependencies, ...manifest.devDependencies, ...manifest.optionalDependencies };
   const lockedVersions: Record<string, string> = Object.create(null);
   for (const [name, range] of Object.entries(direct)) {

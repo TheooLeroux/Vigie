@@ -2,6 +2,36 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { npmPeerConflicts, type PeerConflict } from "../src/lib/updates/process";
 
+type NpmSource = { resolved?: string; link?: boolean; inBundle?: boolean; integrity?: string };
+
+function bundledInVerifiedTarball(path: string, packages: Record<string, NpmSource>) {
+  while (path.includes("/node_modules/")) {
+    path = path.slice(0, path.lastIndexOf("/node_modules/"));
+    const owner = packages[path];
+    if (!owner || owner.link) return false;
+    // The outer loop verifies the registry origin of every resolved entry.
+    if (owner.resolved) return /^sha(?:256|384|512)-[A-Za-z0-9+/]+=*$/.test(owner.integrity ?? "");
+    if (owner.inBundle !== true) return false;
+  }
+  return false;
+}
+
+export function checkHostedLockSources(packages: Record<string, NpmSource>) {
+  for (const [path, entry] of Object.entries(packages)) {
+    if (!path) continue;
+    const name = path.split("node_modules/").at(-1) ?? "";
+    const label = /^(@[\w.-]+\/)?[\w.-]+$/.test(name) ? name : "paquet inconnu";
+    if (!entry.link) {
+      if (entry.resolved && URL.canParse(entry.resolved)) {
+        const url = new URL(entry.resolved);
+        if (url.origin === "https://registry.npmjs.org" && !url.username && !url.password) continue;
+      } else if (entry.inBundle === true && !entry.resolved && bundledInVerifiedTarball(path, packages)) continue;
+    }
+    const reason = entry.link ? "lien local" : entry.resolved ? "origine non admise" : "origine absente";
+    throw new Error(`Source npm à qualifier pour ${label} (${reason}).`);
+  }
+}
+
 export const strict = [
   "--strict-peer-deps",
   "--legacy-peer-deps=false",

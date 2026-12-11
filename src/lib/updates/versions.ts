@@ -6,6 +6,20 @@ import { packageIdentity, type PackageIdentity } from "./advisories";
 
 export class CompatibilitySelectionError extends ApiError {}
 
+// Some published peers list a dist-tag alongside stable semver alternatives.
+// Only numeric alternatives can prove compatibility for a stable candidate.
+function stablePeerRange(range: string) {
+  if (validRange(range)) return range;
+  const branches = range.split("||").map(branch => branch.trim());
+  if (branches.some(branch => !branch || !validRange(branch) && !/^[a-z][a-z0-9._-]*$/i.test(branch))) return null;
+  return branches.filter(branch => validRange(branch)).join(" || ") || null;
+}
+
+function acceptsPeer(version: string, range: string) {
+  const numeric = stablePeerRange(range);
+  return numeric !== null && satisfies(version, numeric);
+}
+
 export type PackageVersion = { version: string; deprecated?: string; engines?: { node?: string }; peerDependencies?: Record<string, string>; dependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; dist?: { tarball?: string; integrity?: string }; bin?: string | Record<string, string>; hasInstallScript?: boolean; scripts?: Record<string, string>; peerDependenciesMeta?: Record<string, { optional?: boolean }>; os?: string[]; cpu?: string[]; libc?: string[] };
 export const stableVersion = (value: unknown): value is string => typeof value === "string" && /^\d+\.\d+\.\d+$/.test(value);
 const sections = ["dependencies", "devDependencies", "optionalDependencies"] as const;
@@ -109,10 +123,11 @@ async function sharedPeerConflict(selected: Map<string, PackageVersion>, manifes
   for (const [peer, entries] of groups) {
     const declared = Object.hasOwn(manifest.peerDependencies || {}, peer) ? manifest.peerDependencies[peer] : undefined;
     if (entries.every(entry => entry.optional) && (!declared || manifest.peerDependenciesMeta?.[peer]?.optional)) continue;
-    const ranges = [...new Set([...entries.map(entry => entry.range), ...(declared ? [declared] : [])])];
-    if (ranges.length < 2) continue;
-    const overlap = ranges.every((range, index) => validRange(range) && ranges.slice(0, index).every(other => intersects(range, other)));
-    if (overlap && (await catalog(peer)).some(item => (!item.engines?.node || satisfies(nodeVersion, item.engines.node)) && ranges.every(range => satisfies(item.version, range)))) continue;
+    const raw = [...new Set([...entries.map(entry => entry.range), ...(declared ? [declared] : [])])];
+    if (raw.length < 2) continue;
+    const ranges = raw.map(stablePeerRange);
+    if (ranges.every((r): r is string => r !== null) && ranges.every((range, index) => ranges.slice(0, index).every(other => intersects(range, other))) &&
+        (await catalog(peer)).some(item => (!item.engines?.node || satisfies(nodeVersion, item.engines.node)) && ranges.every(range => satisfies(item.version, range)))) continue;
     return { peer, versions: Object.fromEntries(entries.map(entry => [entry.name, entry.version])) };
   }
 }
@@ -160,7 +175,7 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
     return [name, versions.sort(rcompare)[0]];
   }));
   const permits = (values: string[] | undefined, value: string) => !values?.length || !values.includes(`!${value}`) && (!values.some(item => !item.startsWith("!")) || values.includes(value) || values.includes("any"));
-  const usable = (name: string, item: PackageVersion) => stableVersion(item.version) && (!item.deprecated || !!options.screen && options.retainLockedDeprecated?.has(name) && item.version === options.lockedVersions?.[name]) && compare(item.version, floors.get(name)!) >= 0 && (!Object.hasOwn(manifest.peerDependencies || {}, name) || satisfies(item.version, manifest.peerDependencies[name])) && (name !== "@types/node" || item.version.split(".")[0] === nodeVersion.split(".")[0]) && (!Object.hasOwn(limits, name) || [limits[name]].flat().every(range => satisfies(item.version, range))) && (!item.engines?.node || !!validRange(item.engines.node) && satisfies(nodeVersion, item.engines.node)) && (!options.platform || permits(item.os, options.platform.os) && permits(item.cpu, options.platform.cpu) && (!options.platform.libc || permits(item.libc, options.platform.libc)));
+  const usable = (name: string, item: PackageVersion) => stableVersion(item.version) && (!item.deprecated || !!options.screen && options.retainLockedDeprecated?.has(name) && item.version === options.lockedVersions?.[name]) && compare(item.version, floors.get(name)!) >= 0 && (!Object.hasOwn(manifest.peerDependencies || {}, name) || acceptsPeer(item.version, manifest.peerDependencies[name])) && (name !== "@types/node" || item.version.split(".")[0] === nodeVersion.split(".")[0]) && (!Object.hasOwn(limits, name) || [limits[name]].flat().every(range => satisfies(item.version, range))) && (!item.engines?.node || !!validRange(item.engines.node) && satisfies(nodeVersion, item.engines.node)) && (!options.platform || permits(item.os, options.platform.os) && permits(item.cpu, options.platform.cpu) && (!options.platform.libc || permits(item.libc, options.platform.libc)));
   async function screen() {
     const pending = [...domains].flatMap(([name, items]) => items.map(item => ({ name, version: item.version }))).filter(item => !screened.has(packageIdentity(item)));
     const safe = options.screen && pending.length ? await options.screen(pending) : new Set(pending.map(packageIdentity));
@@ -191,7 +206,7 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
   await screen();
   await mapConcurrent([...domains].filter(([, items]) => !items.length).map(([name]) => name), 8, expand);
   await screen();
-  let chosen: Map<string, PackageVersion> | null = null;
+  let chosen: Map<string, PackageVersion>;
   const pairCompatibility = new Map<string, boolean>();
   let attempts = 0;
   const budget = options.searchBudget ?? 100_000;
@@ -238,7 +253,7 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
       const key = JSON.stringify([range, version.version]);
       if (!pairCompatibility.has(key)) {
         if (pairCompatibility.size >= 100_000) pairCompatibility.clear();
-        pairCompatibility.set(key, !!validRange(range) && satisfies(version.version, range));
+        pairCompatibility.set(key, acceptsPeer(version.version, range));
       }
       if (pairCompatibility.get(key)) return true;
       conflicts.add(name); conflicts.add(other);
@@ -261,7 +276,7 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
         }
         const choices = remaining.map(name => ({ name, items: domains.get(name)!.filter(item => {
           const self = item.peerDependencies && Object.hasOwn(item.peerDependencies, name) ? item.peerDependencies[name] : undefined;
-          return (!self || !!validRange(self) && satisfies(item.version, self)) && [...assigned].every(([other, version]) => matches(name, item, other, version) && matches(other, version, name, item));
+          return (!self || acceptsPeer(item.version, self)) && [...assigned].every(([other, version]) => matches(name, item, other, version) && matches(other, version, name, item));
         }) }));
         if (choices.some(choice => !choice.items.length)) return;
         const lower: Score = [...current];
@@ -302,10 +317,14 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
     }
     const changed = (await mapConcurrent([...new Set([...conflicts, ...failed])].sort(), 8, expand)).some(Boolean);
     await screen();
-    if (!changed) break;
+    if (!changed) {
+      const empty = failed.filter(name => !domains.get(name)?.length);
+      const reason = empty.length ? "Aucune version admissible pour " + empty.slice(0, 6).join(", ")
+        : "Contraintes de pairs à vérifier pour " + [...new Set([...conflicts, ...failed])].slice(0, 6).join(", ");
+      throw new CompatibilitySelectionError("Aucun ensemble de versions stables compatible. " + reason + "." +
+        (Object.keys(options.lockedVersions || {}).length ? " Les versions directes verrouillées servent de minimum. Une rétrogradation éventuelle demande un examen distinct." : ""));
+    }
   }
-  if (!chosen) throw new CompatibilitySelectionError("Aucun ensemble de versions stables compatible avec Node et les dépendances du projet n’a été trouvé." +
-    (Object.keys(options.lockedVersions || {}).length ? " Les versions directes verrouillées servent de minimum. Une rétrogradation éventuelle demande un examen distinct." : ""));
   const versions = Object.fromEntries([...chosen].map(([name, item]) => [name, item.version]));
   for (const [name, item] of chosen) if (item.version !== latest.get(name)!.version) warnings.push(`${name} : ${item.version} retenue pour la compatibilité de l’ensemble (dernière publiée : ${latest.get(name)!.version}).`);
   for (const section of sections) for (const name of Object.keys(next[section] || {})) if (versions[name]) next[section][name] = versions[name];

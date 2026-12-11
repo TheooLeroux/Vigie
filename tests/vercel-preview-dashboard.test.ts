@@ -69,6 +69,25 @@ test("Vercel gère la publication du build exact et conserve son état après un
   assert.match((await inspect(deployment, published, [])).message, /non confirmée/);
 });
 
+test("La protection SSO et les erreurs HTTP empêchent la promotion du site statique", async () => {
+  const operation: PreviewRun = { ...run, environment: "production", deploymentId: preview.id, autoPromote: true, staticFramework: "astro" };
+  const staged = { ...preview, target: "production", readySubstate: "STAGED", lambdas: [{ readyState: "READY", output: [{ type: "file" }] }] };
+  for (const [location, reason] of [["https://vercel.com/sso-api?x=private", /authentification/], ["https://example.org/", /HTTP 302/]] as const) {
+    const result = await inspectDependencyBuild(scope, operation, api(staged), async () => new Response(null, { status: 302, headers: { location } }));
+    assert.equal(result.state, "failed");
+    assert.match(result.message, reason);
+    assert.ok(!result.message.includes(location));
+  }
+});
+
+test("Un build refusé expose uniquement le diagnostic qualifié du moteur", async () => {
+  const detail = { ...preview, readyState: "ERROR" };
+  const error = "Source npm à qualifier pour @scope/pkg (origine absente).";
+  const inspect = (lines: string[]) => inspectDependencyBuild(scope, run, api(detail, project, lines.map(text => ({ text }))));
+  assert.equal((await inspect(["https://example.org/private", error])).message, error);
+  assert.equal((await inspect([error + " private"])).message, "Construction Vercel arrêtée (ERROR).");
+});
+
 test("Promotion automatique du seul build validé tant que la même production est active", async () => {
   const operation: PreviewRun = { ...run, environment: "production", deploymentId: preview.id, autoPromote: true, expectedVersions: {next:"1.0.1"} };
   const staged = { ...preview, target: "production", readySubstate: "STAGED" };

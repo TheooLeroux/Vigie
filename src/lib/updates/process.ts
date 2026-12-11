@@ -43,11 +43,11 @@ export function yarnPeerWarning(diagnostics: string) {
   return /\bYN(?:0002|0059|0060)\b/.test(clean) || /\b(?:unmet|incorrect) peer dependency\b/i.test(clean);
 }
 
-export function runCommand(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number; signal?: AbortSignal; acceptedExitCodes?: number[]; errorMessages?: Record<string, string>; errorPatterns?: { pattern: RegExp; message: string }[]; diagnosticPackages?: string[]; diagnosticIndirectPackages?: string[]; diagnosticIndirectLocations?: Record<string, string>; peerResolution?: boolean; strictYarnPeers?: boolean } = {}): Promise<string> {
+export function runCommand(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number; signal?: AbortSignal; acceptedExitCodes?: number[]; errorMessages?: Record<string, string>; errorPatterns?: { pattern: RegExp; message: string }[]; diagnosticPackages?: string[]; diagnosticIndirectPackages?: string[]; diagnosticIndirectLocations?: Record<string, string>; peerResolution?: boolean; strictYarnPeers?: boolean; failureDiagnostic?: (lines: string[]) => string | undefined } = {}): Promise<string> {
   if (options.signal?.aborted) return Promise.reject(new ApiError("Validation interrompue après l’échec d’un service du même groupe. Aucune publication autorisée.", 499));
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: options.cwd, env: options.env || process.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    let output = "", errorOutput = "", size = 0, settled = false;
+    let output = "", errorOutput = "", stderrTail = "", size = 0, settled = false;
     const directDiagnostics = new Set<string>(), indirectDiagnostics = new Set<string>(), allowedIndirects = new Set(options.diagnosticIndirectPackages);
     const indirectLocations = new Set<string>();
     const tails = { stdout: "", stderr: "" };
@@ -95,13 +95,18 @@ export function runCommand(command: string, args: string[], options: { cwd?: str
       if (size > 8_000_000) { child.kill("SIGKILL"); finish(new ApiError("La sortie du traitement est trop volumineuse.")); }
       else output += chunk.toString();
     });
-    child.stderr.on("data", chunk => { diagnose(chunk.toString(), "stderr"); if (errorOutput.length < 20_000) errorOutput += chunk.toString().slice(0, 20_000 - errorOutput.length); });
+    child.stderr.on("data", chunk => {
+      const text = chunk.toString();
+      diagnose(text, "stderr");
+      if (options.failureDiagnostic) stderrTail = (stderrTail + text).slice(-8192);
+      if (errorOutput.length < 20_000) errorOutput += text.slice(0, 20_000 - errorOutput.length);
+    });
     child.on("error", () => finish(new ApiError(`L’outil ${command} n’est pas disponible sur l’exécuteur.`, 503)));
     child.on("close", code => {
       if (invalidYarnPeers) { finish(new ApiError("Installation Yarn refusée : dépendances de pairs absentes, invalides ou incompatibles. Aucun avertissement de compatibilité ignoré.", 422)); return; }
       const reason = output.match(/^VIGIE_ERROR=([a-z_]+)$/m)?.[1];
       const known = options.errorPatterns?.find(item => item.pattern.test(output + "\n" + errorOutput));
-      const message = reason && options.errorMessages?.[reason] || known?.message || `L’étape ${command} a échoué. Aucune publication supplémentaire n’a été lancée.`;
+      const message = reason && options.errorMessages?.[reason] || known?.message || (code !== 0 && options.failureDiagnostic?.(stderrTail.split(/\r?\n/).reverse())) || `L’étape ${command} a échoué. Aucune publication supplémentaire n’a été lancée.`;
       const packages = [...new Set([...(options.diagnosticPackages ? affectedPackages(output + "\n" + errorOutput, options.diagnosticPackages) : []), ...directDiagnostics])];
       const indirects = [...indirectDiagnostics];
       const peers = options.peerResolution ? npmPeerConflicts(output + "\n" + errorOutput) : [];
