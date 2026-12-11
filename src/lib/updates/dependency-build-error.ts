@@ -6,6 +6,8 @@ const diagnostics = [
   new RegExp("^Source npm à qualifier pour " + name + " \\((?:origine absente|origine non admise|lien local)\\)\\.$"),
   new RegExp("^Aucun ensemble de versions stables compatible\\. (?:Aucune version admissible pour |Contraintes de pairs à vérifier pour )" + packages + "\\.(?: Les versions directes verrouillées servent de minimum\\. Une rétrogradation éventuelle demande un examen distinct\\.)?$"),
   /^Échec du contrôle pnpm (?:install|list|audit|run (?:typecheck|test|build|test:integration|test:e2e))$/,
+  /^La commande npm test a dépassé cinq minutes\.(?: Le lanceur attend une modification des fichiers\.)?$/,
+  /^La construction de l’application a dépassé cinq minutes\.$/,
   /^Le contrôle TypeScript a dépassé le délai de dix minutes\.$/,
   /^Rapport d’audit pnpm incomplet\.$/,
   /^Conflit npm sans contrainte de pair vérifiable\.$/,

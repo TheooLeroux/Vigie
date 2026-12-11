@@ -143,10 +143,18 @@ function applicationBuild(manifest: State["manifest"], cwd: string) {
   );
   for (const [command, ...args] of commands) {
     const env = args[0] === "run" && args[1] === "test" ? hostedTestEnvironment(process.env) : process.env;
+    const testing = args[0] === "run" && args[1] === "test";
     const typecheck = args[0] === "run" && args[1] === "typecheck";
     const r = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: typecheck ? 600_000 : 300_000, maxBuffer: 16_000_000 });
     if (typecheck && (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
       throw new Error("Le contrôle TypeScript a dépassé le délai de dix minutes.");
+    if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+      const output = String(r.stdout ?? "") + "\n" + String(r.stderr ?? "");
+      const waiting = /waiting for file changes|watch usage:|press .* to quit.*watch/i.test(output);
+      throw new Error(testing
+        ? "La commande npm test a dépassé cinq minutes." + (waiting ? " Le lanceur attend une modification des fichiers." : "")
+        : "La construction de l’application a dépassé cinq minutes.");
+    }
     if (r.error || r.signal || r.status === null) throw r.error || new Error("Construction interrompue.");
     const output = r.stdout + "\n" + r.stderr;
     console.log(output);
