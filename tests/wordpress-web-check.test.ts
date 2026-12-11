@@ -20,6 +20,17 @@ test("Contrôle web distant : signature liée au corps, fraîcheur et actions st
   assert.throws(() => wordpressWebCheckBody.parse({ installationId: randomUUID(), action: "update" }));
   assert.throws(() => wordpressWebCheckBody.parse({ installationId: randomUUID(), action: "inventory", url: "https://another-site.test" }));
 });
+test("une indisponibilité SQL transitoire est revérifiée, un refus d’accès est définitif", async t => {
+  const installationId = randomUUID(), projectId = randomUUID();
+  let calls = 0, status = 503;
+  t.mock.method(globalThis, "fetch", async () => ++calls === 1 ? new Response(null, {status}) :
+    Response.json({action:"sql-version",installationId,projectId,version:"11.4.14",observedAt:new Date().toISOString()}));
+  assert.equal(await relayedWordPressSql("https://vigie.test", projectId, installationId), "11.4.14");
+  assert.equal(calls, 2);
+  calls = 0; status = 403;
+  await assert.rejects(relayedWordPressSql("https://vigie.test", projectId, installationId), /HTTP 403/);
+  assert.equal(calls, 1);
+});
 test("Le contrôle SQL exige la réponse récente de la même installation et du même projet", async t => {
   const installationId = randomUUID(), projectId = randomUUID(), origin = "https://vigie.example.test";
   const receipt = { installationId, projectId, action: "sql-version", observedAt: new Date().toISOString(), version: "11.4.14" };

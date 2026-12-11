@@ -75,6 +75,7 @@ async function main() {
       const buildCode = buildFile ? await content([target.root, buildFile].filter(Boolean).join("/")) : "";
       const buildContext = {
         revisionInputs: [...new Set([...buildCode.matchAll(/process\.env\.([A-Z_]*(?:SHA|COMMIT|REVISION)[A-Z_]*)\b/g)].map(m => m[1]))],
+        gitCommands: ["rev-parse","--show-toplevel","ls-files","archive","cat-file","ls-tree","show","checkout","clone","HEAD"].filter(word => buildCode.includes('"' + word + '"') || buildCode.includes("'" + word + "'")),
         gitRevision: /rev-parse/.test(buildCode), nestedVercel: /vercel/.test(buildCode) && /--local-config|\.vercel\/|vercel.*build/.test(buildCode),
         requiresVercel: /process\.env\.VERCEL\b/.test(buildCode)
       };
