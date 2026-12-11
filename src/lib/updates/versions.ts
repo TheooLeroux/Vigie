@@ -117,8 +117,14 @@ export async function previousConsumerLines(conflicts: PeerConflict[], selected:
   for (const { consumer, version, peer, range } of conflicts) {
     if (limits[consumer] || !Object.hasOwn(selected, consumer) || selected[consumer] !== version || !Object.hasOwn(locked, consumer) ||
         !stableVersion(locked[consumer]) || satisfies(version, "^" + locked[consumer])) continue;
-    const entry = (await packageCatalog(consumer, transport)).find(item => item.version === version);
-    if (entry?.peerDependencies?.[peer] === range) limits[consumer] = "^" + locked[consumer];
+    const catalog = await packageCatalog(consumer, transport);
+    const entry = catalog.find(item => item.version === version);
+    if (entry?.peerDependencies?.[peer] !== range) continue;
+    // The transitive dependencies may differ between consumer majors.
+    const major = Number(version.split(".")[0]);
+    const intervening = catalog.some(item => compare(item.version, locked[consumer]) >= 0 &&
+      Number(item.version.split(".")[0]) < major && !satisfies(item.version, "^" + locked[consumer]));
+    limits[consumer] = intervening ? "<" + major + ".0.0" : "^" + locked[consumer];
   }
   return limits;
 }

@@ -89,6 +89,8 @@ test("Un conflit transitif peut réessayer la branche du consommateur direct con
   assert.deepEqual({ ...await recover([peer], "2.2.3") }, { editor: "^2.2.3" });
   assert.deepEqual({ ...await recover([{ ...peer, range: "^17" }, { ...peer, consumer: "indirect" }], "2.2.3") }, {});
   assert.deepEqual({ ...await recover([peer], "4.0.0") }, {});
+  const middle = registry({ editor: [{ version:"4.0.5", peerDependencies:{react:peer.range} }, {version:"3.1.0"}] });
+  assert.deepEqual({...await previousConsumerLines([peer],{editor:"4.0.5"},{editor:"2.2.3"},middle.transport)}, {editor:"<4.0.0"});
 });
 test("Versions compatibles : les pairs peuvent monter ensemble et les versions ne sont pas rétrogradées", async () => {
   const { transport } = registry({ first: [{ version: "2.0.0", peerDependencies: { second: "^2" } }], second: [{ version: "2.0.0", peerDependencies: { first: "^2" } }] });

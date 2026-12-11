@@ -7,7 +7,7 @@ import { satisfies, validRange } from "semver";
 import { CompatibilitySelectionError, compatibleVersions, previousConsumerLines, verifiedPeerConflicts } from "../src/lib/updates/versions";
 import type { PeerConflict } from "../src/lib/updates/process";
 import { withPlanningSession } from "../src/lib/updates/planning";
-import { hostedTestEnvironment } from "./hosted-test-environment";
+import { hostedTestEnvironment, invokesPlaywright, coversTestScript } from "./hosted-test-environment";
 import { checkPackageVersions, packageAdvisories } from "../src/lib/updates/advisories";
 import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
@@ -81,7 +81,11 @@ async function prepare(state: State) {
       if (!peers.length) {
         const recovery = await previousConsumerLines(result.conflicts, plan.versions, locked);
         if (Object.keys(recovery).length) {
-          for (const [name, range] of Object.entries(recovery)) (limits[name] ??= []).push(range);
+          for (const [name, range] of Object.entries(recovery)) {
+            const edge = result.conflicts.find(p => p.consumer === name);
+            if (edge) console.log("Vigie conflit indirect", name, edge.version, edge.peer, edge.range, "repli", range);
+            (limits[name] ??= []).push(range);
+          }
           continue;
         }
         const observed = result.conflicts.map(c => c.consumer + "@" + c.version + " requiert " + c.peer);
@@ -136,6 +140,12 @@ function verifyFiles(file: string, c: Candidate) {
 
 function applicationBuild(manifest: State["manifest"], cwd: string) {
   if (process.env.VIGIE_BUILD_SCRIPT && !manifest.scripts?.[process.env.VIGIE_BUILD_SCRIPT]) throw new Error("Script de production absent du manifeste.");
+  if (invokesPlaywright(manifest.scripts || {}) && existsSync(join(cwd, "node_modules/playwright/cli.js"))) {
+    const install = spawnSync(process.execPath, ["node_modules/playwright/cli.js", "install"], {
+      cwd, env: hostedTestEnvironment(process.env), encoding: "utf8", timeout: 240_000, maxBuffer: 8_000_000,
+    });
+    if (install.error || install.status !== 0) throw new Error("Installation des navigateurs Playwright impossible sur le constructeur.");
+  }
   const commands = ["typecheck", "test"].filter((k) => manifest.scripts?.[k]).map(k =>
     k === "test" && manifest.scripts[k].trim() === "react-scripts test"
       ? ["npm", "run", k, "--", "--watch=false", "--passWithNoTests"] : ["npm", "run", k]);
@@ -159,6 +169,8 @@ function applicationBuild(manifest: State["manifest"], cwd: string) {
     if (r.error || r.signal || r.status === null) throw r.error || new Error("Construction interrompue.");
     const output = r.stdout + "\n" + r.stderr;
     console.log(output);
+    if (testing && r.status !== 0 && /Host system is missing dependencies to run browsers|error while loading shared libraries|Missing libraries:/i.test(output))
+      throw new Error("Le constructeur ne fournit pas les bibliothèques système requises par Playwright.");
     if (r.status !== 0) return { output };
   }
 }
@@ -264,7 +276,7 @@ async function build(state: State) {
     candidate = await prepare(state);
   }
   const integrationTests = () => {
-    for (const script of ["test:integration", "test:e2e"]) if (state.manifest.scripts?.[script]) npm(["run", script], process.cwd(), hostedTestEnvironment(process.env));
+    for (const script of ["test:integration", "test:e2e"]) if (state.manifest.scripts?.[script] && !coversTestScript(state.manifest.scripts.test, script)) npm(["run", script], process.cwd(), hostedTestEnvironment(process.env));
   };
   integrationTests();
   verifyFiles(state.file, candidate);
