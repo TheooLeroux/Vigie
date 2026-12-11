@@ -11,7 +11,7 @@ import { configurationFailure, productionPnpmVersion } from "../src/lib/updates/
 import { checkHostedLockSources } from "../scripts/vercel-dependency-lock";
 import { sourceBlock, type PreviewRun } from "../src/lib/updates/preview-targets";
 import { projectUpdateActions } from "../src/lib/updates/project-actions";
-import { sourceBuildFailure, railwayPnpmError } from "../src/lib/updates/dependency-build-error";
+import { dependencyBuildError, sourceBuildFailure, railwayPnpmError } from "../src/lib/updates/dependency-build-error";
 import { coversTestScript, invokesPlaywright } from "../scripts/hosted-test-environment";
 import { timedOutBackup, signAgentPayload, agentRequestId, type LocalAgentSettings } from "../src/lib/updates/wordpress-agent";
 import { observedPnpmNode } from "../src/lib/updates/railway-pnpm";
@@ -190,4 +190,10 @@ test("Les bibliothèques navigateur suivent la version complète de Node observ�
   assert.deepEqual(browserBuildInputs([line],"24.x"),{node:"24.24.0",manifest:hash,lock:hash});
   assert.equal(browserBuildInputs([line],"22.x"),undefined);
   assert.equal(browserBuildInputs(["texte "+line],"24.x"),undefined);
+});
+
+test("Une variante sans preuve navigateur est un échec de qualification distinct des erreurs du projet", () => {
+  const message="Ce candidat diffère de la version validée par les tests navigateur isolés.";
+  assert.equal(dependencyBuildError([message]),message);
+  assert.equal(sourceBuildFailure([message]),undefined);
 });
