@@ -2,13 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { generatesPrismaClient, jsxImportAt, needsTailwind3 } from "../scripts/vercel-dependency-diagnostic";
+import { compilerBranchAfterError, generatesPrismaClient, jsxImportAt, needsTailwind3 } from "../scripts/vercel-dependency-diagnostic";
 import { changedEntries, compareLocks } from "../scripts/vercel-dependency-lock";
 import { affectedParents, priorityAlerts } from "../scripts/vercel-dependency-security";
 import { compatibleVersions, type PackageVersion } from "../src/lib/updates/versions";
 import { packageIdentity } from "../src/lib/updates/advisories";
 
 const parse = createRequire(resolve("package.json"))("next/dist/compiled/babel/parser").parse;
+
+test("Une option tsconfig obsolète borne le nouvel essai à partir du compilateur en production", () => {
+  const error = "tsconfig.json(3,15): error TS5107: Option 'target=ES5' is deprecated";
+  assert.equal(compilerBranchAfterError(error, "6.0.3", "5.9.2"), "^5.9.2");
+  assert.equal(compilerBranchAfterError(error, "6.0.3", "6.0.1"), undefined);
+  assert.equal(compilerBranchAfterError(error.replace("5107","2345"), "6.0.3", "5.9.2"), undefined);
+  assert.equal(compilerBranchAfterError(error, "6.0.3", undefined), undefined);
+});
 
 test("La comparaison TypeScript reproduit la génération Prisma déclarée dans le build", () => {
   for (const script of ["prisma generate && next build", "(prisma generate && next build) && node scripts/collect-installed-build-log.mjs"])

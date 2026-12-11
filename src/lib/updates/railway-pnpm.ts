@@ -5,6 +5,8 @@ import { gunzipSync } from "node:zlib";
 import { satisfies, valid } from "semver";
 import type { AutomaticControl } from "../automatic-control-state";
 import { deploymentEvidence } from "../connectors/railway-evidence";
+import { normalizeImageDigest } from "../image-reference";
+import { readDockerNode, type DockerNodeProof } from "./docker-node";
 import { qualifiedDependencies } from "./qualified-dependencies";
 import { activeNpmReleaseSource } from "./npm-release-source";
 import { providerPreflight, readRailwayInstance } from "./providers";
@@ -16,6 +18,13 @@ import { railwayPnpmError } from "./dependency-build-error";
 import { runCommand } from "./process";
 import { pnpmVersion } from "../../../scripts/pnpm-dependency-build";
 import type { UpdateCheck, UpdateTarget } from "./types";
+
+export function observedPnpmNode(instances: DockerNodeProof["instances"]) {
+  const versions = new Set(instances.flatMap(instance => [instance.node, ...instance.running]));
+  if (!instances.length || instances.some(instance => !instance.running.length) || versions.size !== 1)
+    throw new Error("Les instances Railway ne confirment pas une version Node commune.");
+  return instances[0].node;
+}
 
 export async function railwayPnpmPreflight(target: UpdateTarget, control?: AutomaticControl) {
   if (target.provider !== "railway" || target.mode !== "git" || target.builder !== "RAILPACK" ||
@@ -30,7 +39,12 @@ export async function railwayPnpmPreflight(target: UpdateTarget, control?: Autom
   if (active?.length !== 1 || active[0].status !== "SUCCESS" || active[0].id !== source.deploymentId ||
       (!release && (evidence?.commit !== source.commit || evidence.branch !== target.branch)))
     throw new Error("La production Railway a changé depuis la récolte.");
-  const pinned = release?.node || evidence?.packages.find(p => p.name === "node")?.version;
+  let pinned = release?.node || evidence?.packages.find(p => p.name === "node")?.version;
+  const digest = normalizeImageDigest(evidence?.imageDigest);
+  if (!pinned && digest && !evidence?.staticSite) {
+    const proof = await readDockerNode(target, source.deploymentId, digest);
+    pinned = observedPnpmNode(proof.instances);
+  }
   if (await providerPreflight(target, pinned ?? "", undefined, undefined, release?.deploymentId) !== source.deploymentId)
     throw new Error("Le déploiement Railway actif a changé.");
   return { commit: source.commit, deploymentId: source.deploymentId, node: pinned, pnpm: evidence?.packages.find(p => p.name === "pnpm")?.version, release };
@@ -61,7 +75,8 @@ export async function updateRailwayPnpm(target: UpdateTarget, control?: Automati
     const manager = pnpmVersion(manifest, initial.lock, base.pnpm);
     const nodeRange = manifest.engines?.node ?? "*";
     const versionFile = [".node-version", ".nvmrc"].find(f => names.includes(prefix + f));
-    const requested = base.node || (versionFile && (await readFile(join(dir, versionFile), "utf8")).trim()) || nodeRange;
+    const declaredNode = versionFile && (await readFile(join(dir, versionFile), "utf8")).trim();
+    const requested = base.node || declaredNode || nodeRange;
     let node = valid(requested);
     if (!node) {
       const { maxSatisfying } = await import("semver");
@@ -70,7 +85,8 @@ export async function updateRailwayPnpm(target: UpdateTarget, control?: Automati
       const index = await response.json() as {version: string; lts: string | false}[];
       node = maxSatisfying(index.filter(v => v.lts && satisfies(v.version, nodeRange)).map(v => v.version.slice(1)), requested);
     }
-    if (!node || !satisfies(node, nodeRange)) throw new Error("Runtime Node incompatible avec les sources pnpm.");
+    if (!node || !satisfies(node, nodeRange) || (declaredNode && !satisfies(node, declaredNode)))
+      throw new Error("Runtime Node incompatible avec les sources pnpm.");
     await writeFile(join(dir, "package.json"), initial.manifest);
     await writeFile(join(dir, "pnpm-lock.yaml"), initial.lock);
     const baseline = await scanNodeSources(source, [target.root], names);
@@ -86,14 +102,19 @@ export async function updateRailwayPnpm(target: UpdateTarget, control?: Automati
     const candidateManifest = { ...manifest, packageManager: "pnpm@" + manager, engines: { ...manifest.engines, node } };
     const candidate = join(work, "candidate.json");
     await writeFile(candidate, JSON.stringify(candidateManifest));
-    const output = await runCommand("docker", ["run", "--rm", "--init", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+    const validate = (keepCompiler: boolean) => runCommand("docker", ["run", "--rm", "--init", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
       "--pids-limit=512", "--cpus=2", "--memory=4g", "--user", "node", "--tmpfs", "/tmp:rw,exec,size=3g",
       "--mount", "type=bind,readonly,source=" + dir + ",target=/source", "--mount", "type=bind,readonly,source=" + worker + ",target=/worker.cjs",
       "--mount", "type=bind,readonly,source=" + candidate + ",target=/candidate.json", ...mounts,
       "-e", "HOME=/tmp", "-e", "CI=true", "-e", "VIGIE_BUILD_PROVIDER=railway", "-e", "VIGIE_SOURCE_SHA=" + base.commit,
+      ...(keepCompiler ? ["-e", "VIGIE_KEEP_TYPESCRIPT_BRANCH=1"] : []),
       "node:" + node + "-bookworm", "sh", "-ec",
       "mkdir /tmp/app && cp -R /source/. /tmp/app && cd /tmp/app && cp /candidate.json package.json && node /worker.cjs && node /worker.cjs build && cat package.json > /out/package.json && cat pnpm-lock.yaml > /out/pnpm-lock.yaml"],
       { timeout: 45 * 60_000, failureDiagnostic: railwayPnpmError });
+    const output = await validate(false).catch(error => {
+      if (!(error instanceof Error) || !/^Échec du contrôle pnpm run typecheck \(TS510[127]\)\.$/.test(error.message)) throw error;
+      return validate(true);
+    });
     const best = { manifest: await readFile(join(out, "package.json"), "utf8"), lock: await readFile(join(out, "pnpm-lock.yaml"), "utf8") };
     const lines = output.split(/\r?\n/);
     if (!lines.includes("VIGIE_NPM_OK") || !lines.includes("VIGIE_NPM_LOCK " + hash(best.lock)))

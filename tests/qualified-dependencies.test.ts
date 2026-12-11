@@ -6,6 +6,15 @@ import { pnpmVersion } from "../scripts/pnpm-dependency-build";
 import { productionPnpmVersion } from "../src/lib/updates/preview-provider";
 import { checkHostedLockSources } from "../scripts/vercel-dependency-lock";
 import { railwayPnpmError } from "../src/lib/updates/dependency-build-error";
+import { observedPnpmNode } from "../src/lib/updates/railway-pnpm";
+
+test("Railpack reprend la version Node attestée par tous les processus et réplicas", () => {
+  const a = { id: "a", node: "22.14.0", running: ["22.14.0"] };
+  assert.equal(observedPnpmNode([a, { ...a, id: "b" }]), a.node);
+  assert.throws(() => observedPnpmNode([]));
+  assert.throws(() => observedPnpmNode([{ ...a, running: [] }]));
+  assert.throws(() => observedPnpmNode([a, { ...a, running: ["18.20.5"] }]));
+});
 import type { AutomaticControl } from "../src/lib/automatic-control-state";
 import type { UpdateTarget } from "../src/lib/updates/types";
 
