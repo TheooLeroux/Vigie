@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { satisfies, validRange } from "semver";
 import { packageCatalog, originalPeerCandidates, CompatibilitySelectionError, compatibleVersions, previousConsumerLines, verifiedPeerConflicts } from "../src/lib/updates/versions";
 import type { PeerConflict } from "../src/lib/updates/process";
+import { matchesBrowserProof, type BrowserTestProof } from "../src/lib/updates/browser-test-proof";
 import { withPlanningSession } from "../src/lib/updates/planning";
 import { hostedTestEnvironment, invokesPlaywright, coversTestScript } from "./hosted-test-environment";
 import { checkPackageVersions, packageAdvisories } from "../src/lib/updates/advisories";
@@ -171,15 +172,23 @@ function verifyFiles(file: string, c: Candidate) {
   }
 }
 
-function applicationBuild(manifest: State["manifest"], cwd: string) {
+function externallyTested(file: string, cwd: string) {
+  if (!process.env.VIGIE_BROWSER_TEST_PROOF) return false;
+  const proof: BrowserTestProof = JSON.parse(process.env.VIGIE_BROWSER_TEST_PROOF);
+  return matchesBrowserProof(proof,{commit:process.env.VERCEL_GIT_COMMIT_SHA || "",production:process.env.VIGIE_PRODUCTION_BASE || "",
+    node:process.versions.node, manifest:digest(readFileSync(join(cwd,"package.json"),"utf8")), lock:digest(readFileSync(join(cwd,file),"utf8"))});
+}
+
+function applicationBuild(manifest: State["manifest"], cwd: string, file: string) {
+  const alreadyTested = externallyTested(file,cwd);
   if (process.env.VIGIE_BUILD_SCRIPT && !manifest.scripts?.[process.env.VIGIE_BUILD_SCRIPT]) throw new Error("Script de production absent du manifeste.");
-  if (invokesPlaywright(manifest.scripts || {}) && existsSync(join(cwd, "node_modules/playwright/cli.js"))) {
+  if (!alreadyTested && invokesPlaywright(manifest.scripts || {}) && existsSync(join(cwd, "node_modules/playwright/cli.js"))) {
     const install = spawnSync(process.execPath, ["node_modules/playwright/cli.js", "install"], {
       cwd, env: hostedTestEnvironment(process.env), encoding: "utf8", timeout: 240_000, maxBuffer: 8_000_000,
     });
     if (install.error || install.status !== 0) throw new Error("Installation des navigateurs Playwright impossible sur le constructeur.");
   }
-  const commands = ["typecheck", "test"].filter((k) => manifest.scripts?.[k]).map(k =>
+  const commands = ["typecheck", "test"].filter((k) => manifest.scripts?.[k] && (k !== "test" || !alreadyTested)).map(k =>
     k === "test" && manifest.scripts[k].trim() === "react-scripts test"
       ? ["npm", "run", k, "--", "--watch=false", "--passWithNoTests"] : ["npm", "run", k]);
   commands.push(
@@ -258,7 +267,7 @@ async function build(state: State) {
     verifyFiles(state.file, candidate);
     const diagnostic = suspect ? checkTypes(state, process.cwd()) : undefined;
     const sameFailure = diagnostic && buildSuspect(diagnostic.output, candidate.versions, state.locked) === suspect;
-    const failure = sameFailure ? diagnostic : applicationBuild(state.manifest, process.cwd());
+    const failure = sameFailure ? diagnostic : applicationBuild(state.manifest, process.cwd(), state.file);
     if (!failure) break;
     if (state.baseline && state.pinned) {
       const previous = state.baseline.versions;
@@ -309,6 +318,7 @@ async function build(state: State) {
     candidate = await prepare(state);
   }
   const integrationTests = () => {
+    if (externallyTested(state.file,process.cwd())) return;
     for (const script of ["test:integration", "test:e2e"]) if (state.manifest.scripts?.[script] && !coversTestScript(state.manifest.scripts.test, script)) npm(["run", script], process.cwd(), hostedTestEnvironment(process.env));
   };
   integrationTests();
@@ -316,7 +326,7 @@ async function build(state: State) {
   if (!state.pinned) await improveSecurity(state.file, candidate.versions, () => {
     npm(["ci", "--no-audit", ...strict]);
     verifyInstalledTree();
-    if (applicationBuild(state.manifest, process.cwd())) throw new Error("Échec du build ou des tests applicatifs.");
+    if (applicationBuild(state.manifest, process.cwd(), state.file)) throw new Error("Échec du build ou des tests applicatifs.");
     integrationTests();
   });
   for (const [name, version] of Object.entries(candidate.versions))

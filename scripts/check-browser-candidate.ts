@@ -8,6 +8,7 @@ import { gunzipSync } from "node:zlib";
 import { downloadGitArchive, extractArchive } from "../src/lib/updates/executor";
 import { runCommand } from "../src/lib/updates/process";
 import type { UpdateTarget } from "../src/lib/updates/types";
+import { saveBrowserTestProof } from "../src/lib/updates/browser-test-storage";
 import { dependencyBundle } from "./vercel-dependency-bundle";
 import { checkHostedLockSources, strict } from "./vercel-dependency-lock";
 import { coversTestScript, invokesPlaywright } from "./hosted-test-environment";
@@ -16,7 +17,7 @@ async function readFileChecked(path: string) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.size > 20_000_000) throw new Error("Fichier candidat non vérifiable.");
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 20_000_000) throw new Error("Fichier candidat non vérifiable.");
     return await file.readFile("utf8");
   } finally { await file.close(); }
 }
@@ -49,13 +50,13 @@ async function browserTests(args: string[]) {
   });
 }
 
-export async function checkBrowserCandidate(target: UpdateTarget, commit: string) {
+export async function checkBrowserCandidate(target: UpdateTarget, commit: string, production: string) {
   const container = "vigie-browser-" + randomUUID();
   const work = await mkdtemp(join(tmpdir(),"vigie-browser-"));
   try {
     const archive=join(work,"source.zip"), source=join(work,"source"), worker=join(work,"worker.cjs");
-    await downloadGitArchive(target.repository!,commit,archive);
-    const names = await extractArchive(archive,source,true);
+    await downloadGitArchive(target.repository!,commit,archive,"browser-test");
+    const names = await extractArchive(archive,source,"browser-test");
     if (!names.includes("package-lock.json") || names.includes("npm-shrinkwrap.json")) throw new Error("Verrou npm du projet requis.");
     const initial = JSON.parse(await readFileChecked(join(source,"package.json")));
     if (initial.workspaces || !invokesPlaywright(initial.scripts || {}) || typeof initial.scripts?.test !== "string")
@@ -73,6 +74,7 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
       await cp(source,dir,{recursive:true});
       const args = [...baseArgs,"--mount","type=bind,source="+dir+",target=/work"];
       const image = "node:"+process.versions.node+"-bookworm";
+      console.log("Contrôle Playwright", phase, "installation");
       if (phase==="candidate") {
         await runCommand("docker",[...args,"--mount","type=bind,readonly,source="+worker+",target=/worker.cjs",
           "-e","VIGIE_SOURCE_SHA="+commit,image,"node","/worker.cjs","prepare-browser"],{timeout:12*60_000});
@@ -87,15 +89,22 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
       // The exact browser release supplies its own shared libraries. Project tests
       // run offline with loopback, without access to the runner or its credentials.
       const browserImage="mcr.microsoft.com/playwright:v"+version+"-noble";
+      console.log("Contrôle Playwright", phase, "navigateurs", version);
       await runCommand("docker",["pull",browserImage],{timeout:4*60_000});
       const node = process.execPath;
+      console.log("Contrôle Playwright", phase, "tests");
       const result = await browserTests([...args,"--network=none","--mount","type=bind,readonly,source="+node+",target=/usr/local/bin/node",
         "-e","NODE_ENV=test","-e","PLAYWRIGHT_BROWSERS_PATH=/ms-playwright",browserImage,"sh","-ec",
         scripts.map(k => "npm run "+k).join(" && ")]);
       if (await readFileChecked(join(dir,"package.json"))!==manifest || await readFileChecked(join(dir,"package-lock.json"))!==locked)
         throw new Error("Les tests ont modifié le manifeste ou le verrou.");
       console.log(JSON.stringify({phase,commit,node:process.versions.node,playwright:version,manifest:digest(manifest),lock:digest(locked),...result}));
-      if (phase==="candidate" && result.passed) return;
+      if (phase==="candidate" && result.passed) {
+        if (!result.details.counts.some(count => /^[1-9]\d* passed$/.test(count))) throw new Error("Aucun test navigateur réussi dans le résultat.");
+        await saveBrowserTestProof(target.id,{commit,production,node:process.versions.node,
+          manifest:digest(manifest),lock:digest(locked),checkedAt:Date.now()});
+        return;
+      }
       if (phase==="baseline") throw new Error(result.passed ? "Les tests du candidat échouent alors que le verrou de production passe." : "Les tests échouent également sur le verrou de production.");
     }
   } finally {
