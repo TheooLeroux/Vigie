@@ -73,6 +73,11 @@ export function compilerBranchAfterError(output: string, candidate?: string, loc
       /(?:^|\n)\s*(?:[\w./-]*tsconfig[\w.-]*\.json\(\d+,\d+\):\s*)?error TS510[127]:/m.test(output)) return "^" + locked;
 }
 
+export function hasMultipleTypeFailures(output: string) {
+  const files = new Set(Array.from(output.matchAll(/^\s*(?:\.\/)?([\w./()@ -]+\.tsx?)\(\d+,\d+\): error TS\d+:/gm), m => m[1].trim()));
+  return files.size > 1;
+}
+
 export function needsTailwind3(output: string, candidate: string | undefined, locked: string | undefined) {
   return /^3\.\d+\.\d+$/.test(locked ?? "") && /^4\.\d+\.\d+$/.test(candidate ?? "") &&
     output.includes("trying to use `tailwindcss` directly as a PostCSS plugin") &&
