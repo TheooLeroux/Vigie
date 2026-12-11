@@ -21,7 +21,7 @@ import { automaticControlDue, controlRenewalInterval, controlSource, deploymentS
 import type { UpdateTarget } from "./updates/types";
 import { mapConcurrent } from "./updates/planning";
 import { readAutomaticControl, readAutomaticControls, readAutomaticControlSchedules, writeAutomaticControl, claimAutomaticControl } from "./automatic-control-storage";
-import { CoverageLimit, SourceQualificationError } from "./updates/capabilities";
+import { CoverageLimit, matchingQualification, SourceQualificationError, type SourceQualification } from "./updates/capabilities";
 import type { AutomaticControl } from "./automatic-control-state";
 import { scanDeployedImage } from "./updates/image-monitor";
 import { readVercelSources, scanVercelSources } from "./updates/vercel-source-monitor";
@@ -145,7 +145,17 @@ export async function automaticControlsNeeded(provider: UpdateTarget["provider"]
   return plan.some(project => !project || project.targets.length > 0);
 }
 
-async function scanVercelBuildAudit(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>): Promise<ControlObservation | null> {
+export async function publishedStaticQualification(target: UpdateTarget, commit: string, framework: NonNullable<SourceQualification["staticFramework"]>,
+  previous: SourceQualification | undefined, read: () => Promise<SourceQualification | undefined>) {
+  const match = (raw: unknown) => {
+    const q = matchingQualification(raw, target.repository ?? null, target.root, commit);
+    if (q?.family === "node" && q.staticFramework === framework && !q.sharedLock && q.scripts.includes("build") &&
+        q.manifests.includes("package.json") && (q.lock === "package-lock.json" || q.lock === "npm-shrinkwrap.json")) return q;
+  };
+  return match(previous) ?? match(await read());
+}
+
+async function scanVercelBuildAudit(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers: typeof sourceReaders): Promise<ControlObservation | null> {
   const build = source.dependencyBuild;
   if (!build?.audit || !source.deploymentId) return null;
   const { requestId, baselineId, audit } = build;
@@ -154,7 +164,15 @@ async function scanVercelBuildAudit(target: UpdateTarget, source: NonNullable<Re
   if (receipt?.environment !== "production" || receipt.requestId !== requestId || receipt.state === "failed" ||
       receipt.deploymentId !== source.deploymentId || receipt.productionId !== baselineId ||
       receipt.commit !== source.commit || (receipt.lockDigest && receipt.lockDigest !== audit.lockDigest)) return null;
+  // The audit describes the installed lock. The static framework and build script
+  // describe the immutable repository revision and are needed by the next update.
+  const commit = source.commit;
+  const qualification = receipt.staticFramework && commit
+    ? await publishedStaticQualification(target, commit, receipt.staticFramework, (await readAutomaticControl(target.id))?.sourceQualification,
+        async () => (await readers.dependencies(target, commit)).sourceQualification).catch(() => undefined)
+    : undefined;
   return {
+    ...(qualification && { sourceQualification: qualification }),
     checks: [{
       tool: "npm audit", phase: "after", status: audit.counts.total ? "warning" : "passed",
       checkedAt: audit.checkedAt, scope: "Dépendances npm du déploiement actif", findings: [],
@@ -226,7 +244,7 @@ async function scanTargetSources(target: UpdateTarget, source: NonNullable<Retur
     if (host) return scanPublishedStaticSite(target, source.deploymentId, host);
     if (source.dependencyBuild) {
       // A repository lock can describe different dependencies from this build.
-      const audit = await scanVercelBuildAudit(target, source);
+      const audit = await scanVercelBuildAudit(target, source, readers);
       if (audit && source.dependencyBuild.audit) {
         const evidence = source.dependencyBuild.audit;
         if (Date.now() - Date.parse(evidence.checkedAt) >= controlRenewalInterval) {
@@ -236,7 +254,7 @@ async function scanTargetSources(target: UpdateTarget, source: NonNullable<Retur
             // Vercel may expose the input lock although installation changed it during the build.
             if (npmLock && createHash("sha256").update(npmLock.content).digest("hex") === evidence.lockDigest) {
               const result = await scanSourceSnapshot(snapshot.files, { source: "vercel", deploymentId: source.deploymentId, limitations: snapshot.limitations, root: target.root });
-              if (result.checks.length) return result;
+              if (result.checks.length) return { ...result, ...(audit.sourceQualification && { sourceQualification: audit.sourceQualification }) };
             }
           } catch { /* The dated publication audit remains available as historical evidence. */ }
         }

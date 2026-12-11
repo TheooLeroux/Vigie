@@ -2,7 +2,8 @@ import "./auth-fixture";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { automaticControlDue, automaticControlFresh, controlInterval, controlRenewalInterval, controlSource, deploymentSecurityPending, hasVerifiedSecurityControl, type AutomaticControl } from "../src/lib/automatic-control-state";
-import { automaticControlsNeeded, claimAutomaticControl, readAutomaticControl, reconcileAutomaticControls, writeAutomaticControl } from "../src/lib/automatic-controls";
+import { automaticControlsNeeded, claimAutomaticControl, publishedStaticQualification, readAutomaticControl, reconcileAutomaticControls, writeAutomaticControl } from "../src/lib/automatic-controls";
+import { qualifySources } from "../src/lib/updates/capabilities";
 import { ApiError } from "../src/lib/http";
 import { healthCheck, healthFixture, healthUpdates } from "./project-health-fixture";
 import { projectHealth } from "../src/lib/project-health";
@@ -20,6 +21,18 @@ import { railpackImageIdentity } from "../src/lib/updates/railpack-image-report"
 import { readRailpackScan, refreshRailpackImage } from "../src/lib/updates/railpack-image-control";
 import type { RailpackInventory } from "../src/lib/updates/railpack-image-scan";
 import { scanRailwayPublication } from "../src/lib/updates/railway-publication-security";
+
+test("L’audit publié garde le bouton du site statique lié aux sources de sa révision", async () => {
+  const target = { repository: "owner/site", root: "" } as UpdateTarget;
+  const commit = "a".repeat(40);
+  const q = qualifySources(target, commit, ["package.json", "package-lock.json"], { dependencies: { astro: "5.0.0" }, scripts: { build: "astro build" } });
+  const read = async () => q;
+  assert.deepEqual(await publishedStaticQualification(target, commit, "astro", q, () => assert.fail()), q);
+  assert.deepEqual(await publishedStaticQualification(target, commit, "astro", undefined, read), q);
+  assert.equal(await publishedStaticQualification(target, "b".repeat(40), "astro", q, read), undefined);
+  assert.equal(await publishedStaticQualification(target, commit, "vite", q, read), undefined);
+  assert.equal(await publishedStaticQualification(target, commit, "astro", undefined, async () => ({ ...q, sharedLock: true })), undefined);
+});
 
 function fixture() {
   const detail = healthFixture(), target = healthUpdates().runs[0].targets[0];
