@@ -201,9 +201,9 @@ function applicationBuild(manifest: State["manifest"], cwd: string) {
     }
     if (r.error || r.signal || r.status === null) throw r.error || new Error("Construction interrompue.");
     const output = r.stdout + "\n" + r.stderr;
-    console.log(output);
     if (testing && r.status !== 0 && /Host system is missing dependencies to run browsers|error while loading shared libraries|Missing libraries:/i.test(output))
       throw new Error("Le constructeur ne fournit pas les bibliothèques système requises par Playwright.");
+    console.log(output);
     if (r.status !== 0) return { output };
   }
 }
@@ -358,11 +358,12 @@ async function installPlan(state: State, plan: HostedNpmPlan) {
 }
 
 async function run() {
-  if (
+  const isolated = process.argv[2] === "prepare-browser" && !process.env.VERCEL_ENV && /^[a-f0-9]{40}$/.test(process.env.VIGIE_SOURCE_SHA || "");
+  if (!isolated && (
     process.env.VERCEL_ENV !== (process.argv.includes("--preview") ? "preview" : "production") ||
     !(process.env.VIGIE_ARCHIVE_TREE ? !process.env.VERCEL_GIT_COMMIT_SHA && /^[a-f0-9]{64}$/.test(process.env.VIGIE_ARCHIVE_TREE) && process.env.VIGIE_SOURCE_SHA === process.env.VIGIE_ARCHIVE_TREE :
       /^[a-f0-9]{40}$/.test(process.env.VIGIE_SOURCE_SHA || "") && process.env.VERCEL_GIT_COMMIT_SHA === process.env.VIGIE_SOURCE_SHA)
-  )
+  ))
     throw new Error("Identité du build Vercel non confirmée.");
   if (process.argv[2] === "build") return build(JSON.parse(readFileSync(saved, "utf8")));
   const manifest = JSON.parse(readFileSync("package.json", "utf8"));

@@ -72,6 +72,14 @@ async function main() {
       if (workspaceHash) await recordStandalonePnpm(id, { commit, workspaceHash });
       const rootManifest = files.has("package.json") ? JSON.parse(await content("package.json")) : {};
       const scripts = manifest.scripts || {};
+      if (process.env.VIGIE_BROWSER_TESTS === "true") {
+        if (ids.length !== 1 || target.provider !== "vercel" || target.root ||
+            detail.vercel?.find(v => v.id === target.remoteId && v.connectionId === target.connectionId)?.production?.commit !== commit)
+          throw new Error("Un seul projet Vercel à la racine et un commit de production confirmé sont requis.");
+        const { checkBrowserCandidate } = await import("./check-browser-candidate");
+        await checkBrowserCandidate(target, commit);
+        continue;
+      }
       const buildFile = /^(?:node )((?:scripts\/)[\w-]+\.(?:mjs|cjs|js))$/.exec(scripts["vercel-build"] || "")?.[1];
       const buildCode = buildFile ? await content([target.root, buildFile].filter(Boolean).join("/")) : "";
       // React and its renderer are often installed as peers by a framework.

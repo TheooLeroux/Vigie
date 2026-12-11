@@ -10,6 +10,10 @@ on:
         description: Relever la disponibilité des boutons sur les projets actifs
         type: boolean
         default: false
+      browser_tests:
+        description: Reproduire les tests navigateur du candidat et du verrou de production
+        type: boolean
+        default: false
       inspect_sources:
         description: Lire la structure des sources au commit de production
         type: boolean
@@ -21,7 +25,7 @@ jobs:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     environment: vigie-maintenance
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: ${{ inputs.browser_tests && 55 || 12 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -35,12 +39,13 @@ jobs:
         run: |
           if [ "$VIGIE_CHECK_FLEET" = true ]; then
             node --import tsx scripts/check-update-buttons.ts
-          elif [ "$VIGIE_INSPECT_SOURCES" = true ]; then
+          elif [ "$VIGIE_INSPECT_SOURCES" = true ] || [ "$VIGIE_BROWSER_TESTS" = true ]; then
             node --import tsx scripts/check-workspace-sources.ts
           else
             node --import tsx scripts/check-dependency-update.ts --read-railway-sources
           fi
         env:
+          VIGIE_BROWSER_TESTS: ${{ inputs.browser_tests }}
           VIGIE_CHECK_FLEET: ${{ inputs.fleet }}
           VIGIE_UPDATES_RUNNER_REPOSITORY: ${{ github.repository }}
           VIGIE_INSPECT_SOURCES: ${{ inputs.inspect_sources }}
