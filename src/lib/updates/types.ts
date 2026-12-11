@@ -16,6 +16,7 @@ export type UpdateTarget = {
   unavailable: string | null;
   builder?: string;
   npmDeploymentId?: string;
+  sourceBlock?: string;
   sharedLock?: Pick<import("./shared-lock").SharedLock, "manager" | "member" | "commit" | "deployment"> & { lockHash?: string };
   vercelArchive?: import("./vercel-archive-source").ArchiveProfile;
   standalonePnpm?: import("./standalone-pnpm").StandalonePnpm;

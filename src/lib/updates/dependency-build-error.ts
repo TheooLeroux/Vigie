@@ -6,6 +6,7 @@ const diagnostics = [
   new RegExp("^Source npm à qualifier pour " + name + " \\((?:origine absente|origine non admise|lien local)\\)\\.$"),
   new RegExp("^Aucun ensemble de versions stables compatible\\. (?:Aucune version admissible pour |Contraintes de pairs à vérifier pour )" + packages + "\\.(?: Les versions directes verrouillées servent de minimum\\. Une rétrogradation éventuelle demande un examen distinct\\.)?$"),
   /^Échec du contrôle pnpm (?:install|list|audit|run (?:typecheck|test|build|test:integration|test:e2e))$/,
+  /^Le contrôle TypeScript a dépassé le délai de dix minutes\.$/,
   /^Rapport d’audit pnpm incomplet\.$/,
   /^Conflit npm sans contrainte de pair vérifiable\.$/,
   new RegExp("^Conflit npm sans contrainte de pair directe vérifiable(?: : " + name + "@[0-9.]+ requiert " + name + "(?:, " + name + "@[0-9.]+ requiert " + name + "){0,3})?\\.$"),
@@ -16,6 +17,24 @@ const diagnostics = [
   /^Nouvelle alerte sur le verrou pnpm candidat\.$/,
   /^Version de pnpm utilisée en production non confirmée pour cette configuration\.$/,
 ];
+
+// Events arrive newest first. Only the terminal application compilation can
+// require a source edit; earlier candidate failures may have been recovered.
+export function sourceBuildFailure(lines: string[]) {
+  const clean = lines.map(line => line.replace(/\u001b\[[0-9;]*m/g, "").trim());
+  const stop = clean.indexOf("Échec du build sans régression attribuable à une seule dépendance directe.");
+  if (stop < 0) return;
+  const output = clean.slice(stop + 1, stop + 48);
+  const boundary = output.findIndex(line => /^(?:Running TypeScript|Vigie verrou|Vigie TypeScript|VIGIE_|> )/.test(line));
+  const recent = boundary < 0 ? output : output.slice(0, boundary);
+  for (const line of recent) {
+    const location = /^(?:\.\/)?((?:[\w@()-][\w.@()-]*\/){0,16}[\w-][\w.-]*\.tsx?)\(([1-9]\d{0,5}),(?:[1-9]\d{0,4})\): error (TS\d{4,5}):/.exec(line);
+    if (!location || location[1].length > 160 || location[1].split("/").includes("node_modules")) continue;
+    const zod = recent.some(text => text.includes("'errorMap' does not exist") && text.includes("Zod"));
+    const cause = zod ? "Zod 4 refuse l’option errorMap. Adaptez le schéma du formulaire." : "Corrigez l’incompatibilité TypeScript dans les sources.";
+    return `Mise à jour bloquée. ${location[1]}, ligne ${location[2]} (${location[3]}). ${cause}`;
+  }
+}
 
 export function dependencyBuildError(lines: string[]) {
   for (const raw of lines) {

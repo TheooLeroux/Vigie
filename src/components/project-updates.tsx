@@ -247,18 +247,20 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
     : reasons.size === 1 ? [...reasons.values()][0]
     : !state.enabled ? state.disabledReason || "Maintenance non activée."
     : state.targets.length ? "Aucun service éligible à la maintenance automatique." : "Aucun service rattaché à la maintenance.";
+  const sourceErrors = [...new Set(state?.targets.flatMap(target => target.sourceBlock ? [target.sourceBlock] : []))];
   const controls = <>
     <button className="button primary" disabled={waiting || !canStart} title={maintenanceStatus || undefined} onClick={startUpdate}>
       {busy || running ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
       {busy || running ? "Mise à jour en cours" : "Mettre à jour"}
     </button>
+    {sourceErrors.map(message => <p role="alert" className="updates-error" key={message}>{message}</p>)}
     {launchError && <p role="alert" className="updates-error">{launchError}</p>}
   </>;
   return <section id="project-updates" className={`project-updates ${embedded ? "updates-embedded" : "panel"}`} aria-label="Mises à jour du projet">
     <div className="updates-heading">{!embedded && <h2>Maintenance</h2>}
       {actionTarget ? createPortal(controls, actionTarget) : controls}
     </div>
-    {maintenanceStatus && <p className="updates-note" role="status">{maintenanceStatus}</p>}
+    {maintenanceStatus && !sourceErrors.includes(maintenanceStatus) && <p className="updates-note" role="status">{maintenanceStatus}</p>}
     {error && <p role="alert" className="updates-error">{error} <button className="text-button" onClick={() => void refresh().catch(() => {})}>Réessayer le chargement</button></p>}
     {active && <><UpdateProgress run={latest} />{closeButton(latest)}</>}
     <div className="maintenance-sections">

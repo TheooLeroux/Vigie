@@ -6,7 +6,7 @@ import { ApiError } from "../http";
 import { dispatchUpdate, githubRequest, updateRunner } from "./github";
 import { readUpdateHistory, readUpdateRun, readUpdateSource, updateStorage, writeUpdateRun, writeUpdateSource } from "./storage";
 import { projectTargetSnapshot, updateScope, updateTargets } from "./targets";
-import { previewTargets } from "./preview-targets";
+import { applySourceBlocks, previewTargets } from "./preview-targets";
 import { projectUpdateActions } from "./project-actions";
 import { savedPreviews, startProductionUpdate } from "./preview-service";
 import { activeUpdateStages, type UpdateRun, type UpdateState } from "./types";
@@ -54,8 +54,9 @@ export async function projectUpdates(projectId: string): Promise<UpdateState> {
     projectRailpackReports(projectId, identities, runs),
     Promise.all(targets.map(target => readAutomaticControl(target.id))),
     Promise.all(wordpressTargets.map(target => currentWordPressSecurity(target, { cacheOnly: true }))),
-    savedPreviews(previews.length ? [projectId] : []),
+    savedPreviews(targets.some(t => t.provider === "vercel") ? [projectId] : []),
   ]);
+  applySourceBlocks(targets, detail.vercel, saved);
   for (const row of saved) {
     const target = previews.find(p => p.connectionId === row.connection_id && p.remoteId === row.remote_id);
     if (target) target.run = JSON.parse(row.data);
@@ -100,7 +101,9 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
   const input = startSchema.parse(raw);
   if (!options.assessment && !updatesEnabled()) throw new ApiError("Le service de mise à jour n’est pas encore activé.", 503);
   await refreshProjectHosting(input.projectId);
-  const all = await updateTargets(input.projectId);
+  const { targets: all, detail } = await projectTargetSnapshot(input.projectId);
+  if (!options.assessment && all.some(t => t.provider === "vercel"))
+    applySourceBlocks(all, detail.vercel, await savedPreviews([input.projectId]));
   const targets = input.targetIds ? input.targetIds.map(id => {
     const target = all.find(target => target.id === id);
     if (!target) throw new ApiError("Ce service ne fait pas partie de ce projet.", 404);

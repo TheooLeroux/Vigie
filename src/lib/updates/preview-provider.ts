@@ -3,7 +3,7 @@ import { archiveTree, inspectArchive } from "./vercel-archive-source";
 import { ApiError } from "../api-error";
 import type { PreviewRun } from "./preview-targets";
 import { projectDatabaseCheck } from "./database-check";
-import { dependencyBuildError } from "./dependency-build-error";
+import { dependencyBuildError, sourceBuildFailure } from "./dependency-build-error";
 
 export type PreviewApi = (path: string, method?: "GET" | "POST", body?: unknown) => Promise<any>;
 export type PreviewScope = { teamId: string; projectId: string; productionId: string; commit: string; vigieProjectId?: string };
@@ -128,7 +128,10 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
   const next = production ? { ...run, deploymentId: id } : { ...run, previewId: id };
   if (["CANCELED", "ERROR", "DELETED", "BLOCKED"].includes(detail.readyState)) {
     const events = detail.readyState === "ERROR" ? await api("/v3/deployments/" + id + "/events?limit=1000&direction=backward").catch(() => undefined) : undefined;
-    const message = Array.isArray(events) && dependencyBuildError(events.flatMap(e => String(e?.text ?? e?.payload?.text ?? "").split(/\r?\n/)));
+    const lines = Array.isArray(events) ? events.flatMap(e => String(e?.text ?? e?.payload?.text ?? "").split(/\r?\n/)) : [];
+    const sourceError = production && sourceBuildFailure(lines);
+    if (sourceError) return { ...next, state: "failed", sourceIncompatible: true, message: sourceError };
+    const message = dependencyBuildError(lines);
     return { ...next, state: "failed", message: message || `Construction Vercel arrêtée (${detail.readyState}).` };
   }
   if (detail.readyState !== "READY") return { ...next, state: "building", message: "Construction en cours sur Vercel." };

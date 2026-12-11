@@ -9,7 +9,9 @@ export function projectUpdateActions(state: UpdateState | null) {
   for (const target of state?.targets ?? []) {
     const preview = target.provider === "vercel" && state?.previews?.find(item =>
       item.connectionId === target.connectionId && item.remoteId === target.remoteId);
-    if (state?.blockedTargetIds?.includes(target.id)) {
+    if (target.sourceBlock) {
+      reasons.set(target.id, target.sourceBlock);
+    } else if (state?.blockedTargetIds?.includes(target.id)) {
       reasons.set(target.id, "La dernière publication doit être vérifiée.");
     } else if (preview && !preview.reason) {
       hosted.push(preview);
