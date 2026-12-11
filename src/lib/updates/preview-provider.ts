@@ -89,7 +89,7 @@ export function productionPnpmVersion(events: unknown) {
   return versions.size === 1 ? [...versions][0] : undefined;
 }
 
-export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string; productionPnpm?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false) {
+export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string; productionPnpm?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false, browser?: import("./browser-test-proof").BrowserTestProof) {
   if (plan && (plan.commit !== scope.commit || plan.productionId !== scope.productionId)) throw new ApiError("La production a changé depuis la proposition.", 409);
   const deployment = await api("/v13/deployments?forceNew=1", "POST", {
     target: "production", project: scope.projectId, name: source.name, ...(source.archiveTree ? { deploymentId: scope.productionId } : { gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit } }),
@@ -100,7 +100,8 @@ export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">,
       buildCommand: 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build',
     },
     ...(expectedLock || autoPromote ? { autoAssignCustomDomains: false } : {}),
-    build: { env: { ...(source.archiveTree && { VIGIE_ARCHIVE_TREE: source.archiveTree }), ...(source.workspaceHash && { VIGIE_PNPM_WORKSPACE_HASH: source.workspaceHash }), ...(source.productionPnpm && { VIGIE_PRODUCTION_PNPM: source.productionPnpm }), VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit, ...(source.buildScript && { VIGIE_BUILD_SCRIPT: source.buildScript }),
+    build: { env: { ...(source.archiveTree && { VIGIE_ARCHIVE_TREE: source.archiveTree }), ...(source.workspaceHash && { VIGIE_PNPM_WORKSPACE_HASH: source.workspaceHash }), ...(source.productionPnpm && { VIGIE_PRODUCTION_PNPM: source.productionPnpm }), VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit,
+      VIGIE_BROWSER_TEST_PROOF: browser ? JSON.stringify(browser) : "", VIGIE_PRODUCTION_BASE: scope.productionId, ...(source.buildScript && { VIGIE_BUILD_SCRIPT: source.buildScript }),
       ...(expectedLock ? { VIGIE_EXPECTED_NPM_LOCK: expectedLock } : {}),
       ...(baseline ? { VIGIE_NPM_BASELINE: JSON.stringify(baseline) } : {}),
       ...(plan ? { VIGIE_NPM_PLAN: JSON.stringify(plan) } : {}) } },

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { matchesBrowserProof } from "../src/lib/updates/browser-test-proof";
 import { qualifiedDependencies } from "../src/lib/updates/qualified-dependencies";
 import { hostedCraRoutes } from "../src/lib/updates/hosted-cra-output";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
@@ -173,4 +174,13 @@ test("Un blocage de sauvegarde exige le reçu signé de la même opération et d
   assert.equal(await check({}),true);
   for (const change of [{operation:"inspect"},{root:root+"s"},{stage:"running"},{error:"command_failed"},{finishedAt:399}])
     assert.equal(await check(change),false);
+});
+
+test("Une preuve navigateur lie la source, la production, le runtime et les deux fichiers exacts", () => {
+  const now=Date.now(), proof={commit:"a".repeat(40),production:"dpl_ab12",node:"24.14.0",manifest:"a".repeat(64),lock:"b".repeat(64),checkedAt:now};
+  assert.ok(matchesBrowserProof(proof,proof,now));
+  for (const change of [{commit:"b".repeat(40)},{production:"dpl_next"},{node:"24.15.0"},{manifest:proof.lock},{lock:proof.manifest}])
+    assert.equal(matchesBrowserProof(proof,{...proof,...change},now),false);
+  assert.equal(matchesBrowserProof(proof,proof,now+6*60*60_000),false);
+  assert.equal(matchesBrowserProof({...proof,checkedAt:now+1},proof,now),false);
 });

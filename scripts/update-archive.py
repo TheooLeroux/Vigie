@@ -1,5 +1,6 @@
 import json
 import pathlib
+import shutil
 import stat
 import sys
 import zipfile
@@ -20,12 +21,12 @@ def safe_path(name):
     return folder.joinpath(*parts)
 
 
-if operation in ("extract", "extract-github"):
+if operation in ("extract", "extract-github", "extract-browser"):
     with zipfile.ZipFile(archive_name) as archive:
         members = archive.infolist()
-        if len(members) > 20000 or sum(member.file_size for member in members) > 150000000:
+        if len(members) > 20000 or sum(member.file_size for member in members) > (512000000 if operation == "extract-browser" else 150000000):
             raise ValueError("Archive trop volumineuse")
-        prefix = members[0].filename.split("/")[0] + "/" if operation == "extract-github" else ""
+        prefix = members[0].filename.split("/")[0] + "/" if operation in ("extract-github", "extract-browser") else ""
         paths = set()
         files = []
         for member in members:
@@ -47,7 +48,8 @@ if operation in ("extract", "extract-github"):
         folder.mkdir(parents=True, exist_ok=True)
         for member, destination in files:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(archive.read(member))
+            with archive.open(member) as content, destination.open("wb") as target:
+                shutil.copyfileobj(content, target, 1024 * 1024)
             destination.chmod(0o755 if member.external_attr >> 16 & 0o111 else 0o644)
         print(json.dumps([str(destination.relative_to(folder)).replace("\\", "/") for member, destination in files]))
 elif operation == "pack":

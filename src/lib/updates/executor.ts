@@ -6,7 +6,7 @@ import { runProductionWordPress } from "./wordpress-production";
 import { DatabaseCheckError, projectDatabaseCheck } from "./database-check";
 import { maintainSharedLock } from "./shared-lock-update";
 import { readAutomaticControls } from "../automatic-control-storage";
-import { mkdtemp, writeFile, readFile, rm, mkdir } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rm, mkdir, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -56,8 +56,11 @@ import { normalizeImageDigest } from "../image-reference";
 
 type Progress = (stage: UpdateStage, message: string) => Promise<void>;
 const archiveScript = join(process.cwd(), "scripts", "update-archive.py");
-export async function extractArchive(archive: string, folder: string, github = false): Promise<string[]> {
-  return JSON.parse(await runCommand("python3", [archiveScript, github ? "extract-github" : "extract", archive, folder]));
+export async function extractArchive(archive: string, folder: string, github: boolean | "browser-test" = false): Promise<string[]> {
+  const mode = github === "browser-test" ? "extract-browser" : github ? "extract-github" : "extract";
+  return JSON.parse(await runCommand("python3", [archiveScript, mode, archive, folder], {
+    failureDiagnostic: lines => lines.map(l => /^ValueError: (Archive trop volumineuse|Les sources ne doivent pas contenir de secrets|Liens et fichiers spéciaux non autorisés|Chemin non autorisé dans les sources|Archive chiffrée ou dupliquée)$/.exec(l)?.[1]).find(Boolean),
+  }));
 }
 export async function publishGitVersions(repository: string, branch: string, expected: string, files: { path: string; content: string }[], transport: typeof fetch = fetch, alpineRepairs?: ReadonlyMap<string, AlpineRepair>, caddyChanges?: ReadonlyMap<string, CaddyChange>, staticRecipes?: ReadonlyMap<string, string>) {
   if (!files.length || files.some(file => !/(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|\.nvmrc|\.node-version|Dockerfile|railpack\.json)$/.test(file.path) || file.path.split("/").some(part => !part || part === "." || part === ".." || part === ".git") || /[\\\x00-\x1f]/.test(file.path))) throw new ApiError("La publication doit se limiter aux versions et aux fichiers de verrouillage.");
@@ -81,7 +84,7 @@ export async function publishGitVersions(repository: string, branch: string, exp
   await githubRequest(`/repos/${repository}/git/refs/heads/${encodeURIComponent(branch)}`, token, "PATCH", { sha: next.sha, force: false }, transport);
   return next.sha as string;
 }
-export async function downloadGitArchive(repository: string, sha: string, destination: string) {
+export async function downloadGitArchive(repository: string, sha: string, destination: string, purpose?: "browser-test") {
   const response = await fetch(`https://api.github.com/repos/${repository}/zipball/${sha}`, { headers: { Authorization: `Bearer ${githubUpdateToken(repository)}`, Accept: "application/vnd.github+json" }, redirect: "manual", signal: AbortSignal.timeout(30000) });
   const location = response.headers.get("location");
   if (response.status !== 302 || !location) throw new ApiError("Les sources GitHub n’ont pas pu être récupérées.", 502);
@@ -89,17 +92,22 @@ export async function downloadGitArchive(repository: string, sha: string, destin
   if (url.protocol !== "https:" || url.hostname !== "codeload.github.com" || url.username || url.password) throw new ApiError("Adresse d’archive GitHub inattendue.");
   const download = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(60000) });
   if (!download.ok || !download.body) throw new ApiError("Le téléchargement des sources a échoué.", 502);
-  const chunks: Uint8Array[] = [];
-  let size = 0;
+  const maximum = purpose === "browser-test" ? 256_000_000 : 20_000_000;
+  const file = await open(destination, "w", 0o600);
   const reader = download.body.getReader();
-  for (;;) {
-    const part = await reader.read();
-    if (part.done) break;
-    size += part.value.length;
-    if (size > 20_000_000) { await reader.cancel(); throw new ApiError("Sources limitées à 20 Mo compressés pour les mises à jour automatiques."); }
-    chunks.push(part.value);
+  let size = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.length;
+      if (size > maximum) throw new ApiError("Sources limitées à " + maximum / 1_000_000 + " Mo compressés pour cette opération.");
+      await file.writeFile(part.value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    await file.close();
   }
-  await writeFile(destination, Buffer.concat(chunks));
 }
 export async function checkNodeEndpoint(target: UpdateTarget, check = checkPublicSite) {
   if (workerTarget(target)) return;

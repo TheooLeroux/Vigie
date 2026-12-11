@@ -1,3 +1,4 @@
+import { readBrowserTestProof } from "./browser-test-storage";
 import { sourceBuildFailure } from "./dependency-build-error";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -250,6 +251,7 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
       versions: Object.fromEntries(active.changes.map(p => [p.name, p.to])),
       overrides: active.npmOverrides ?? {}, allowances: active.npmAllowances ?? [],
     } : undefined;
+    const browser = manager === "npm" && !source.archiveTree ? await readBrowserTestProof("vercel:" + key.connectionId + ":" + key.remoteId, scope.commit, scope.productionId) : undefined;
     const run: PreviewRun = { manager, nodeVersion: source.nodeVersion, archiveTree: source.archiveTree, runtimeProfile: source.runtimeProfile, previousLockDigest: active?.lockDigest, staticFramework, hostedRoutes, autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
     const db = await storage();
     const claimed = await db.prepare(`INSERT INTO vercel_preview_runs(connection_id,remote_id,project_id,request_id,active,data) VALUES(?,?,?,?,1,?)
@@ -264,7 +266,9 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
     }
     await runtimeCache()?.delete(idleKey).catch(() => {});
     let id: string;
-    try { id = await submitProductionBuild(scope, { ...source, productionPnpm }, bundle, requestId, api, undefined, plan, baseline, true); }
+    try {
+      id = await submitProductionBuild(scope, { ...source, productionPnpm }, bundle, requestId, api, undefined, plan, baseline, true, browser);
+    }
     catch (error) {
       if (error instanceof ApiError && [400, 401, 403, 404, 422, 429].includes(error.status))
         return save(key, run, { ...run, state: "failed", message: error.message });

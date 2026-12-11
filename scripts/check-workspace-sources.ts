@@ -73,11 +73,11 @@ async function main() {
       const rootManifest = files.has("package.json") ? JSON.parse(await content("package.json")) : {};
       const scripts = manifest.scripts || {};
       if (process.env.VIGIE_BROWSER_TESTS === "true") {
-        if (ids.length !== 1 || target.provider !== "vercel" || target.root ||
-            detail.vercel?.find(v => v.id === target.remoteId && v.connectionId === target.connectionId)?.production?.commit !== commit)
+        const active = detail.vercel?.find(v => v.id === target.remoteId && v.connectionId === target.connectionId)?.production;
+        if (ids.length !== 1 || target.provider !== "vercel" || target.root || active?.commit !== commit || !active?.id)
           throw new Error("Un seul projet Vercel à la racine et un commit de production confirmé sont requis.");
         const { checkBrowserCandidate } = await import("./check-browser-candidate");
-        await checkBrowserCandidate(target, commit);
+        await checkBrowserCandidate(target, commit, active.id);
         continue;
       }
       const buildFile = /^(?:node )((?:scripts\/)[\w-]+\.(?:mjs|cjs|js))$/.exec(scripts["vercel-build"] || "")?.[1];
