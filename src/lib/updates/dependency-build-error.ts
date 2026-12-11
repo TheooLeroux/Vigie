@@ -62,6 +62,9 @@ export function sourceBuildFailure(lines: string[]) {
 }
 
 export function dependencyBuildError(lines: string[]) {
+  if (lines.some(s => s.includes("Host system is missing dependencies to run browsers") || /error while loading shared libraries: lib[\\w.-]+\\.so/.test(s)) &&
+      lines.some(s => /browserType\\.launch|ms-playwright/.test(s)))
+    return "Le constructeur ne fournit pas les bibliothèques système requises par Playwright.";
   for (const raw of lines) {
     const line = raw.trim();
     if (line.length <= 512 && diagnostics.some(pattern => pattern.test(line))) return line;
