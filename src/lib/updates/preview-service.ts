@@ -9,7 +9,7 @@ import { ApiError } from "../api-error";
 import { readProjectObservationBatch } from "../project-observation-batch";
 import type { Project } from "../types";
 import { vercelState, withVercelCredentials } from "../vercel";
-import { confirmedSource, inspectDependencyBuild, productionPnpmVersion, submitProductionBuild, vercelPreviewApi } from "./preview-provider";
+import { configurationFailure, confirmedSource, inspectDependencyBuild, productionPnpmVersion, submitProductionBuild, vercelPreviewApi } from "./preview-provider";
 import { readAutomaticControls } from "../automatic-control-storage";
 import { qualifiedDependencies } from "./qualified-dependencies";
 import { inspectArchive, recordArchive } from "./vercel-archive-source";
@@ -98,15 +98,20 @@ async function save(key: Key, before: PreviewRun, after: PreviewRun) {
 export async function qualifySavedSourceFailure(key: Key) {
   const run = await current(key);
   if (run?.state !== "failed" || run.environment !== "production" || !run.deploymentId || run.sourceIncompatible ||
-      run.message !== "Échec du build sans régression attribuable à une seule dépendance directe.") return run;
+      !(run.message === "Échec du build sans régression attribuable à une seule dépendance directe." ||
+        run.message === "Le build ne confirme pas le verrou npm validé." || /^Node \d+\.\d+\.\d+ ne respecte pas la contrainte du projet\./.test(run.message))) return run;
   const id = run.deploymentId;
   return withVercelCredentials(key.connectionId, async (token, team) => {
     const api = vercelPreviewApi(token, team);
     const d = await api("/v13/deployments/" + id);
-    if (d.id !== id || d.projectId !== key.remoteId || d.readyState !== "ERROR" || d.target !== "production" ||
+    if (d.id !== id || d.projectId !== key.remoteId || !["READY", "ERROR"].includes(d.readyState) || d.meta?.vigieDependencyMode !== "npm" || d.target !== "production" ||
         d.gitSource?.sha !== run.commit || d.meta?.vigieRequest !== run.requestId || d.meta?.vigieBaseline !== run.productionId) return run;
     const events = await api("/v3/deployments/" + id + "/events?limit=1000&direction=backward");
-    const message = Array.isArray(events) && sourceBuildFailure(events.flatMap(e => String(e?.text ?? e?.payload?.text ?? "").split(/\r?\n/)));
+    if (!Array.isArray(events)) return run;
+    const lines = events.flatMap(e => String(e?.text ?? e?.payload?.text ?? "").split(/\r?\n/).map(s => s.trim()));
+    const configuration = configurationFailure(run, d, lines);
+    if (configuration) return save(key, run, { ...run, sourceIncompatible: true, configurationIncompatible: true, message: configuration });
+    const message = d.readyState === "ERROR" && sourceBuildFailure(lines);
     return message ? save(key, run, { ...run, sourceIncompatible: true, message }) : run;
   });
 }
@@ -190,7 +195,7 @@ export async function hostedDependencyPreflight(key: Key) {
     .find(t => t.connectionId === key.connectionId && t.remoteId === key.remoteId);
   if (!target || target.reason) throw new ApiError(target?.reason || "Ce service ne propose pas de mise à jour Node.", 409);
   const remote = observation!.detail.vercel!.find(p => p.id === key.remoteId && p.connectionId === key.connectionId)!;
-  const blocked = sourceBlock(await current(key), remote.production?.commit);
+  const blocked = sourceBlock(await current(key), remote.production?.commit, remote.production?.id);
   if (blocked) throw new ApiError(blocked, 409);
   const service = observation!.updates!.targets.find(t => t.connectionId === key.connectionId && t.remoteId === key.remoteId)!;
   const control = (await readAutomaticControls([service.id])).get(service.id);

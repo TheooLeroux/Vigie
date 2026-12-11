@@ -3,12 +3,30 @@ import assert from "node:assert/strict";
 import { qualifiedDependencies } from "../src/lib/updates/qualified-dependencies";
 import { hostedCraRoutes } from "../src/lib/updates/hosted-cra-output";
 import { pnpmVersion } from "../scripts/pnpm-dependency-build";
-import { productionPnpmVersion } from "../src/lib/updates/preview-provider";
+import { configurationFailure, productionPnpmVersion } from "../src/lib/updates/preview-provider";
 import { checkHostedLockSources } from "../scripts/vercel-dependency-lock";
 import { sourceBlock, type PreviewRun } from "../src/lib/updates/preview-targets";
 import { projectUpdateActions } from "../src/lib/updates/project-actions";
 import { sourceBuildFailure, railwayPnpmError } from "../src/lib/updates/dependency-build-error";
 import { observedPnpmNode } from "../src/lib/updates/railway-pnpm";
+
+test("un conflit de configuration exige deux preuves et se libère après redéploiement", () => {
+  const run = {environment: "production", state: "failed", autoPromote: true, nodeVersion: "24.x", commit: "a", productionId: "old"} as PreviewRun;
+  const detail = {readyState: "ERROR", projectSettings: {nodeVersion: "26.x"}};
+  const lines = ["Node 26.15.0 ne respecte pas la contrainte du projet. Une migration Node distincte est nécessaire."];
+  assert.match(configurationFailure(run, detail, lines)!, /Node 26.*Node 24/);
+  assert.equal(configurationFailure(run, detail, []), undefined);
+  assert.equal(configurationFailure(run, {...detail, projectSettings:{nodeVersion:"24.x"}}, lines), undefined);
+  const staged = {readyState: "READY", readySubstate: "STAGED", projectSettings: {buildCommand: "npm run build"}};
+  const receipt = ["> app@1.2.3 build"];
+  assert.match(configurationFailure(run, staged, receipt)!, /reçu de validation/);
+  assert.equal(configurationFailure(run, staged, [...receipt, "VIGIE_NPM_OK"]), undefined);
+  assert.equal(configurationFailure({...run, environment:"preview"}, staged, receipt), undefined);
+  const blocked = {...run, sourceIncompatible: true, configurationIncompatible: true, message:"bloquée"};
+  assert.equal(sourceBlock(blocked, "a", "old"), "bloquée");
+  assert.equal(sourceBlock(blocked, "a", "new"), undefined);
+  assert.equal(sourceBlock({...blocked, configurationIncompatible:false}, "a", "new"), "bloquée");
+});
 
 test("Railpack reprend la version Node attestée par tous les processus et réplicas", () => {
   const a = { id: "a", node: "22.14.0", running: ["22.14.0"] };

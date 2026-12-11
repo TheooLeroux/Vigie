@@ -17,6 +17,7 @@ export type PreviewRun = {
   lockDigest?: string;
   previousLockDigest?: string;
   sourceIncompatible?: boolean;
+  configurationIncompatible?: boolean;
   databaseChecks?: import("./types").UpdateCheck[];
   manager?: "npm" | "pnpm";
   nodeVersion?: string;
@@ -34,9 +35,9 @@ export type PreviewTarget = {
   remoteId: string; connectionId: string; name: string; reason: string; run?: PreviewRun;
 };
 
-export function sourceBlock(run: PreviewRun | undefined, commit?: string | null) {
+export function sourceBlock(run: PreviewRun | undefined, commit?: string | null, deploymentId?: string | null) {
   return run?.environment === "production" && run.state === "failed" && run.sourceIncompatible &&
-    (!commit || commit === run.commit) ? run.message : undefined;
+    (!commit || commit === run.commit) && (!run.configurationIncompatible || !deploymentId || deploymentId === run.productionId) ? run.message : undefined;
 }
 
 export function applySourceBlocks(targets: UpdateState["targets"], remotes: readonly VercelProjectView[], saved: { connection_id: string; remote_id: string; data: string }[]) {
@@ -45,7 +46,7 @@ export function applySourceBlocks(targets: UpdateState["targets"], remotes: read
     const row = saved.find(s => s.connection_id === target.connectionId && s.remote_id === target.remoteId);
     if (!row) continue;
     const remote = remotes.find(r => r.connectionId === target.connectionId && r.id === target.remoteId);
-    const reason = sourceBlock(JSON.parse(row.data), remote?.production?.commit);
+    const reason = sourceBlock(JSON.parse(row.data), remote?.production?.commit, remote?.production?.id);
     if (reason) { target.sourceBlock = reason; target.unavailable = reason; }
   }
 }
