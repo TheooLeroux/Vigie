@@ -1,3 +1,4 @@
+import { projectUpdates } from "../src/lib/updates/service";
 import { reconcileDependencyBuilds } from "../src/lib/updates/preview-service";
 import { claimWatchAlerts } from "../src/lib/watch-alerts";
 import { authFixture } from "./auth-fixture";
@@ -55,6 +56,8 @@ test("Le tableau lance une seule mise à jour en production et retrouve le résu
     const summaries = await (await call(["project-summaries"], {ids:[projectId]})).json();
     assert.equal(summaries[projectId].previews[0].run.state, "ready");
     assert.equal(summaries[projectId].previews[0].run.deploymentId, "dpl_Preview");
+    const detailState = await projectUpdates(projectId);
+    assert.deepEqual(detailState.previews, summaries[projectId].previews);
     assert.equal(submissions, 1);
     currentId = productionId;
     rejectCreation = true;

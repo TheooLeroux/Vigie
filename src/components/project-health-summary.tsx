@@ -1,5 +1,4 @@
 "use client";
-import type { Ref } from "react";
 import { projectHealth } from "@/lib/project-health";
 import { projectObservations } from "@/lib/observation-freshness";
 import { productionTargetHeld } from "@/lib/production-observation";
@@ -11,9 +10,9 @@ import { MaintenanceDetails } from "./project-updates";
 
 type ProjectHealthProps = { detail: ProjectDetail; updates?: UpdateState | null };
 
-export function ProjectHealthSummary({ detail, updates, updatesUnavailable = false, updateActionRef }: ProjectHealthProps & { updatesUnavailable?: boolean; updateActionRef?: Ref<HTMLDivElement> }) {
+export function ProjectHealthSummary({ detail, updates, updatesUnavailable = false }: ProjectHealthProps & { updatesUnavailable?: boolean }) {
   return <section className="project-health-summary" aria-label="Failles du projet" aria-live="polite">
-    <ProjectSecurityPanel detail={detail} updates={updates} health={projectHealth(detail, updates)} unavailable={updatesUnavailable} updateActionRef={updateActionRef} />
+    <ProjectSecurityPanel detail={detail} updates={updates} health={projectHealth(detail, updates)} unavailable={updatesUnavailable} />
   </section>;
 }
 

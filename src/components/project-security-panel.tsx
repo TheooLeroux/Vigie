@@ -1,4 +1,3 @@
-import type { Ref } from "react";
 import { Box, CircleAlert, CircleHelp, FileCode, ShieldAlert, ShieldCheck } from "lucide-react";
 import { projectRemediation, type RemediationReason } from "@/lib/project-remediation";
 import { coverageLabels, projectSecurity, type ProjectVulnerability, type ServiceCoverage } from "@/lib/project-security";
@@ -139,7 +138,7 @@ function Findings({ items, explain, services = [], databases, loading = false }:
   </div>;
 }
 
-export function ProjectSecurityPanel({ detail, updates, health, unavailable = false, updateActionRef }: { detail: ProjectDetail; updates?: UpdateState | null; health: ProjectHealth; unavailable?: boolean; updateActionRef?: Ref<HTMLDivElement> }) {
+export function ProjectSecurityPanel({ detail, updates, health, unavailable = false }: { detail: ProjectDetail; updates?: UpdateState | null; health: ProjectHealth; unavailable?: boolean }) {
   const security = projectSecurity(detail, updates, health);
   const explain = projectRemediation(detail, updates);
   const historical = security.lastKnown;
@@ -163,7 +162,6 @@ export function ProjectSecurityPanel({ detail, updates, health, unavailable = fa
       <div className="security-panel-actions">
         {staticOnly ? <span className="badge sage">Fichiers servis vérifiés</span> : <>
           <div className="security-coverage-summary"><span className={`badge ${security.known ? "sage" : "neutral"}`}>{loading ? "Chargement des contrôles" : security.label}</span><small>{security.coveredServices}/{security.totalServices} service(s) au périmètre couvert</small></div>
-          {updateActionRef && <div className="security-update-action" ref={updateActionRef} />}
         </>}
       </div>
     </div>

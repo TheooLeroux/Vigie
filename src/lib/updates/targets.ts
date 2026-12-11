@@ -28,10 +28,15 @@ export function updateScope(target: UpdateTarget) {
   return target.mode === "git" ? `git:${target.repository!.toLowerCase()}` : `${target.provider}:${target.connectionId}:${target.remoteId}:${target.environmentId || ""}`;
 }
 export async function updateTargets(projectId: string, railwaySnapshot?: ReturnType<typeof railwayTrackingState>): Promise<UpdateTarget[]> {
+  return (await projectTargetSnapshot(projectId, railwaySnapshot)).targets;
+}
+
+export async function projectTargetSnapshot(projectId: string, railwaySnapshot?: ReturnType<typeof railwayTrackingState>) {
   const project = await requireProject(projectId, "live");
   const [vercel, railway, hosting, routing] = await Promise.all([vercelState(), railwaySnapshot ?? railwayTrackingState({ projectIds: [projectId] }), projectHostingInstallations(projectId), readProjectRouting(projectId, project.url)]);
-  const prepared = await prepareUpdateTargets({ project, vercel: vercel.projects.filter(item => item.projectId === projectId), railway: railway.projects.filter(item => item.projectId === projectId), hosting, routing });
-  return prepared.qualify(await readAutomaticControls(prepared.ids), vercel.projects);
+  const detail = { project, vercel: vercel.projects.filter(item => item.projectId === projectId), railway: railway.projects.filter(item => item.projectId === projectId), hosting, routing };
+  const prepared = await prepareUpdateTargets(detail);
+  return { detail, targets: prepared.qualify(await readAutomaticControls(prepared.ids), vercel.projects) };
 }
 
 export async function prepareUpdateTargets({ project, vercel = [], railway = [], hosting = [], routing }: ProjectObservationDetail, configuredTargets?: ReadonlySet<string>) {

@@ -107,6 +107,7 @@ export type UpdateRun = {
   excludedTargets?: { targetId: string; name: string; reason: string }[];
 };
 export type UpdateState = {
+  previews?: import("./preview-targets").PreviewTarget[];
   blockedTargetIds?: string[];
   pendingRuns?: Pick<UpdateRun, "id" | "stage" | "updatedAt" | "message">[];
   railpackImageReports?: import("./railpack-image-report").RailpackImageReport[];

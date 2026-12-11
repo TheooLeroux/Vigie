@@ -1,6 +1,7 @@
 import { controlInterval, controlSource } from "./automatic-control-state";
 import type { ProjectVulnerability } from "./project-security";
 import type { ProjectDetail } from "./types";
+import { projectUpdateActions } from "./updates/project-actions";
 import { currentAssessmentEvidence } from "./updates/assessment";
 import { remainingNpmFindings, type SecurityFinding, type UpdateResult, type UpdateState } from "./updates/types";
 import { wordpressSecurityVersions } from "./updates/wordpress-security-key";
@@ -15,6 +16,7 @@ function blockedCandidateChecks(result: UpdateResult) {
 export function projectRemediation(detail: ProjectDetail, state?: UpdateState | null, now = Date.now()) {
   const assessments = new Map(currentAssessmentEvidence(detail, state, now).map(result => [result.targetId, result]));
   const targets = new Map(state?.targets.map(target => [target.id, target]));
+  const { reasons } = projectUpdateActions(state ?? null);
   const observations = new Map(state?.currentSecurity?.map(observation => [observation.targetId, observation]));
   const latest = state?.runs[0];
   const rejected = new Map<string, ReturnType<typeof blockedCandidateChecks>>();
@@ -83,7 +85,8 @@ export function projectRemediation(detail: ProjectDetail, state?: UpdateState | 
       if (blocker) return { label: "La version proposée contient encore cette faille. Son installation a été bloquée.", detail: blocker.explanation };
     }
 
-    if (target?.unavailable) return { label: "Mise à jour automatique indisponible", detail: target.unavailable };
+    if (target && !reasons.has(target.id)) return;
+    if (target?.unavailable) return { label: "Mise à jour automatique indisponible", detail: reasons.get(target.id) };
     if (state && !state.enabled && state.disabledReason) {
       return { label: "Maintenance automatique désactivée", detail: state.disabledReason };
     }
