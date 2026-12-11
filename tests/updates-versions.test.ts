@@ -116,6 +116,9 @@ test("Un build hébergé conserve uniquement les types de développement verroui
   for (const section of ["dependencies", "optionalDependencies", "peerDependencies"]) {
     await assert.rejects(compatibleVersions({ ...manifest, [section]: manifest.devDependencies }, runtime, transport, {}, {}, limits));
   }
+  const direct = { dependencies: manifest.devDependencies };
+  assert.equal((await compatibleVersions(direct, runtime, transport, {}, {}, { ...limits, verifiedNodeTypesTarball: true })).versions[name], locked);
+  await assert.rejects(compatibleVersions(direct, runtime, transport, {}, {}, { ...limits, verifiedNodeTypesTarball: true, screen: async () => new Set() }));
   await assert.rejects(compatibleVersions(manifest, runtime, transport, {}, {}, { ...limits, screen: async () => new Set() }));
 });
 

@@ -29,6 +29,7 @@ type State = {
   locked: Record<string, string>;
   limits: Record<string, string[]>;
   held: string[];
+  verifiedNodeTypesTarball?: boolean;
   preferredRanges?: Record<string, string>;
   attempts: string[];
   pinned?: HostedNpmPlan;
@@ -49,7 +50,8 @@ async function prepare(state: State) {
         platform: { os: process.platform, cpu: process.arch, libc: "glibc" },
         screen: (items) => checkPackageVersions(items),
         recoverPrereleaseTag: true,
-        retainLockedDeprecated: new Set(state.held),
+        retainLockedDeprecated: new Set(state.preferredRanges ? Object.keys(locked) : state.held),
+        verifiedNodeTypesTarball: state.verifiedNodeTypesTarball,
       });
     } catch (error) {
       if (!(error instanceof CompatibilitySelectionError)) throw error;
@@ -317,7 +319,10 @@ async function run() {
       throw new Error("Déclaration ou version directe non qualifiée : " + name);
     lockedVersions[name] = version;
   }
+  const nodeTypes = lock.packages["node_modules/@types/node"];
   const state: State = {
+    verifiedNodeTypesTarball: !!nodeTypes && nodeTypes.resolved === "https://registry.npmjs.org/@types/node/-/node-" + nodeTypes.version + ".tgz" &&
+      /^sha512-[A-Za-z0-9+/]+=*$/.test(nodeTypes.integrity ?? "") && (!nodeTypes.name || nodeTypes.name === "@types/node"),
     sha: process.env.VIGIE_SOURCE_SHA!,
     manifest,
     originalManifest: readFileSync("package.json", "utf8"),
