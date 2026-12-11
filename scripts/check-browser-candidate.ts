@@ -64,10 +64,12 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
     await downloadGitArchive(target.repository!,commit,archive,"browser-test");
     const names = await extractArchive(archive,source,"browser-test");
     if (!names.includes("package-lock.json") || names.includes("npm-shrinkwrap.json")) throw new Error("Verrou npm du projet requis.");
-    const initial = JSON.parse(await readFileChecked(join(source,"package.json")));
+    const originalManifest = await readFileChecked(join(source,"package.json"));
+    const initial = JSON.parse(originalManifest);
     if (initial.workspaces || !invokesPlaywright(initial.scripts || {}) || typeof initial.scripts?.test !== "string")
       throw new Error("Suite Playwright à la racine non confirmée.");
-    const lock = JSON.parse(await readFileChecked(join(source,"package-lock.json")));
+    const originalLock = await readFileChecked(join(source,"package-lock.json"));
+    const lock = JSON.parse(originalLock);
     checkHostedLockSources(lock.packages);
     await writeFile(worker,gunzipSync(Buffer.from(await dependencyBundle(),"base64")));
     const uid = String(process.getuid!()) + ":" + String(process.getgid!());
@@ -122,7 +124,7 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
       if (phase==="candidate" && result.passed) {
         if (!result.details.counts.some(count => /^[1-9]\d* passed$/.test(count))) throw new Error("Aucun test navigateur réussi dans le résultat.");
         await saveBrowserTestProof(target.id,{commit,production,node:runtime,
-          manifest:digest(manifest),lock:digest(locked),checkedAt:Date.now()});
+          manifest:digest(manifest),lock:digest(locked),checkedAt:Date.now()},{lock:locked,originalManifest,originalLock});
         return;
       }
       if (phase==="baseline") throw new Error(result.passed ? "Les tests du candidat échouent alors que le verrou de production passe." : "Les tests échouent également sur le verrou de production.");

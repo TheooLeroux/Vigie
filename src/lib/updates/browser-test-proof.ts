@@ -5,6 +5,7 @@ export type BrowserTestProof = {
   manifest: string;
   lock: string;
   checkedAt: number;
+  testedLock?: { access:string; originalManifest:string; originalLock:string };
 };
 
 export function matchesBrowserProof(proof: BrowserTestProof | undefined, source: {

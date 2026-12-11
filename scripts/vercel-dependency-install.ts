@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { satisfies, validRange } from "semver";
@@ -172,6 +173,47 @@ function verifyFiles(file: string, c: Candidate) {
   }
 }
 
+// npm may resolve different transitive trees on two Linux images. Publish only
+// the exact bytes tested, after revalidating the source, install and advisories.
+async function installTestedLock(state: State) {
+  if (!process.env.VIGIE_BROWSER_TEST_PROOF || !state.candidate) return;
+  const proof: BrowserTestProof = JSON.parse(process.env.VIGIE_BROWSER_TEST_PROOF);
+  const transfer = proof.testedLock;
+  if (!transfer || state.candidate.lockHash === proof.lock) return;
+  const inputs = {commit:state.sha, production:process.env.VIGIE_PRODUCTION_BASE || "", node:process.versions.node,
+    manifest:digest(readFileSync("package.json","utf8")), lock:proof.lock};
+  if (!matchesBrowserProof(proof,inputs) || !/^[a-f0-9]{64}$/.test(transfer.access) ||
+      digest(state.originalLock)!==transfer.originalLock || digest(state.originalManifest)!==transfer.originalManifest)
+    throw new Error("La source du verrou testé diffère du candidat Vercel.");
+  const response = await fetch("https://vigie-azure.vercel.app/api/maintenance/tested-lock", {
+    headers:{authorization:"Bearer "+transfer.access},redirect:"error",signal:AbortSignal.timeout(30_000),
+  });
+  const reader = response.body?.getReader();
+  if (!response.ok || !reader) throw new Error("Le verrou testé est indisponible.");
+  const chunks:Uint8Array[]=[]; let size=0;
+  try {
+    for (;;) {
+      const {done,value}=await reader.read();
+      if (done) break;
+      size+=value.length;
+      if (size>2_000_000) throw new Error("Verrou testé trop volumineux.");
+      chunks.push(value);
+    }
+  } finally { await reader.cancel(); }
+  const lock=gunzipSync(Buffer.concat(chunks),{maxOutputLength:20_000_000}).toString("utf8");
+  if (digest(lock)!==proof.lock) throw new Error("Empreinte du verrou testé invalide.");
+  const packages=JSON.parse(lock).packages;
+  checkHostedLockSources(packages);
+  if (!Object.entries(state.candidate.versions).every(([name,v]) => packages["node_modules/"+name]?.version===v))
+    throw new Error("Le verrou testé change les versions directes sélectionnées.");
+  writeFileSync(state.file,lock);
+  verifyRecoveryAudit(state.file,state.originalManifest,state.originalLock);
+  npm(["ci","--no-audit",...strict]);
+  verifyInstalledTree();
+  state.candidate.lockHash=proof.lock;
+  verifyFiles(state.file,state.candidate);
+}
+
 function externallyTested(file: string, cwd: string) {
   const proof: BrowserTestProof | undefined = process.env.VIGIE_BROWSER_TEST_PROOF ? JSON.parse(process.env.VIGIE_BROWSER_TEST_PROOF) : undefined;
   if (!proof && !existsSync(join(cwd,"node_modules/playwright/cli.js"))) return false;
@@ -184,6 +226,8 @@ function externallyTested(file: string, cwd: string) {
 
 function applicationBuild(manifest: State["manifest"], cwd: string, file: string) {
   const alreadyTested = externallyTested(file,cwd);
+  if (!alreadyTested && process.env.VIGIE_BROWSER_TEST_PROOF && invokesPlaywright(manifest.scripts || {}))
+    throw new Error("Ce candidat diffère de la version validée par les tests navigateur isolés.");
   if (process.env.VIGIE_BUILD_SCRIPT && !manifest.scripts?.[process.env.VIGIE_BUILD_SCRIPT]) throw new Error("Script de production absent du manifeste.");
   if (!alreadyTested && invokesPlaywright(manifest.scripts || {}) && existsSync(join(cwd, "node_modules/playwright/cli.js"))) {
     const install = spawnSync(process.execPath, ["node_modules/playwright/cli.js", "install"], {
@@ -464,6 +508,7 @@ async function run() {
       }
     }
   }
+  if (!isolated) await installTestedLock(state);
   writeFileSync(saved, JSON.stringify(state), { mode: 0o600 });
 }
 withPlanningSession(run).catch((error) => {

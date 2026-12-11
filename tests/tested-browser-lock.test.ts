@@ -1,0 +1,33 @@
+import "./auth-fixture";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { gunzipSync } from "node:zlib";
+import { GET } from "../src/app/api/maintenance/tested-lock/route";
+import { readBrowserTestProof, saveBrowserTestProof } from "../src/lib/updates/browser-test-storage";
+import { hostingStorage } from "../src/lib/hosting-storage";
+
+test("Seul le porteur du droit temporaire reçoit les octets exacts du verrou testé", async () => {
+  process.env.VIGIE_CONNECTOR_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+  const lock=JSON.stringify({name:"fixture",lockfileVersion:3,packages:{}})+"\n";
+  const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
+  const target="vercel:test:"+randomBytes(8).toString("hex");
+  const proof={commit:"a".repeat(40),production:"dpl_ab12",node:"24.24.0",manifest:hash("{}"),lock:hash(lock),checkedAt:Date.now()};
+  const files={lock,originalManifest:"{}",originalLock:"{}"};
+  await assert.rejects(saveBrowserTestProof(target,proof,{...files,lock:"autre"}),/non confirmé/);
+  await saveBrowserTestProof(target,proof,files);
+  const saved=await readBrowserTestProof(target,proof.commit,proof.production);
+  assert.equal(await readBrowserTestProof(target,proof.commit,"dpl_other"),undefined);
+  assert.equal(saved?.testedLock?.originalLock,hash("{}"));
+  const access=saved!.testedLock!.access;
+  const call=(value:string)=>GET(new Request("https://vigie.example/api/maintenance/tested-lock",{headers:{authorization:"Bearer "+value}}));
+  assert.equal((await call("")).status,404);
+  assert.equal((await call("0".repeat(64))).status,404);
+  const response=await call(access);
+  assert.equal(response.status,200);
+  assert.match(response.headers.get("cache-control")!,/no-store/);
+  assert.equal(gunzipSync(Buffer.from(await response.arrayBuffer())).toString("utf8"),lock);
+  const db=await hostingStorage();
+  await db.prepare("UPDATE wordpress_catalog SET expires_at=? WHERE cache_key=?").run("2000-01-01","updates:tested-lock:v1:"+hash(access));
+  assert.equal((await call(access)).status,404);
+});
