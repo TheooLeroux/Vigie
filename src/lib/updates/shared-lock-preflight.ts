@@ -1,12 +1,28 @@
+import { ApiError } from "../api-error";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { satisfies, valid } from "semver";
 import { deploymentEvidence } from "../connectors/railway-evidence";
 import type { UpdateTarget } from "./types";
-import { providerPreflight, readRailwayInstance, vercelUpdateRequest } from "./providers";
+import { providerPreflight, readRailwayInstance, verifyRailwayBuilder, vercelUpdateRequest } from "./providers";
+import { readInstalledBuildLog } from "./vercel-installed-build-log";
 import { repositoryAllowed } from "./github";
 import { activeNpmReleaseSource } from "./npm-release-source";
 import { inspectSharedLock, lockNameFor, workspacePath, type SharedLock } from "./shared-lock";
+
+export function workspaceBuildNode(events: unknown, projectId: string, deploymentId: string, commit: string, line: string, archiveInstallCommand?: string) {
+  let node: string | undefined;
+  try {
+    node = readInstalledBuildLog(events, { projectId, deploymentId, commit }, "production").manifest.nodeVersion;
+  } catch {
+    // Archives created by Vigie record the exact build runtime in the install command.
+    const expected = /^node -e 'if \(process\.versions\.node !== "(\d+\.\d+\.\d+)"\) process\.exit\(1\)' && /.exec(archiveInstallCommand || "");
+    if (expected) node = expected[1];
+  }
+  if (!node || !valid(node) || !satisfies(node, line))
+    throw new ApiError("Hébergement · Version exacte de Node absente du build Vercel actif. Vérifiez son inventaire avant les tests du workspace.",409);
+  return node;
+}
 
 export async function sharedLockHost(target: UpdateTarget, commit: string, previousArchive?: string) {
   if (!target.configured || !target.repository || !repositoryAllowed(target.repository) || !/^[a-f0-9]{40}$/.test(commit))
@@ -21,9 +37,11 @@ export async function sharedLockHost(target: UpdateTarget, commit: string, previ
         target.root || instance.builder !== "RAILPACK" || instance.activeDeployments.length !== 1 || active.status !== "SUCCESS" ||
         (previousArchive ? active.id !== previousArchive : evidence?.commit !== commit))
       throw new Error("Le service Railway et ses commandes ne confirment pas le membre pnpm déployé.");
+    verifyRailwayBuilder(instance.builder,active.meta?.serviceManifest?.build?.builder,false);
     const node = evidence?.packages.find(p => p.name === "node")?.version;
     if (await providerPreflight(target, node ?? "", undefined, undefined, previousArchive) !== active.id) throw new Error("Production Railway modifiée.");
-    return { manager: "pnpm" as const, selector: name, node: valid(node) || process.versions.node, deployment: String(active.id) };
+    if (!valid(node)) throw new ApiError("Hébergement · Version exacte de Node absente du déploiement Railway. Actualisez le relevé du workspace avant les tests.",409);
+    return { manager: "pnpm" as const, selector: name, node: valid(node)!, deployment: String(active.id) };
   }
   if (target.provider !== "vercel" || !workspacePath(target.root)) throw new Error("Racine Vercel du membre npm non reconnue.");
   const project = await vercelUpdateRequest(target, "/v9/projects/" + target.remoteId);
@@ -40,8 +58,10 @@ export async function sharedLockHost(target: UpdateTarget, commit: string, previ
       project.buildCommand || base.projectSettings?.buildCommand || project.outputDirectory || project.commandForIgnoringBuildStep ||
       project.latestDeployments?.some((d: any) => d.target === "production" && ["INITIALIZING","BUILDING","QUEUED"].includes(d.readyState)))
     throw new Error("La source, la racine ou la commande npm de la production Vercel a changé.");
-  if (!satisfies(process.versions.node, project.nodeVersion || "")) throw new Error("La version Node du runner ne correspond pas au projet Vercel.");
-  return { manager: "npm" as const, selector: target.root, node: process.versions.node, deployment: String(production) };
+  const events = await vercelUpdateRequest(target, "/v3/deployments/" + production + "/events?limit=1000&direction=backward");
+  const archiveCommand = previousArchive && base.meta?.vigieUpdate ? base.projectSettings?.installCommand : undefined;
+  const node = workspaceBuildNode(events, target.remoteId, production, commit, project.nodeVersion || "", archiveCommand);
+  return { manager: "npm" as const, selector: target.root, node, deployment: String(production) };
 }
 
 export async function readSharedSource(target: UpdateTarget, commit: string, work: string) {

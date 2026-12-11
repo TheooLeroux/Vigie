@@ -25,7 +25,7 @@ test("Arrêt : raison, paquet et correctif non référencé visibles sans annonc
   const html = renderToStaticMarkup(createElement(UpdateProgress,{run}));
   assert.match(html,/Mise à jour arrêtée/);
   assert.match(html,/limite de six propositions/);
-  assert.match(html,/Aucune nouvelle version n’a été publiée/);
+  assert.match(html,/Aucune publication confirmée/);
   assert.match(html,/library 1.0.0/);
   assert.match(html,/Aucun correctif référencé dans ce rapport/);
   assert.doesNotMatch(html,/Recherche d’une autre|absence de solution démontrée/);
@@ -41,7 +41,7 @@ test("Arrêt : conserver la cause de validation et ne pas recycler une alerte d�
   const html=renderToStaticMarkup(createElement(UpdateProgress,{run}));
   assert.match(html,/état à vérifier/);
   assert.match(html,/opérations ont déjà pu être exécutées/);
-  assert.doesNotMatch(html,/Aucune nouvelle version n’a été publiée/);
+  assert.doesNotMatch(html,/Aucune publication confirmée/);
 });
 
 test("Arrêt : distinguer l’image bloquante des alertes d’inventaire et des réserves", () => {

@@ -10,6 +10,7 @@ const diagnostics = [
   /^La construction de l’application a dépassé cinq minutes\.$/,
   /^Le contrôle TypeScript a dépassé le délai de dix minutes\.$/,
   /^Installation des navigateurs Playwright impossible sur le constructeur\.$/,
+  /^La version Node du constructeur a changé depuis les tests navigateur\.$/,
   /^Ce candidat diffère de la version validée par les tests navigateur isolés\.$/,
   /^Le constructeur ne fournit pas les bibliothèques système requises par Playwright\.$/,
   /^Rapport d’audit pnpm incomplet\.$/,
@@ -29,6 +30,7 @@ const diagnostics = [
 export function sourceBuildFailure(lines: string[]) {
   const clean = lines.map(line => line.replace(/\u001b\[[0-9;]*m/g, "").trim());
   const projectFailures = [
+    /^Le verrou d’origine échoue au contrôle TypeScript\. Reprise interrompue\.$/,
     new RegExp("^Mise à jour bloquée\\. La plage [0-9xXvV.*^~<>=| +\\-]{1,100} de " + name + " ne propose aucune version stable sans alerte à partir du verrou\\. Alignez " + name + " pour migrer ce paquet\\.$"),
     new RegExp("^Mise à jour bloquée\\. Le verrou du projet fixe " + name + " \\d+\\.\\d+\\.\\d+, incompatible avec la contrainte [0-9xXvV.*^~<>=| +\\-]{1,150}\\.$"),
     new RegExp("^Mise à jour bloquée\\. Le verrou d’origine installe une version incompatible de " + name + "\\.$"),
@@ -62,7 +64,13 @@ export function sourceBuildFailure(lines: string[]) {
   }
 }
 
-export function dependencyBuildError(lines: string[]) {
+const stageMarker = /^VIGIE_STEP (?:installation|typecheck|tests|compilation|audit|verrou initial)$/;
+function terminalStage(lines: string[]) {
+  const end = lines.findIndex(line => stageMarker.test(line.trim()));
+  return end < 0 ? lines : lines.slice(0, end);
+}
+export function dependencyBuildError(events: string[]) {
+  const lines = terminalStage(events);
   if (lines.some(s => s.includes("Host system is missing dependencies to run browsers") || /error while loading shared libraries: lib[\\w.-]+\\.so/.test(s)) &&
       lines.some(s => /browserType\\.launch|ms-playwright/.test(s)))
     return "Le constructeur ne fournit pas les bibliothèques système requises par Playwright.";
@@ -81,4 +89,28 @@ export function railwayPnpmError(lines: string[], output: string) {
   const tail = output.slice(last + marker.length).slice(-16_384);
   const code = /\b(ERR_PNPM_[A-Z_]{1,60}|TS\d{4,5})\b/.exec(tail)?.[1];
   return code ? message + " (" + code + ")." : message;
+}
+
+// Events arrive newest first. Show only known phase names and error codes;
+// dependency scripts can print credentials or arbitrary application output.
+export function buildStopDiagnostic(lines: string[], state: string, hasJournal: boolean) {
+  if (state === "BLOCKED") return "Hébergement · Vercel a bloqué le candidat. Vérifiez la protection et les autorisations du déploiement.";
+  if (state === "CANCELED" || state === "DELETED") return "Hébergement · Le candidat a été annulé ou retiré. Vérifiez son historique chez Vercel.";
+  const clean = lines.map(s => s.trim());
+  const known = dependencyBuildError(clean);
+  if (known === "Le verrou d’origine échoue au contrôle TypeScript. Reprise interrompue.")
+    return "Projet · Le contrôle TypeScript échoue aussi avec le verrou initial. Corrigez la révision de référence.";
+  if (known && /Playwright|navigateur|version Node du constructeur/.test(known))
+    return "Vigie · Vérification de l’environnement navigateur. Comparez le runtime et les empreintes du candidat avec la preuve isolée.";
+  const original = clean.includes("VIGIE_BASELINE installation passed") ? " Le verrou initial passe l’installation stricte." :
+    clean.includes("VIGIE_BASELINE installation unknown") ? " L’installation du verrou initial reste à confirmer." :
+    clean.includes("Vigie TypeScript du verrou initial confirmé") ? " Le verrou initial passe TypeScript." : "";
+  const marker = clean.find(s => stageMarker.test(s));
+  const recent = terminalStage(clean);
+  const code = recent.map(line => /^(?:npm (?:error|ERR!) code |\s*)(ERESOLVE|EBADENGINE|EAI_AGAIN|ENETUNREACH|ETIMEDOUT|ENOSPC)\b/i.exec(line)?.[1]?.toUpperCase()).find(Boolean);
+  const phase = marker?.slice(11) || (code ? "installation" : "construction");
+  if (code && ["EAI_AGAIN","ENETUNREACH","ETIMEDOUT","ENOSPC"].includes(code))
+    return "Hébergement · "+phase+" ("+code+"). Vérifiez les ressources et le réseau du constructeur.";
+  if (code) return "Vigie · "+phase+" ("+code+")."+(original || " Comparez le verrou initial et le candidat avant d’attribuer l’erreur au projet.");
+  return "Vigie · Étape "+phase+"."+original+" "+(hasJournal && lines.length ? "Cause non confirmée dans le journal du candidat." : "Journal du constructeur indisponible.")+" Vérifiez le déploiement associé.";
 }

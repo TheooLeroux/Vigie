@@ -109,7 +109,9 @@ test("Un build refusé expose uniquement le diagnostic qualifié du moteur", asy
   const error = "Source npm à qualifier pour @scope/pkg (origine absente).";
   const inspect = (lines: string[]) => inspectDependencyBuild(scope, run, api(detail, project, lines.map(text => ({ text }))));
   assert.equal((await inspect(["https://example.org/private", error])).message, error);
-  assert.equal((await inspect([error + " private"])).message, "Construction Vercel arrêtée (ERROR).");
+  const unknown = await inspect([error + " private"]);
+  assert.match(unknown.message,/Cause non confirmée/);
+  assert.doesNotMatch(unknown.message,/private/);
 });
 
 test("L’accès dédié vérifie le même candidat protégé sans suivre sa redirection", async () => {
@@ -181,7 +183,10 @@ test("3dquote contrôle Auth et Quote avant la promotion et après la bascule", 
       return read(path, method, body);
     }, http);
   }
-  assert.equal((await inspect(operation)).state, "failed");
+  const blocked = await inspect(operation);
+  assert.equal(blocked.state, "failed");
+  assert.equal(blocked.stopPhase,"before");
+  assert.equal(blocked.productionObservation?.id,base.id);
   assert.equal(promotions, 0);
   badAuth = false;
   const pending = await inspect(operation);
@@ -191,9 +196,27 @@ test("3dquote contrôle Auth et Quote avant la promotion et après la bascule", 
   const failed = await inspect(pending, true);
   assert.equal(failed.state, "failed");
   assert.equal(failed.databaseChecks?.at(-1)?.scope, preview.id);
+  assert.equal(failed.stopPhase,"after");
+  assert.equal(failed.productionObservation?.id,preview.id);
   badSql = false;
   const confirmed = await inspect(pending, true);
   assert.equal(confirmed.state, "ready");
   assert.deepEqual(confirmed.databaseChecks?.map(c => [c.phase,c.status]), [["before","passed"],["after","passed"]]);
   assert.equal(promotions, 1);
+});
+
+test("Une collecte du verrou ne peut ni compiler le site ni lui assigner le domaine", async () => {
+  await submitProductionBuild(scope,{name:"app",repoId:12},"bundle","probe",async (_path,_method,payload:any) => {
+    assert.equal(payload.autoAssignCustomDomains,false);
+    assert.equal(payload.target,undefined);
+    assert.match(payload.projectSettings.installCommand,/preview/);
+    assert.equal(payload.meta.vigieDependencyMode,"browser-input");
+    assert.equal(payload.projectSettings.buildCommand,"exit 1");
+    assert.equal(payload.build.env.VIGIE_BROWSER_INPUTS_ONLY,"1");
+    return {id:"dpl_probe"};
+  },undefined,undefined,undefined,false,undefined,true);
+  const collection={...preview,target:"production",meta:{...preview.meta,vigieDependencyMode:"browser-input"}};
+  const inspected=await inspectDependencyBuild(scope,{...run,environment:"production",autoPromote:true},api(collection));
+  assert.equal(inspected.state,"failed");
+  assert.match(inspected.message,/identité/);
 });

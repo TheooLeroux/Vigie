@@ -80,8 +80,10 @@ async function main() {
         const { observedBrowserInputs, browserCandidateBaseline, previewStatus } = await import("../src/lib/updates/preview-service");
         const key = {projectId, connectionId:target.connectionId, remoteId:target.remoteId};
         const observed = await observedBrowserInputs(key,commit,active.id);
-        const baseline = browserCandidateBaseline(await previewStatus(key) ?? undefined,{commit,productionId:active.id});
-        await checkBrowserCandidate(target, commit, active.id, baseline, observed?.node);
+        if (!observed) throw new Error("Hébergement · Version exacte de Node et empreintes du candidat absentes. Utilisez la mise à jour sur la fiche pour qualifier le constructeur.");
+        const previous = await previewStatus(key);
+        const baseline = browserCandidateBaseline(previous ?? undefined, {commit, productionId:active.id});
+        await checkBrowserCandidate(target, commit, active.id, baseline, observed.node, previous?.state === "failed" ? observed : undefined);
         continue;
       }
       const buildFile = /^(?:node )((?:scripts\/)[\w-]+\.(?:mjs|cjs|js))$/.exec(scripts["vercel-build"] || "")?.[1];

@@ -1,6 +1,7 @@
 import { browserBuildInputs } from "./browser-test-proof";
 import { readBrowserTestProof, rememberBrowserHost } from "./browser-test-storage";
-import { sourceBuildFailure } from "./dependency-build-error";
+import { buildStopDiagnostic, dependencyBuildError, sourceBuildFailure } from "./dependency-build-error";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { database, requireProject, list, transaction, log } from "../db";
@@ -121,6 +122,10 @@ export async function qualifySavedSourceFailure(key: Key) {
 export async function previewStatus(key: Key) {
   return await current(key) ?? null;
 }
+export class PublishedUpdateError extends ApiError {
+  constructor(message: string, readonly deploymentId: string) { super(message, 409); }
+}
+
 export async function awaitProductionUpdate(key: Key, requestId: string) {
   for (;;) {
     const run = await current(key);
@@ -129,6 +134,7 @@ export async function awaitProductionUpdate(key: Key, requestId: string) {
     if (run.state !== "building" && run.state !== "starting") {
       const blocked = run.databaseChecks?.find(c => c.status === "blocked");
       if (blocked) throw new DatabaseCheckError(blocked, blocked.scope);
+      if (run.stopPhase === "after" && run.deploymentId) throw new PublishedUpdateError(run.message, run.deploymentId);
       throw new ApiError(run.message);
     }
     await inspectActive(key, run);
@@ -142,11 +148,21 @@ async function inspectActive(key: Key, run: PreviewRun) {
   if (!remote || !remote.configured) return save(key, run, { ...run, state: "failed", message: "Suivi interrompu. Le service Vercel est détaché ou déconnecté." });
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
     const scope = { teamId, projectId: remote.id, productionId: run.productionId, commit: run.commit, vigieProjectId: key.projectId };
-    const next = await inspectDependencyBuild(scope, run, vercelPreviewApi(token, teamId)).catch(error => {
+    const api = vercelPreviewApi(token,teamId);
+    const next = await inspectDependencyBuild(scope, run, api).catch(error => {
       if ((run.deploymentId || run.previewId) && error instanceof ApiError && error.status === 404)
         return { ...run, state: "failed" as const, message: "Vercel ne retrouve plus le déploiement ou son journal." };
       throw error;
     });
+    if (next.environment === "production" && next.state === "failed" && next.productionObservation === run.productionObservation) {
+      // A failure is useful even if the separate read of the traffic target is unavailable.
+      const project = await api("/v9/projects/"+scope.projectId).catch(() => undefined);
+      const active = project?.targets?.production?.id;
+      if (project?.id === scope.projectId && project.accountId === teamId && typeof active === "string" && /^dpl_[\w-]+$/.test(active)) {
+        next.productionObservation = { id: active, at: new Date().toISOString() };
+        if (active === next.deploymentId && active !== next.productionId) next.stopPhase = "after";
+      }
+    }
     if (next.environment === "production" && next.state === "failed" && next.manager === "npm" && !next.archiveTree &&
         remote.repository && !remote.rootDirectory && next.commit === remote.production?.commit &&
         next.message === "Le constructeur ne fournit pas les bibliothèques système requises par Playwright.")
@@ -243,6 +259,41 @@ export async function observedBrowserInputs(key: Key, commit: string, production
     const events = await api("/v3/deployments/"+run.deploymentId+"/events?limit=1000&direction=backward");
     if (!Array.isArray(events)) return;
     return browserBuildInputs(events.map(e => String(e?.text ?? e?.payload?.text ?? "").trim()), d.projectSettings?.nodeVersion);
+  });
+}
+
+// This deployment has no promotion request or custom domain. Its worker stops
+// at installation, after recording the actual candidate in Vercel's environment.
+export async function probeBrowserInputs(key: Key, checked: Awaited<ReturnType<typeof hostedDependencyPreflight>>, baseline?: import("./hosted-npm-plan").HostedNpmPlan) {
+  const {scope,source,manager} = checked;
+  if (manager !== "npm" || source.archiveTree || !source.repoId) throw new ApiError("Source du contrôle navigateur non confirmée.",409);
+  return withVercelCredentials(key.connectionId, async (token,team) => {
+    const api = vercelPreviewApi(token,team);
+    const bundle = await readFile(join(process.cwd(),"generated","vercel-worker.b64"),"utf8");
+    if (!bundle.length || bundle.length > 60_000) throw new ApiError("Programme de qualification indisponible.",503);
+    const request = randomUUID();
+    const id = await submitProductionBuild(scope,source,bundle,request,api,undefined,undefined,baseline,false,undefined,true);
+    for (let attempt=0; attempt<90; attempt++) {
+      const d = await api("/v13/deployments/"+id);
+      if (d.id !== id || d.projectId !== key.remoteId || (d.target != null && d.target !== "preview") || d.gitSource?.sha !== scope.commit ||
+          d.meta?.vigieRequest !== request || d.meta?.vigieBaseline !== scope.productionId || d.meta?.vigieDependencyMode !== "browser-input")
+        throw new ApiError("Vigie · L’identité du relevé navigateur a changé.",409);
+      if (d.readyState === "ERROR") {
+        const events = await api("/v3/deployments/"+id+"/events?limit=1000&direction=backward");
+        const lines = Array.isArray(events) ? events.map(e => String(e?.text ?? e?.payload?.text ?? "").trim()) : [];
+        const inputs = browserBuildInputs(lines,d.projectSettings?.nodeVersion);
+        if (inputs && lines.includes("Relevé de l’environnement terminé avant compilation.")) {
+          const project = await api("/v9/projects/"+scope.projectId);
+          if (project?.accountId !== team || project?.id !== scope.projectId || project.targets?.production?.id !== scope.productionId)
+            throw new ApiError("Hébergement · La production a changé avant les tests navigateur.",409);
+          return inputs;
+        }
+        throw new ApiError(sourceBuildFailure(lines) || dependencyBuildError(lines) || buildStopDiagnostic(lines,"ERROR",Array.isArray(events)),409);
+      }
+      if (!["INITIALIZING","QUEUED","BUILDING"].includes(d.readyState)) throw new ApiError("Hébergement · Relevé du constructeur interrompu.",409);
+      await new Promise(resolve => setTimeout(resolve,10_000));
+    }
+    throw new ApiError("Hébergement · Le constructeur n’a pas confirmé le verrou dans le délai de qualification.",504);
   });
 }
 

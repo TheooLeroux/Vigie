@@ -3,7 +3,7 @@ import { archiveTree, inspectArchive } from "./vercel-archive-source";
 import { ApiError } from "../api-error";
 import type { PreviewRun } from "./preview-targets";
 import { projectDatabaseCheck } from "./database-check";
-import { dependencyBuildError, sourceBuildFailure } from "./dependency-build-error";
+import { buildStopDiagnostic, dependencyBuildError, sourceBuildFailure } from "./dependency-build-error";
 
 export type PreviewApi = (path: string, method?: "GET" | "POST", body?: unknown) => Promise<any>;
 export type PreviewScope = { teamId: string; projectId: string; productionId: string; commit: string; vigieProjectId?: string };
@@ -89,23 +89,25 @@ export function productionPnpmVersion(events: unknown) {
   return versions.size === 1 ? [...versions][0] : undefined;
 }
 
-export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string; productionPnpm?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false, browser?: import("./browser-test-proof").BrowserTestProof) {
+export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string; productionPnpm?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false, browser?: import("./browser-test-proof").BrowserTestProof, inputsOnly = false) {
   if (plan && (plan.commit !== scope.commit || plan.productionId !== scope.productionId)) throw new ApiError("La production a changé depuis la proposition.", 409);
   const deployment = await api("/v13/deployments?forceNew=1", "POST", {
-    target: "production", project: scope.projectId, name: source.name, ...(source.archiveTree ? { deploymentId: scope.productionId } : { gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit } }),
+    ...(inputsOnly ? {} : {target:"production"}), project: scope.projectId, name: source.name, ...(source.archiveTree ? { deploymentId: scope.productionId } : { gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit } }),
     projectSettings: {
       ...(source.nodeVersion && { nodeVersion: source.nodeVersion }),
       ...(source.staticFramework && { outputDirectory: source.staticFramework === "create-react-app" ? "build" : "dist" }),
-      installCommand: 'test "$VERCEL_ENV" = production && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs',
-      buildCommand: 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build',
+      installCommand: inputsOnly
+        ? 'test "$VERCEL_ENV" = preview && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs --preview && exit 1'
+        : 'test "$VERCEL_ENV" = production && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs',
+      buildCommand: inputsOnly ? "exit 1" : 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build',
     },
-    ...(expectedLock || autoPromote ? { autoAssignCustomDomains: false } : {}),
+    ...(inputsOnly || expectedLock || autoPromote ? { autoAssignCustomDomains: false } : {}),
     build: { env: { ...(source.archiveTree && { VIGIE_ARCHIVE_TREE: source.archiveTree }), ...(source.workspaceHash && { VIGIE_PNPM_WORKSPACE_HASH: source.workspaceHash }), ...(source.productionPnpm && { VIGIE_PRODUCTION_PNPM: source.productionPnpm }), VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit,
-      VIGIE_BROWSER_TEST_PROOF: browser ? JSON.stringify(browser) : "", VIGIE_PRODUCTION_BASE: scope.productionId, ...(source.buildScript && { VIGIE_BUILD_SCRIPT: source.buildScript }),
+      VIGIE_BROWSER_INPUTS_ONLY: inputsOnly ? "1" : "", VIGIE_BROWSER_TEST_PROOF: browser ? JSON.stringify(browser) : "", VIGIE_PRODUCTION_BASE: scope.productionId, ...(source.buildScript && { VIGIE_BUILD_SCRIPT: source.buildScript }),
       ...(expectedLock ? { VIGIE_EXPECTED_NPM_LOCK: expectedLock } : {}),
       ...(baseline ? { VIGIE_NPM_BASELINE: JSON.stringify(baseline) } : {}),
       ...(plan ? { VIGIE_NPM_PLAN: JSON.stringify(plan) } : {}) } },
-    meta: { ...(source.archiveTree && { vigieArchiveTree: source.archiveTree }), ...(source.buildScript && { vigieBuildScript: source.buildScript }), vigieBaseline: scope.productionId, vigieDependencyMode: "npm", vigieRequest: requestId },
+    meta: { ...(source.archiveTree && { vigieArchiveTree: source.archiveTree }), ...(source.buildScript && { vigieBuildScript: source.buildScript }), vigieBaseline: scope.productionId, vigieDependencyMode: inputsOnly ? "browser-input" : "npm", vigieRequest: requestId },
   });
   if (!deploymentId.test(deployment.id) || deployment.id === scope.productionId) throw new ApiError("Création à confirmer auprès de Vercel.", 502);
   return String(deployment.id);
@@ -128,7 +130,9 @@ export function configurationFailure(run: PreviewRun, detail: {readyState: strin
 }
 
 export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRun, api: PreviewApi, http = fetch): Promise<PreviewRun> {
-  const failed = (message: string): PreviewRun => ({ ...run, state: "failed", message });
+  let observation: PreviewRun["productionObservation"];
+  let stopPhase: PreviewRun["stopPhase"];
+  const failed = (message: string): PreviewRun => ({ ...run, ...(observation && { productionObservation: observation }), stopPhase, state: "failed", message });
   const production = run.environment === "production";
   let id = run.deploymentId ?? run.previewId;
   if (!id) {
@@ -145,20 +149,29 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
   const next = production ? { ...run, deploymentId: id } : { ...run, previewId: id };
   if (["CANCELED", "ERROR", "DELETED", "BLOCKED"].includes(detail.readyState)) {
     const events = detail.readyState === "ERROR" ? await api("/v3/deployments/" + id + "/events?limit=1000&direction=backward").catch(() => undefined) : undefined;
+    if (production && detail.readyState === "ERROR" && run.autoPromote) next.stopPhase = "before";
     const lines = Array.isArray(events) ? events.flatMap(e => String(e?.text ?? e?.payload?.text ?? "").split(/\r?\n/)) : [];
+    next.diagnostic = buildStopDiagnostic(lines, detail.readyState, Array.isArray(events));
     const configuration = configurationFailure(run, detail, lines);
-    if (configuration) return { ...next, state: "failed", sourceIncompatible: true, configurationIncompatible: true, message: configuration };
+    if (configuration) return { ...next, state: "failed", sourceIncompatible: true, configurationIncompatible: true, diagnostic:"Projet · Vérifiez la configuration du constructeur.", message: configuration };
     const sourceError = production && sourceBuildFailure(lines);
-    if (sourceError) return { ...next, state: "failed", sourceIncompatible: true, message: sourceError };
+    if (sourceError) return { ...next, state: "failed", sourceIncompatible: true, diagnostic:"Projet · Corrigez la révision indiquée avant de relancer.", message: sourceError };
     const message = dependencyBuildError(lines);
-    return { ...next, state: "failed", message: message || `Construction Vercel arrêtée (${detail.readyState}).` };
+    return { ...next, state: "failed", message: message || next.diagnostic };
   }
   if (detail.readyState !== "READY") return { ...next, state: "building", message: "Construction en cours sur Vercel." };
-  if (run.nodeVersion && detail.projectSettings?.nodeVersion !== run.nodeVersion) return failed("La version Node du candidat diffère de celle de production.");
   const [project, rows] = await Promise.all([api("/v9/projects/" + scope.projectId), api("/v3/deployments/" + id + "/events?limit=1000&direction=backward")]);
   if (project.id !== scope.projectId || project.accountId !== scope.teamId) return failed("Projet Vercel non confirmé.");
+  const observedId = project.targets?.production?.id;
+  if (production && typeof observedId === "string" && deploymentId.test(observedId)) {
+    observation = { id: observedId, at: new Date().toISOString() };
+    next.productionObservation = observation;
+    if (observedId === id) stopPhase = "after";
+    else if (detail.readySubstate === "STAGED") stopPhase = "before";
+  }
   if (!production && project.targets?.production?.id !== run.productionId)
     return failed("La production a changé depuis le lancement. Un nouvel essai est nécessaire.");
+  if (run.nodeVersion && detail.projectSettings?.nodeVersion !== run.nodeVersion) return failed("La version Node du candidat diffère de celle de production.");
   if (!Array.isArray(rows)) throw new ApiError("Journal de construction indisponible.", 502);
   const lines: string[] = rows.map(row => String(row.text ?? row.payload?.text ?? "").trim());
   const lockDigest = lines.find(line => /^VIGIE_NPM_LOCK [a-f0-9]{64}$/.test(line))?.split(" ")[1];
@@ -177,7 +190,7 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
     if (run.autoPromote && !verified) {
       if (detail.readyStateAt && Date.now() - detail.readyStateAt < 120_000) return { ...next, state: "building", message: "Lecture du reçu de validation Vercel." };
       const configuration = configurationFailure(run, detail, lines);
-      if (configuration) return { ...next, state: "failed", sourceIncompatible: true, configurationIncompatible: true, message: configuration };
+      if (configuration) return { ...next, state: "failed", stopPhase, sourceIncompatible: true, configurationIncompatible: true, diagnostic:"Projet · Vérifiez la configuration du constructeur.", message: configuration };
       return failed("Le build ne confirme pas le verrou npm validé.");
     }
     if (run.autoPromote && detail.readySubstate === "STAGED") {
@@ -221,14 +234,14 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
       const before = run.databaseChecks?.find(c => c.phase === "before" && c.scope === currentId)
         ?? (scope.vigieProjectId && await projectDatabaseCheck(scope.vigieProjectId, "before", currentId, http));
       const checks = before ? { databaseChecks: [before] } : {};
-      if (before && before.status === "blocked") return { ...next, ...checks, state: "failed", message: before.message };
+      if (before && before.status === "blocked") return { ...next, ...checks, state: "failed", stopPhase: "before", message: before.message };
       await api("/v10/projects/" + scope.projectId + "/promote/" + id, "POST", {});
       return { ...next, ...evidence, ...checks, state: "building", message: "Combinaison validée. Promotion demandée à Vercel." };
     }
     if (currentId === id && promoted) {
       const after = scope.vigieProjectId && await projectDatabaseCheck(scope.vigieProjectId, "after", id, http);
       const checks = after ? { databaseChecks: [...run.databaseChecks ?? [], after] } : {};
-      if (after && after.status === "blocked") return { ...next, ...evidence, ...checks, url, state: "failed", message: after.message };
+      if (after && after.status === "blocked") return { ...next, ...evidence, ...checks, url, state: "failed", stopPhase: "after", message: after.message };
       return { ...next, ...evidence, ...checks, url, state: "ready",
         message: verified ? "Mise à jour publiée par Vercel." : "Déploiement publié par Vercel. Mise à jour des dépendances non confirmée dans le journal." };
     }

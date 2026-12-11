@@ -65,6 +65,7 @@ export type WordPressMaintenanceSettings = {
 export type WordPressManualUpdate = { package: string; version: string; target?: string; reason: string; action: string; closed?: true };
 export type ManagedNode = { provider: "vercel"; version: string; latestLts: string; branchLatest?: string; migrationAvailable?: boolean; updatePending: boolean; securityUpdate: boolean | null; checkedAt: string };
 export type UpdateResult = {
+  stopPhase?: "before" | "after";
   assessment?: { changes: string[]; limitation?: string; sourceCommit?: string };
   targetId: string;
   name: string;
@@ -110,6 +111,7 @@ export type UpdateRun = {
   excludedTargets?: { targetId: string; name: string; reason: string }[];
 };
 export type UpdateState = {
+  publications?: import("./publication-status").PublicationStatus[];
   previews?: import("./preview-targets").PreviewTarget[];
   blockedTargetIds?: string[];
   pendingRuns?: Pick<UpdateRun, "id" | "stage" | "updatedAt" | "message">[];

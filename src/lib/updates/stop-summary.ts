@@ -26,13 +26,14 @@ export function updateStopSummary(run: UpdateRun) {
   }
   const legacySearch = /Recherche d’une autre combinaison/.test(run.message);
   const reason = (legacySearch && wordpressReason ? wordpressReason : run.message).replace(/Recherche d’une autre combinaison(?: sans faille signalée)?[.;]?/g, "Aucune combinaison sans alerte n’a été validée pendant cette tentative.");
-  const needsVerification = run.stage === "attention" || run.results.some(result => result.commit || result.deploymentId || result.backup || ["publishing", "verifying", "attention"].includes(result.stage));
+  const afterFailure = run.results.some(r => r.stopPhase === "after" || r.checks?.some(c => c.phase === "after" && c.status === "blocked"));
+  const needsVerification = afterFailure || run.stage === "attention" || run.results.some(result => result.commit || result.deploymentId || result.backup || ["publishing", "verifying", "attention"].includes(result.stage));
   return {
     title: needsVerification ? "Mise à jour arrêtée — état à vérifier" : wordpressReason ? "Mise à jour bloquée" : "Mise à jour arrêtée",
     reason,
     notice: needsVerification
       ? "À vérifier. La tentative est arrêtée. Des opérations ont déjà pu être exécutées : vérifiez l’état des services avant toute nouvelle tentative. Le résultat global n’est pas validé."
-      : "Aucune nouvelle version n’a été publiée par cette tentative. La mise à jour ne reprend pas automatiquement ; les contrôles de surveillance restent actifs.",
+      : "Aucune publication confirmée dans le reçu de cette tentative. La mise à jour ne reprend pas automatiquement ; les contrôles de surveillance restent actifs.",
     findings: findings.slice(0, 8),
     additionalFindings: Math.max(0, findings.length - 8),
   };

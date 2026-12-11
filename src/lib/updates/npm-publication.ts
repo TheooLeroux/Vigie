@@ -131,7 +131,9 @@ export async function publishNpmProposal(input: Publication, provider: Publicati
     ? `npx --yes --package=pnpm@${input.pnpmVersion} -- pnpm install --prod=false --frozen-lockfile --strict-peer-dependencies`
     : "npm ci --strict-peer-deps --legacy-peer-deps=false --engine-strict --include=dev --include=optional --include=peer --no-audit --no-fund";
   const cd = workspace && target.provider === "vercel" ? "cd " + workspace.member.split("/").map(() => "..").join("/") + " && " : "";
-  const install = cd + check + " && " + installCommand + " && " + check;
+  if (workspace && !/^\d+\.\d+\.\d+$/.test(node)) throw new Error("La version Node du workspace doit être exacte.");
+  const verifyNode = workspace && target.provider === "vercel" ? `node -e 'if (process.versions.node !== "${node}") process.exit(1)' && ` : "";
+  const install = verifyNode + cd + check + " && " + installCommand + " && " + check;
   await writeFile(join(folder, manifestPath), best.manifest);
   await writeFile(join(folder, lockName), best.lock);
   if (target.provider === "railway" && !workspace) {
