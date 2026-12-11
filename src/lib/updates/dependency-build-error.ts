@@ -28,6 +28,7 @@ const diagnostics = [
 export function sourceBuildFailure(lines: string[]) {
   const clean = lines.map(line => line.replace(/\u001b\[[0-9;]*m/g, "").trim());
   const projectFailures = [
+    new RegExp("^Mise à jour bloquée\\. La plage [0-9xXvV.*^~<>=| +\\-]{1,100} de " + name + " ne propose aucune version stable sans alerte à partir du verrou\\. Alignez " + name + " pour migrer ce paquet\\.$"),
     new RegExp("^Mise à jour bloquée\\. Le verrou du projet fixe " + name + " \\d+\\.\\d+\\.\\d+, incompatible avec la contrainte [0-9xXvV.*^~<>=| +\\-]{1,150}\\.$"),
     new RegExp("^Mise à jour bloquée\\. Le verrou d’origine installe une version incompatible de " + name + "\\.$"),
     new RegExp("^Mise à jour bloquée\\. Le verrou d’origine échoue à l’installation stricte\\. " + name + "@[0-9.]+ requiert " + name + " [0-9xXvV.*^~<>=| +\\-]{1,200}\\.$"),

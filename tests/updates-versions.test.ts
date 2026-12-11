@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compatibleVersions, previousConsumerLines, verifiedPeerConflicts, type PackageVersion } from "../src/lib/updates/versions";
+import { originalPeerCandidates, compatibleVersions, previousConsumerLines, verifiedPeerConflicts, type PackageVersion } from "../src/lib/updates/versions";
 import { npmPeerConflicts, PeerResolutionError, runCommand } from "../src/lib/updates/process";
 import { dockerBaseAlternatives, dockerPackages, repairAlpineDockerfile, rewriteDockerfile, validatedDockerfileChange, versionOnlyDockerfile } from "../src/lib/updates/dockerfile";
 import { prepareNodeSources } from "../src/lib/updates/node";
@@ -208,4 +208,12 @@ test("Docker Alpine : correction bornée au dernier stage et réutilisable lors 
   ]) assert.equal(repairAlpineDockerfile({ base, findings: [rejected] }), null);
   assert.equal(repairAlpineDockerfile({ ...repair, base: base.replace(/-alpine/g, "-bookworm") }), null);
   assert.equal(repairAlpineDockerfile({ ...repair, base: base.replace("node:26.13.0-alpine AS runner", "build AS runner") }), null);
+});
+
+test("Les pairs de reprise doivent correspondre au verrou et à la contrainte du registre", () => {
+  const entry = {version:"3.1.0", peerDependencies:{react:">=18 <20", renderer:"^18", types:"^19", other:"^18", declared:"^18"}, peerDependenciesMeta:{other:{optional:true}}};
+  const originals = Object.fromEntries(["react","renderer","types","other","declared"].map(n=>["node_modules/"+n,{version:"18.3.1"}]));
+  const {hints,direct} = originalPeerCandidates(entry, originals, {renderer:"19.2.0"},{declared:"^18"});
+  assert.deepEqual({...hints},{react:"18.3.1"});
+  assert.deepEqual({...direct},{renderer:"18.3.1"});
 });

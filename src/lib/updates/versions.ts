@@ -129,6 +129,22 @@ export async function previousConsumerLines(conflicts: PeerConflict[], selected:
   return limits;
 }
 
+// Use only registry-confirmed mandatory peers with an admissible original version.
+export function originalPeerCandidates(entry: PackageVersion, original: Record<string, {version?: string}>, selected: Record<string, string>,
+    declaredPeers: Record<string, string> = {}) {
+  const hints: Record<string, string> = Object.create(null);
+  const direct: Record<string, string> = Object.create(null);
+  for (const [peer, range] of Object.entries(entry.peerDependencies || {})) {
+    const version = original["node_modules/" + peer]?.version;
+    if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(peer) || entry.peerDependenciesMeta?.[peer]?.optional ||
+        !stableVersion(version) || !validRange(range) || !satisfies(version, range)) continue;
+    if (Object.hasOwn(selected, peer)) {
+      if (selected[peer] !== version) direct[peer] = version;
+    } else if (!Object.hasOwn(declaredPeers, peer)) hints[peer] = version;
+  }
+  return { hints, direct };
+}
+
 // A top-level npm peer is shared even when it is absent from dependencies.
 // Learn a rejection only for the consumer versions that cannot coexist.
 async function sharedPeerConflict(selected: Map<string, PackageVersion>, manifest: Record<string, any>, nodeVersion: string,
