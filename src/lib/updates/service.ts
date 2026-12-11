@@ -7,7 +7,8 @@ import { dispatchUpdate, githubRequest, updateRunner } from "./github";
 import { readUpdateHistory, readUpdateRun, readUpdateSource, updateStorage, writeUpdateRun, writeUpdateSource } from "./storage";
 import { projectTargetSnapshot, updateScope, updateTargets } from "./targets";
 import { previewTargets } from "./preview-targets";
-import { savedPreviews } from "./preview-service";
+import { projectUpdateActions } from "./project-actions";
+import { savedPreviews, startProductionUpdate } from "./preview-service";
 import { activeUpdateStages, type UpdateRun, type UpdateState } from "./types";
 import { currentSourceDeployment } from "./providers";
 import { isPostgres } from "../storage";
@@ -70,8 +71,32 @@ export async function projectUpdates(projectId: string): Promise<UpdateState> {
     pendingRuns: pending.map(({ id, stage, updatedAt, message }) => ({ id, stage, updatedAt, message })),
   };
 }
+export async function startFullProjectUpdate(raw: unknown) {
+  const { projectId, requestId } = z.object({ projectId: z.uuid(), requestId: z.uuid() }).strict().parse(raw);
+  const state = await projectUpdates(projectId);
+  if (state.assessment && activeUpdateStages.includes(state.assessment.stage)) throw new ApiError("Un bilan préalable est en cours.", 409);
+  if (state.runs.some(run => activeUpdateStages.includes(run.stage) && run.requestId !== requestId) ||
+      state.previews?.some(t => t.run && ["starting", "building"].includes(t.run.state) && t.run.requestId !== requestId)) {
+    throw new ApiError("Une mise à jour est déjà en cours.", 409);
+  }
+  const { hosted, regular, reasons } = projectUpdateActions(state);
+  if (!hosted.length && !regular.length) throw new ApiError(reasons.values().next().value || "Aucun service éligible.", 409);
+
+  const launches = hosted.map(async ({ connectionId, remoteId }) => {
+    const run = await startProductionUpdate({ projectId, connectionId, remoteId }, requestId);
+    if (!run || run.state === "failed") throw new ApiError(run?.message || "Lancement Vercel à vérifier.", 409);
+  });
+  if (regular.length) launches.push((async () => {
+    const run = await startProjectUpdate({ projectId, targetIds: regular }, dispatchUpdate, { requestId });
+    if (run.stage === "failed") throw new ApiError(run.message, 409);
+  })());
+  const results = await Promise.allSettled(launches);
+  return { errors: results.flatMap(result => result.status === "rejected" ?
+    [result.reason instanceof ApiError ? result.reason.message : "Le lancement d’un service reste à vérifier."] : []) };
+}
+
 const startSchema = z.object({ projectId: z.string().uuid(), targetIds: z.array(z.string().max(300)).min(1).max(30).optional() });
-export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate, options: { assessment?: boolean; retryAssessment?: boolean } = {}) {
+export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate, options: { assessment?: boolean; retryAssessment?: boolean; requestId?: string } = {}) {
   const input = startSchema.parse(raw);
   if (!options.assessment && !updatesEnabled()) throw new ApiError("Le service de mise à jour n’est pas encore activé.", 503);
   await refreshProjectHosting(input.projectId);
@@ -84,7 +109,7 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
   if (!options.assessment && !targets.length && all.length === 1 && all[0].unavailable) throw new ApiError(all[0].unavailable, 409);
   if ((!targets.length && !options.assessment) || targets.length > 30 || new Set(targets.map(target => target.id)).size !== targets.length || targets.some(target => target.unavailable)) throw new ApiError(targets.find(target => target.unavailable)?.unavailable || "Choisissez entre 1 et 30 services distincts pouvant être mis à jour.");
   const now = new Date().toISOString();
-  const candidate: UpdateRun = { id: randomUUID(), projectId: input.projectId, stage: "queued", createdAt: now, updatedAt: now, actor: auditActor() || { name: "Équipe Vigie", email: "" }, targets, results: [], excludedTargets: all.filter(target => !targets.some(selected => selected.id === target.id)).map(target => ({ targetId: target.id, name: target.name, reason: target.unavailable || (input.targetIds ? "Service non sélectionné pour cette maintenance." : target.capability?.reason) || "Service non sélectionné." })), message: "La mise à jour des services compatibles va démarrer." };
+  const candidate: UpdateRun = { ...(options.requestId && { requestId: options.requestId }), id: randomUUID(), projectId: input.projectId, stage: "queued", createdAt: now, updatedAt: now, actor: auditActor() || { name: "Équipe Vigie", email: "" }, targets, results: [], excludedTargets: all.filter(target => !targets.some(selected => selected.id === target.id)).map(target => ({ targetId: target.id, name: target.name, reason: target.unavailable || (input.targetIds ? "Service non sélectionné pour cette maintenance." : target.capability?.reason) || "Service non sélectionné." })), message: "La mise à jour des services compatibles va démarrer." };
   const db = await updateStorage();
   if (options.assessment) {
     candidate.purpose = "assessment";
@@ -106,6 +131,8 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
     if ((await requireProject(input.projectId, "live")).lifecycle !== "active") throw new ApiError("Projet archivé.", 409);
     const rows = await db.prepare("SELECT data FROM update_runs WHERE project_id=?").all(input.projectId) as { data: string }[];
     const recorded = rows.map(row => JSON.parse(row.data) as UpdateRun);
+    const replay = options.requestId && recorded.find(run => run.requestId === options.requestId);
+    if (replay) return { run: replay, created: false };
     const existing = recorded.find(run => activeUpdateStages.includes(run.stage));
     if (existing?.purpose === "assessment" && !options.assessment) throw new ApiError("Un bilan préalable est en cours. Attendez sa fin avant de lancer une installation.", 409);
     if (existing) return { run: existing, created: false };

@@ -88,6 +88,7 @@ export function remainingNpmFindings(result: UpdateResult) {
   return [...check?.npmRetained || [], ...check?.npmTradeoff?.introduced || []];
 }
 export type UpdateRun = {
+  requestId?: string;
   purpose?: "assessment";
   assessmentOrigin?: "maintenance";
   assessmentSources?: Record<string, string>;
