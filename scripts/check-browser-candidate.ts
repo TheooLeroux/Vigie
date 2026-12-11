@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { downloadGitArchive, extractArchive } from "../src/lib/updates/executor";
 import { runCommand } from "../src/lib/updates/process";
+import { repositoryAllowed } from "../src/lib/updates/github";
+import type { HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
 import type { UpdateTarget } from "../src/lib/updates/types";
 import { saveBrowserTestProof } from "../src/lib/updates/browser-test-storage";
 import { dependencyBundle } from "./vercel-dependency-bundle";
@@ -50,7 +52,11 @@ async function browserTests(args: string[]) {
   });
 }
 
-export async function checkBrowserCandidate(target: UpdateTarget, commit: string, production: string) {
+export async function checkBrowserCandidate(target: UpdateTarget, commit: string, production: string, baseline?: HostedNpmPlan) {
+  if (target.provider !== "vercel" || !target.configured || target.mode !== "git" || target.root || !target.repository ||
+      (!repositoryAllowed(target.repository) && !(process.env.VIGIE_DEPENDENCY_READ_REPOSITORIES || "").split(/[,\s]+/).includes(target.repository)) ||
+      !/^[a-f0-9]{40}$/.test(commit) || !/^dpl_[a-zA-Z0-9]+$/.test(production))
+    throw new Error("La source de ce service n’est pas autorisée pour le contrôle navigateur.");
   const container = "vigie-browser-" + randomUUID();
   const work = await mkdtemp(join(tmpdir(),"vigie-browser-"));
   try {
@@ -83,6 +89,7 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
       console.log("Contrôle Playwright", phase, "installation");
       if (phase==="candidate") {
         await runCommand("docker",[...args,"--mount","type=bind,readonly,source="+worker+",target=/worker.cjs",
+          ...(baseline ? ["-e","VIGIE_NPM_BASELINE="+JSON.stringify(baseline),"-e","VIGIE_PRODUCTION_BASE="+production] : []),
           "-e","VIGIE_SOURCE_SHA="+commit,image,"node","/worker.cjs","prepare-browser"],{timeout:12*60_000,errorPatterns:errors});
       } else {
         await runCommand("docker",[...args,image,"npm","ci","--no-audit",...strict],{timeout:6*60_000,errorPatterns:errors});

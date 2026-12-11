@@ -1,6 +1,7 @@
 import { updateRailwayPnpm } from "./railway-pnpm";
 import { activeNpmReleaseSource } from "./npm-release-source";
-import { awaitProductionUpdate, startProductionUpdate } from "./preview-service";
+import { readBrowserTestProof } from "./browser-test-storage";
+import { awaitProductionUpdate, browserCandidateBaseline, hostedDependencyPreflight, previewStatus, startProductionUpdate } from "./preview-service";
 import { randomUUID } from "node:crypto";
 import { runProductionWordPress } from "./wordpress-production";
 import { DatabaseCheckError, projectDatabaseCheck } from "./database-check";
@@ -773,7 +774,7 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
       await progress("checking", "Vérification des accès et de la configuration du projet.");
       if (process.env.VIGIE_UPDATES_RUNNER_SETUP_OK !== undefined && process.env.VIGIE_UPDATES_RUNNER_SETUP_OK !== "true") throw new ApiError("L’installation vérifiée des outils de sécurité ou de déploiement a échoué. Aucun service n’a été modifié.", 503);
       const controls = !executeGroup && !run.purpose ? await readAutomaticControls(run.targets.filter(t => t.mode === "git").map(t => t.id)) : new Map();
-      const hostedStatics = new Set(run.targets.filter(t => !executeGroup && !run.purpose && t.mode === "git" && vercelStaticTarget(t)).map(t => t.id));
+      const hostedTargets = new Set(run.targets.filter(t => !executeGroup && !run.purpose && t.mode === "git" && (vercelStaticTarget(t) || !!t.browserValidation)).map(t => t.id));
       const pnpmTargets = new Set<string>();
       for (const target of run.targets) {
         if (executeGroup || run.purpose || target.provider !== "railway" || target.mode !== "git") continue;
@@ -782,14 +783,14 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
       }
       const npmTargets = new Set(run.targets.filter(t => {
         const qualification = controls.get(t.id)?.sourceQualification;
-        if (executeGroup || run.purpose || t.mode !== "git" || pnpmTargets.has(t.id) || hostedStatics.has(t.id)) return false;
+        if (executeGroup || run.purpose || t.mode !== "git" || pnpmTargets.has(t.id) || hostedTargets.has(t.id)) return false;
         if (t.npmDeploymentId) return true;
         if (!qualification) return t.capability?.family === "node";
         return qualification.family === "node" && ["package-lock.json", "npm-shrinkwrap.json"].includes(qualification.lock?.split("/").at(-1));
       }).map(t => t.id));
       const groups = new Map<string, UpdateTarget[]>();
       for (const target of run.targets) {
-        const scope = target.sharedLock || npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedStatics.has(target.id) ? target.id : executionGroup(target);
+        const scope = target.sharedLock || npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedTargets.has(target.id) ? target.id : executionGroup(target);
         groups.set(scope, [...groups.get(scope) || [], target]);
       }
       const failures: string[] = [];
@@ -805,10 +806,10 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
             const lock = await db.prepare("SELECT run_id FROM update_locks WHERE scope=?").get(updateScope(target)) as { run_id: string } | undefined;
             if (lock?.run_id !== id) throw new ApiError("Le verrou de mise à jour n’est plus détenu par ce traitement.", 409);
           }
-          if (!executeGroup && !run.purpose && targets[0].mode === "git" && !targets[0].sharedLock && !npmTargets.has(targets[0].id) && !pnpmTargets.has(targets[0].id) && !hostedStatics.has(targets[0].id))
+          if (!executeGroup && !run.purpose && targets[0].mode === "git" && !targets[0].sharedLock && !npmTargets.has(targets[0].id) && !pnpmTargets.has(targets[0].id) && !hostedTargets.has(targets[0].id))
             throw new ApiError("Cette source ne dispose pas encore d’une publication directe qualifiée chez son hébergeur.", 409);
           // npm archives and hosted Vercel builds check the database at the actual publication boundary.
-          const otherAdapter = !run.purpose && !targets[0].sharedLock && !hostedStatics.has(targets[0].id) &&
+          const otherAdapter = !run.purpose && !targets[0].sharedLock && !hostedTargets.has(targets[0].id) &&
             !pnpmTargets.has(targets[0].id) && !npmTargets.has(targets[0].id);
           const wordpressSiteId = targets[0].mode === "wordpress" ? targets[0].remoteId : undefined;
           const databaseBefore = otherAdapter ? await projectDatabaseCheck(run.projectId, "before", targets[0].id, fetch, wordpressSiteId) : undefined;
@@ -821,11 +822,22 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
             await maintainSharedLock(targets[0], results[0], run.purpose === "assessment");
           } else if (!executeGroup && targets[0].mode === "wordpress") {
             await runProductionWordPress(targets[0], results[0], run.id, run.purpose === "assessment", progress);
-          } else if (hostedStatics.has(targets[0].id)) {
+          } else if (hostedTargets.has(targets[0].id)) {
             const target = targets[0];
             const key = { projectId: target.projectId, remoteId: target.remoteId, connectionId: target.connectionId };
             await progress("updating", "Validation des dépendances sur les sources hébergées par Vercel.");
-            const started = await startProductionUpdate(key, run.id);
+            if (target.browserValidation) {
+              const { scope, manager } = await hostedDependencyPreflight(key);
+              if (manager !== "npm" || scope.productionId !== target.browserValidation.deployment || scope.commit !== target.browserValidation.commit)
+                throw new ApiError("La production a changé avant le test navigateur.", 409);
+              if (!await readBrowserTestProof(target.id, scope.commit, scope.productionId)) {
+                await progress("checking", "Exécution des tests navigateur du projet en environnement isolé.");
+                const { checkBrowserCandidate } = await import("../../../scripts/check-browser-candidate");
+                const baseline = browserCandidateBaseline(await previewStatus(key) ?? undefined, scope);
+                await checkBrowserCandidate(target, scope.commit, scope.productionId, baseline);
+              }
+            }
+            const started = await startProductionUpdate(key, run.id, undefined, target.browserValidation);
             if (started?.requestId !== run.id) throw new ApiError("Une autre mise à jour est en cours.");
             const finished = await awaitProductionUpdate(key, run.id);
             if (finished.databaseChecks) (results[0].checks ??= []).push(...finished.databaseChecks);

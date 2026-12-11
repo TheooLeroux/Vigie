@@ -13,6 +13,9 @@ export function projectUpdateActions(state: UpdateState | null) {
       reasons.set(target.id, target.sourceBlock);
     } else if (state?.blockedTargetIds?.includes(target.id)) {
       reasons.set(target.id, "La dernière publication doit être vérifiée.");
+    } else if (target.browserValidation) {
+      if (preview && !preview.reason && state?.enabled && allowsAutomaticMaintenance(target)) regular.push(target.id);
+      else reasons.set(target.id, (preview && preview.reason) || target.unavailable || state?.disabledReason || "La vérification navigateur est indisponible.");
     } else if (preview && !preview.reason) {
       hosted.push(preview);
     } else if (state?.enabled && allowsAutomaticMaintenance(target)) {

@@ -33,8 +33,12 @@ export async function dailyTargets(projectId?: string) {
     }
     const updates = row?.updates;
     if (updates) applySourceBlocks(updates.targets, row?.detail.vercel ?? [], saved.filter(r => r.project_id === p.id));
-    const hosted = previewTargets(p, row?.detail ?? null, updates ?? null).filter(t => !t.reason);
+    const previews = previewTargets(p, row?.detail ?? null, updates ?? null);
+    const matching = (t: {connectionId:string;remoteId:string}, other: {connectionId:string;remoteId:string}) =>
+      t.remoteId === other.remoteId && t.connectionId === other.connectionId;
+    const hosted = previews.filter(p => !p.reason && !updates?.targets.some(t => t.browserValidation && matching(t,p)));
     const regular = updates?.enabled ? updates.targets.filter(t => allowsAutomaticMaintenance(t) &&
+      (!t.browserValidation || previews.some(p => matching(t,p) && !p.reason)) &&
       !hosted.some(h => t.provider === "vercel" && h.remoteId === t.remoteId && h.connectionId === t.connectionId)).map(t => t.id) : [];
     const busy = updates?.runs.some(run => activeUpdateStages.includes(run.stage) || run.stage === "attention");
     return { projectId: p.id, name: p.name, backups, hosted, regular, busy: !!busy };

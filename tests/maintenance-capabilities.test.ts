@@ -107,6 +107,17 @@ test("Interface : service manuel et périmètre automatique sont expliqués sans
   assert.doesNotMatch(markup, /Parcours automatique disponible/);
 });
 
+test("Le bouton renouvelle les tests navigateur et conserve les blocages de publication", () => {
+  const site: UpdateTarget = { ...target, provider:"vercel", unavailable:null, browserValidation:{commit:"c",deployment:"d"} };
+  const preview = { remoteId:site.remoteId, connectionId:site.connectionId, name:site.name, reason:"" };
+  const state = {enabled:true, runs:[], targets:[site], previews:[preview]};
+  assert.deepEqual(projectUpdateActions(state).hosted, []);
+  assert.deepEqual(projectUpdateActions(state).regular, [site.id]);
+  assert.deepEqual(projectUpdateActions({...state,previews:[{...preview,reason:"Production inconnue."}]}).regular, []);
+  assert.deepEqual(projectUpdateActions({...state,targets:[{...site,sourceBlock:"Source à corriger."}]}).regular, []);
+  assert.deepEqual(projectUpdateActions({...state,enabled:false}).hosted, []);
+});
+
 test("La fiche de 3DQuote propose le parcours Vercel et respecte une publication en attente de vérification", () => {
   const site: UpdateTarget = { ...target, provider: "vercel", id: "vercel:test:quote", remoteId: "quote", name: "3DQuote", unavailable: "Maintenance générale indisponible." };
   const preview = { remoteId: site.remoteId, connectionId: site.connectionId, name: site.name, reason: "" };

@@ -1,4 +1,4 @@
-import { readBrowserTestProof } from "./browser-test-storage";
+import { readBrowserTestProof, rememberBrowserHost } from "./browser-test-storage";
 import { sourceBuildFailure } from "./dependency-build-error";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -146,6 +146,10 @@ async function inspectActive(key: Key, run: PreviewRun) {
         return { ...run, state: "failed" as const, message: "Vercel ne retrouve plus le déploiement ou son journal." };
       throw error;
     });
+    if (next.environment === "production" && next.state === "failed" && next.manager === "npm" && !next.archiveTree &&
+        remote.repository && !remote.rootDirectory && next.commit === remote.production?.commit &&
+        next.message === "Le constructeur ne fournit pas les bibliothèques système requises par Playwright.")
+      await rememberBrowserHost("vercel:"+key.connectionId+":"+remote.id, next.commit);
     if (next.archiveTree && next.state === "ready" && next.deploymentId && next.deploymentId !== run.productionId) {
       const profile = await inspectArchive(vercelPreviewApi(token, teamId), remote.id, next.deploymentId);
       if (profile.tree !== next.archiveTree) throw new ApiError("Les sources de la production active diffèrent du reçu.", 409);
@@ -226,7 +230,15 @@ export async function hostedDependencyPreflight(key: Key) {
   });
 }
 
-export async function startProductionUpdate(key: Key, requestId: string, plan?: import("./hosted-npm-plan").HostedNpmPlan) {
+export function browserCandidateBaseline(active: PreviewRun | undefined, scope: {commit:string;productionId:string}) {
+  if (active?.state !== "ready" || !active.lockDigest || !active.changes?.length || active.commit !== scope.commit ||
+      active.deploymentId !== scope.productionId) return;
+  return { lockDigest:active.lockDigest, commit:scope.commit, productionId:scope.productionId,
+    versions:Object.fromEntries(active.changes.map(p => [p.name,p.to])),
+    overrides:active.npmOverrides ?? {}, allowances:active.npmAllowances ?? [] };
+}
+
+export async function startProductionUpdate(key: Key, requestId: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, browserScope?: { commit:string; deployment:string }) {
   await requireProject(key.projectId, "live");
   const store = await hostingStorage();
   const previous = await store.prepare("SELECT data FROM wordpress_catalog WHERE cache_key=?").get(receiptKey(key, requestId)) as {data: string} | undefined;
@@ -252,6 +264,8 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
       overrides: active.npmOverrides ?? {}, allowances: active.npmAllowances ?? [],
     } : undefined;
     const browser = manager === "npm" && !source.archiveTree ? await readBrowserTestProof("vercel:" + key.connectionId + ":" + key.remoteId, scope.commit, scope.productionId) : undefined;
+    if (browserScope && (!browser || scope.commit !== browserScope.commit || scope.productionId !== browserScope.deployment))
+      throw new ApiError("La production ou la validité du test navigateur a changé avant publication.", 409);
     const run: PreviewRun = { manager, nodeVersion: source.nodeVersion, archiveTree: source.archiveTree, runtimeProfile: source.runtimeProfile, previousLockDigest: active?.lockDigest, staticFramework, hostedRoutes, autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
     const db = await storage();
     const claimed = await db.prepare(`INSERT INTO vercel_preview_runs(connection_id,remote_id,project_id,request_id,active,data) VALUES(?,?,?,?,1,?)

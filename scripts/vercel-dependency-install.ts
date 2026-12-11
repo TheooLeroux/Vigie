@@ -175,8 +175,11 @@ function verifyFiles(file: string, c: Candidate) {
 function externallyTested(file: string, cwd: string) {
   if (!process.env.VIGIE_BROWSER_TEST_PROOF) return false;
   const proof: BrowserTestProof = JSON.parse(process.env.VIGIE_BROWSER_TEST_PROOF);
-  return matchesBrowserProof(proof,{commit:process.env.VERCEL_GIT_COMMIT_SHA || "",production:process.env.VIGIE_PRODUCTION_BASE || "",
-    node:process.versions.node, manifest:digest(readFileSync(join(cwd,"package.json"),"utf8")), lock:digest(readFileSync(join(cwd,file),"utf8"))});
+  const inputs = {commit:process.env.VERCEL_GIT_COMMIT_SHA || "",production:process.env.VIGIE_PRODUCTION_BASE || "",
+    node:process.versions.node, manifest:digest(readFileSync(join(cwd,"package.json"),"utf8")), lock:digest(readFileSync(join(cwd,file),"utf8"))};
+  const verified = matchesBrowserProof(proof, inputs);
+  console.log("VIGIE_BROWSER_INPUT", inputs.node, inputs.manifest, inputs.lock, verified ? "verified" : "different");
+  return verified;
 }
 
 function applicationBuild(manifest: State["manifest"], cwd: string, file: string) {
