@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { validRange } from "semver";
 import { standaloneWorkspace, recordStandalonePnpm } from "../src/lib/updates/standalone-pnpm";
 import { z } from "zod";
 import { readAutomaticControls } from "../src/lib/automatic-control-storage";
@@ -73,6 +74,13 @@ async function main() {
       const scripts = manifest.scripts || {};
       const buildFile = /^(?:node )((?:scripts\/)[\w-]+\.(?:mjs|cjs|js))$/.exec(scripts["vercel-build"] || "")?.[1];
       const buildCode = buildFile ? await content([target.root, buildFile].filter(Boolean).join("/")) : "";
+      // React and its renderer are often installed as peers by a framework.
+      // Show only version constraints, never arbitrary manifest values.
+      const reactPeers = Object.fromEntries(["react", "react-dom"].map(name => {
+        const numeric = (v: unknown) => typeof v === "string" && v.length < 150 && validRange(v) ? v : null;
+        return [name, {dependency:numeric(manifest.dependencies?.[name]), development:numeric(manifest.devDependencies?.[name]),
+          peer:numeric(manifest.peerDependencies?.[name]), override:numeric(manifest.overrides?.[name])}];
+      }));
       const buildContext = {
         revisionInputs: [...new Set([...buildCode.matchAll(/process\.env\.([A-Z_]*(?:SHA|COMMIT|REVISION)[A-Z_]*)\b/g)].map(m => m[1]))],
         gitCommands: ["rev-parse","--show-toplevel","ls-files","archive","cat-file","ls-tree","show","checkout","clone","HEAD"].filter(word => buildCode.includes('"' + word + '"') || buildCode.includes("'" + word + "'")),
@@ -95,7 +103,7 @@ async function main() {
       }
       console.log(JSON.stringify({ project: detail.project.name, service: target.name, commit, root: target.root, scripts: Object.keys(manifest.scripts || {}),
         manager: manifest.packageManager, manifests: (await get(target.root)).filter((f: {name: string}) => ["pnpm-lock.yaml", "package-lock.json","Dockerfile","railpack.json"].includes(f.name)).map((f: {name:string}) => f.name),
-        workspaces: rootManifest.workspaces, workspaceKeys: Object.keys(workspace || {}), members: workspace?.packages, buildContext, testChain, importers: lock && Object.keys(lock.importers || {}), workspaceDetails,
+        workspaces: rootManifest.workspaces, workspaceKeys: Object.keys(workspace || {}), members: workspace?.packages, reactPeers, buildContext, testChain, importers: lock && Object.keys(lock.importers || {}), workspaceDetails,
         projectFiles: [...files].filter(n => ["railway.toml", "railway.json", "railpack.json", ".railwayignore", "Dockerfile", ".npmrc", "vercel.json", "package-lock.json"].includes(n)), builder: target.builder }));
     } catch (e) { console.error(id, e instanceof Error ? e.message : "Sources non confirmées."); process.exitCode = 1; }
   }

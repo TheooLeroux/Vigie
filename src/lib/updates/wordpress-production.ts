@@ -1,3 +1,4 @@
+import { ApiError } from "../http";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { withHostingCredentials } from "../hosting-connections";
@@ -81,7 +82,7 @@ export async function runProductionWordPress(target: UpdateTarget, result: Updat
       () => assertAgentRunStopped(files, agent, target.root, runId)).catch(async error => {
         if (error instanceof Error && error.message === "Échec du contrôle WordPress : process_limit") {
           const reason = await qualifyBackupFailure(target, runId);
-          if (reason) throw new Error(reason);
+          if (reason) throw new ApiError(reason, 409);
         }
         throw error;
       });

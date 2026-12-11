@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { satisfies, validRange } from "semver";
-import { CompatibilitySelectionError, compatibleVersions, previousConsumerLines, verifiedPeerConflicts } from "../src/lib/updates/versions";
+import { packageCatalog, originalPeerCandidates, CompatibilitySelectionError, compatibleVersions, previousConsumerLines, verifiedPeerConflicts } from "../src/lib/updates/versions";
 import type { PeerConflict } from "../src/lib/updates/process";
 import { withPlanningSession } from "../src/lib/updates/planning";
 import { hostedTestEnvironment, invokesPlaywright, coversTestScript } from "./hosted-test-environment";
@@ -29,6 +29,7 @@ type State = {
   locked: Record<string, string>;
   limits: Record<string, string[]>;
   held: string[];
+  lastConflict?: PeerConflict;
   verifiedNodeTypesTarball?: boolean;
   preferredRanges?: Record<string, string>;
   attempts: string[];
@@ -76,6 +77,38 @@ async function prepare(state: State) {
     const result = selectLock(state.file, state.originalLock, plan.versions);
     let regenerated: string | undefined;
     if (!result.winner) regenerated = freshLock(state.file, state.originalManifest, state.originalLock, plan.versions);
+    if (!result.winner && !regenerated && result.conflicts.length) {
+      let retryDirect = false;
+      const initial = JSON.parse(state.originalLock).packages;
+      for (const edge of result.conflicts.slice(0, 3)) {
+        if (plan.versions[edge.consumer] !== edge.version) continue;
+        const entry = (await packageCatalog(edge.consumer)).find(item => item.version === edge.version);
+        if (entry?.peerDependencies?.[edge.peer] !== edge.range) continue;
+        state.lastConflict = edge;
+        const { hints, direct } = originalPeerCandidates(entry, initial, plan.versions, manifest.peerDependencies);
+        if (Object.keys(hints).length && Object.keys(hints).length <= 6) {
+          const items = Object.entries(hints).map(([name, version]) => ({ name, version }));
+          if ((await checkPackageVersions(items)).size === items.length)
+            regenerated = freshLock(state.file, state.originalManifest, state.originalLock, plan.versions, hints);
+          if (regenerated) break;
+        }
+        // A selected newer direct peer can satisfy this package yet break another
+        // transitive consumer. Try its original, independently screened root line.
+        const pinned = Object.entries(direct).filter(([name]) => !state.held.includes(name));
+        if (pinned.length && pinned.every(([name]) => (limits[name] || []).every(range => satisfies(locked[name], range)))) {
+          const items = pinned.map(([name]) => ({name, version:locked[name]}));
+          if ((await checkPackageVersions(items)).size === items.length) {
+            for (const [name] of pinned) {
+              (limits[name] ??= []).push(locked[name]);
+              state.held.push(name);
+            }
+            retryDirect = true;
+            break;
+          }
+        }
+      }
+      if (retryDirect) continue;
+    }
     if (!result.winner && !regenerated) {
       peers = await verifiedPeerConflicts(result.conflicts, plan.versions);
       if (!peers.length) {
@@ -403,6 +436,16 @@ async function run() {
         if (!recoverable(second)) throw second;
         const reason = originalNpmProblem(state.file, state.originalManifest, state.originalLock);
         if (reason) throw new Error("Mise à jour bloquée. " + reason);
+        const edge = state.lastConflict;
+        if (edge && second instanceof CompatibilitySelectionError && second.message.includes("Aucune version admissible pour " + edge.consumer + ".")) {
+          const declaration = direct[edge.consumer];
+          if (typeof declaration === "string" && /^[0-9xXvV.*^~<>=| +\-]{1,100}$/.test(declaration) && validRange(declaration)) {
+            const admitted = (await packageCatalog(edge.consumer)).filter(v => satisfies(v.version, declaration) && satisfies(v.version, ">=" + lockedVersions[edge.consumer]));
+            const safe = await checkPackageVersions(admitted.map(v => ({name:edge.consumer, version:v.version})));
+            if (admitted.length && !safe.size)
+              throw new Error("Mise à jour bloquée. La plage " + declaration + " de " + edge.consumer + " ne propose aucune version stable sans alerte à partir du verrou. Alignez " + edge.peer + " pour migrer ce paquet.");
+          }
+        }
         throw second instanceof Error && second.message === "Cette combinaison a déjà été essayée." ? first : second;
       }
     }

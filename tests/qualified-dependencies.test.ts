@@ -144,6 +144,9 @@ test("Une erreur source confirmée bloque uniquement le code refusé et ne divul
 
 test("Le lint CRA doit provenir de la compilation CI terminale", () => {
   const end = "Échec du build sans régression attribuable à une seule dépendance directe.";
+  const migration = "Mise à jour bloquée. La plage ^2.2.3 de @tinacms/cli ne propose aucune version stable sans alerte à partir du verrou. Alignez react pour migrer ce paquet.";
+  assert.equal(sourceBuildFailure([migration]),migration);
+  assert.equal(sourceBuildFailure(["incident",migration]),undefined);
   const output = [end, "Line 6:17: private-value  @typescript-eslint/no-unused-vars", "src/pages/Results.tsx",
     "[eslint]", "Failed to compile.", "Treating warnings as errors because process.env.CI = true."];
   assert.match(sourceBuildFailure(output)!, /src\/pages\/Results.tsx, ligne 6/);

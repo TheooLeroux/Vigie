@@ -136,20 +136,30 @@ export function verifyRecoveryAudit(file: string, originalManifest: string, orig
 
 // npm can preserve a stale transitive placement across both install and update.
 // Rebuild only as a last resort and compare advisory identities with production.
-export function freshLock(file: string, originalManifest: string, originalLock: string, versions: Record<string, string>) {
+export function freshLock(file: string, originalManifest: string, originalLock: string, versions: Record<string, string>, peers: Record<string, string> = {}) {
   const candidateManifest = readFileSync("package.json", "utf8");
   const previousLock = readFileSync(file, "utf8");
   try {
     writeFileSync("package.json", originalManifest);
     writeFileSync(file, originalLock);
     const baseline = audit(["--package-lock-only"]);
-    writeFileSync("package.json", candidateManifest);
+    const requested = JSON.parse(candidateManifest);
+    const hinted = Object.keys(peers).length > 0;
+    writeFileSync("package.json", hinted ? JSON.stringify({ ...requested, dependencies: { ...requested.dependencies, ...peers } }) : candidateManifest);
     unlinkSync(file);
     const result = capture(["install", "--package-lock-only", "--ignore-scripts", "--no-audit", ...strict]);
     if (result.status !== 0) return;
+    if (hinted) {
+      // Remove the temporary root hints and let strict npm reify the actual manifest.
+      // No override or new dependency is added to the published source.
+      writeFileSync("package.json", candidateManifest);
+      const clean = capture(["install", "--package-lock-only", "--ignore-scripts", "--no-audit", ...strict]);
+      if (clean.status !== 0) return;
+    }
     const lock = readFileSync(file, "utf8");
     const packages = JSON.parse(lock).packages;
     checkHostedLockSources(packages);
+    if (hinted && Object.keys(peers).some(name => packages[""].dependencies?.[name] || packages["node_modules/" + name]?.version !== peers[name])) return;
     if (Object.entries(versions).some(([name, version]) => packages["node_modules/" + name]?.version !== version)) return;
     const candidate = audit(["--package-lock-only"]);
     if (!noNewFindings(baseline, candidate)) return;

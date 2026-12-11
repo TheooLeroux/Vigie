@@ -1,3 +1,4 @@
+import { ApiError } from "../http";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,7 +51,7 @@ export async function maintainSharedLock(target: UpdateTarget, result: UpdateRes
             const code = await readFile(join(source, path), "utf8");
             if (["git", "archive", "HEAD", "--show-toplevel"].every(word =>
               code.includes("'" + word + "'") || code.includes('"' + word + '"'))) {
-              throw new Error(await recordProjectRepair(target, expected.commit, "archive"));
+              throw new ApiError(await recordProjectRepair(target, expected.commit, "archive"));
             }
           }
         }
