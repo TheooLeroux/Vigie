@@ -12,7 +12,7 @@ import { repositoryAllowed } from "./github";
 import { fingerprint, hash, ProposalJournal } from "./npm-proposal";
 import { publishNpmProposal } from "./npm-publication";
 import { scanNodeSources } from "./security";
-import { dependencyBuildError } from "./dependency-build-error";
+import { railwayPnpmError } from "./dependency-build-error";
 import { runCommand } from "./process";
 import { pnpmVersion } from "../../../scripts/pnpm-dependency-build";
 import type { UpdateCheck, UpdateTarget } from "./types";
@@ -93,7 +93,7 @@ export async function updateRailwayPnpm(target: UpdateTarget, control?: Automati
       "-e", "HOME=/tmp", "-e", "CI=true", "-e", "VIGIE_BUILD_PROVIDER=railway", "-e", "VIGIE_SOURCE_SHA=" + base.commit,
       "node:" + node + "-bookworm", "sh", "-ec",
       "mkdir /tmp/app && cp -R /source/. /tmp/app && cd /tmp/app && cp /candidate.json package.json && node /worker.cjs && node /worker.cjs build && cat package.json > /out/package.json && cat pnpm-lock.yaml > /out/pnpm-lock.yaml"],
-      { timeout: 45 * 60_000, failureDiagnostic: dependencyBuildError });
+      { timeout: 45 * 60_000, failureDiagnostic: railwayPnpmError });
     const best = { manifest: await readFile(join(out, "package.json"), "utf8"), lock: await readFile(join(out, "pnpm-lock.yaml"), "utf8") };
     const lines = output.split(/\r?\n/);
     if (!lines.includes("VIGIE_NPM_OK") || !lines.includes("VIGIE_NPM_LOCK " + hash(best.lock)))

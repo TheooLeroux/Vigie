@@ -2,13 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { jsxImportAt } from "../scripts/vercel-dependency-diagnostic";
+import { generatesPrismaClient, jsxImportAt, needsTailwind3 } from "../scripts/vercel-dependency-diagnostic";
 import { changedEntries, compareLocks } from "../scripts/vercel-dependency-lock";
 import { affectedParents, priorityAlerts } from "../scripts/vercel-dependency-security";
 import { compatibleVersions, type PackageVersion } from "../src/lib/updates/versions";
 import { packageIdentity } from "../src/lib/updates/advisories";
 
 const parse = createRequire(resolve("package.json"))("next/dist/compiled/babel/parser").parse;
+
+test("La comparaison TypeScript reproduit la génération Prisma déclarée dans le build", () => {
+  for (const script of ["prisma generate && next build", "(prisma generate && next build) && node scripts/collect-installed-build-log.mjs"])
+    assert.ok(generatesPrismaClient(script));
+  for (const script of ["next build", "echo prisma generate && next build", "prisma generate --schema=custom && next build", undefined])
+    assert.equal(generatesPrismaClient(script), false);
+});
+
+test("La reprise PostCSS exige le diagnostic de migration et une production Tailwind 3", () => {
+  const error = "It looks like you're trying to use `tailwindcss` directly as a PostCSS plugin. Install `@tailwindcss/postcss`.";
+  assert.ok(needsTailwind3(error, "4.3.5", "3.4.19"));
+  assert.equal(needsTailwind3(error, "3.4.20", "3.4.19"), false);
+  assert.equal(needsTailwind3(error, "4.3.5", "4.1.0"), false);
+  assert.equal(needsTailwind3("Unknown PostCSS error", "4.3.5", "3.4.19"), false);
+});
 
 test("le diagnostic JSX désigne le composant importé dont la prop contient l’erreur", () => {
   const jsx =

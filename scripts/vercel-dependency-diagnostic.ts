@@ -63,3 +63,12 @@ export function buildSuspect(output: string, versions: Record<string, string>, l
     /* Missing parser or unsupported source: keep the original build error. */
   }
 }
+export function generatesPrismaClient(build: unknown) {
+  return typeof build === "string" && /^\s*\(*\s*prisma\s+generate\s*&&/.test(build);
+}
+
+export function needsTailwind3(output: string, candidate: string | undefined, locked: string | undefined) {
+  return /^3\.\d+\.\d+$/.test(locked ?? "") && /^4\.\d+\.\d+$/.test(candidate ?? "") &&
+    output.includes("trying to use `tailwindcss` directly as a PostCSS plugin") &&
+    output.includes("@tailwindcss/postcss");
+}

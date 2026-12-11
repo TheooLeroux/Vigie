@@ -5,6 +5,7 @@ import { hostedCraRoutes } from "../src/lib/updates/hosted-cra-output";
 import { pnpmVersion } from "../scripts/pnpm-dependency-build";
 import { productionPnpmVersion } from "../src/lib/updates/preview-provider";
 import { checkHostedLockSources } from "../scripts/vercel-dependency-lock";
+import { railwayPnpmError } from "../src/lib/updates/dependency-build-error";
 import type { AutomaticControl } from "../src/lib/automatic-control-state";
 import type { UpdateTarget } from "../src/lib/updates/types";
 
@@ -31,6 +32,14 @@ test("Le worker respecte le gestionnaire déclaré et le format du verrou pnpm",
   assert.equal(productionPnpmVersion([{ text: "Done in 1s using pnpm v10.28.0" }, { text: "Done in 2s using pnpm v9.15.9" }]), undefined);
   assert.throws(() => pnpmVersion({ packageManager: "yarn@1.2.3" }, "lockfileVersion: '9.0'"));
   assert.throws(() => pnpmVersion({}, "lockfileVersion: '?'"));
+});
+
+test("Railway expose le code du contrôle pnpm en échec, sans les sorties des essais précédents", () => {
+  const failure = ["Échec du contrôle pnpm run typecheck"];
+  const earlier = "VIGIE_PNPM_STEP install\nERR_PNPM_PEER_DEP_ISSUES\n";
+  assert.equal(railwayPnpmError(failure, earlier), failure[0]);
+  assert.equal(railwayPnpmError(failure, earlier + "VIGIE_PNPM_STEP run typecheck\nprivate.ts(1,1): error TS2345: private"),
+    "Échec du contrôle pnpm run typecheck (TS2345).");
 });
 
 test("Une entrée npm embarquée hérite uniquement de l’archive publique vérifiée de son parent", () => {
