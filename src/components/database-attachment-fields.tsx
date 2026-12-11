@@ -9,7 +9,6 @@ export const databaseProviderLabels: Record<DatabaseProvider, string> = {
   neon: "Neon",
   "railway-postgres": "PostgreSQL sur Railway",
   postgres: "PostgreSQL",
-  convex: "Convex",
   other: "Autre",
 };
 

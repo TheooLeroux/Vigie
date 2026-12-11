@@ -1,4 +1,3 @@
-import { convexTarget } from "../src/lib/convex-monitor";
 import { railwayPostgresTarget } from "../src/lib/railway-postgres-monitor";
 
 export const nesRailway = {
@@ -24,8 +23,8 @@ export const bilanRailway = {
 
 export const francofilRailway = {
   provider: "railway",
-  remoteId: convexTarget.railwayProjectId,
-  projectId: convexTarget.projectId,
+  remoteId: "cf029577-7789-4110-97c0-0e3210589030",
+  projectId: "829bf920-1a9c-4960-add6-109bedd2fb60",
   entry: "scripts/backup-francofil-railway.ts",
 } as const;
 

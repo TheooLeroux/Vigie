@@ -4,7 +4,6 @@ import { Database, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { DatabaseOption, ProjectDatabaseBlock } from "@/lib/project-database-catalog";
 import { DatabaseAttachmentFields, databaseProviderLabels, readDatabaseAttachment } from "./database-attachment-fields";
-import { ProjectConvex } from "./project-convex";
 import { ProjectNeon } from "./project-neon";
 import { ProjectRailwayPostgres } from "./project-railway-postgres";
 import { ProjectSupabase } from "./project-supabase";
@@ -37,7 +36,6 @@ function DatabaseCard({ block }: { block: ProjectDatabaseBlock }) {
     case "supabase": return <ProjectSupabase report={block.report} title={title} />;
     case "neon": return <ProjectNeon report={block.report} title={title} />;
     case "railway-postgres": return <ProjectRailwayPostgres report={block.report} title={title} />;
-    case "convex": return <ProjectConvex report={block.report} title={title} />;
   }
 }
 

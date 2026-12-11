@@ -16,15 +16,15 @@ def pack(folder, destination):
             "backend": {"app/build/bin/server.js", "app/package.json", "app/build/package.json"},
         }
         other_files = ["database.dump"]
-    elif manifest["format"] == "vigie.francofil-railway":
+    elif manifest["format"] == "vigie.francofil-railway" and manifest["version"] == 2:
         requirements = {
             "web": {"app/package.json", "app/apps/web/.output/server/index.mjs", "app/apps/web/.output/public/manifest.webmanifest",
-                    "app/apps/web/convex/schema.ts", "app/tools/backups/Dockerfile", "app/tools/backups/cli.mjs",
+                    "app/tools/backups/Dockerfile", "app/tools/backups/cli.mjs",
                     "app/tools/backups/package-lock.json", "app/tools/backups/restore.mjs"},
             "surveillance": {"app/surveillance.mjs"},
             "backup-worker": {"app/cli.mjs", "app/package.json", "app/package-lock.json", "app/restore.mjs"},
         }
-        other_files = ["convex-manifest.json", "convex.zip.age"]
+        other_files = []
     else:
         raise ValueError("Unknown backup format")
     for role, required in requirements.items():
@@ -44,8 +44,6 @@ def pack(folder, destination):
             with path.open("rb") as stream:
                 files[name] = {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
             archive.write(path, name)
-        if manifest["format"] == "vigie.francofil-railway" and files["convex.zip.age"]["sha256"] != manifest["convex"]["encryptedSha256"]:
-            raise ValueError("Convex payload differs from the original manifest")
         archive.writestr("manifest.json", json.dumps({**manifest, "files": files}, ensure_ascii=False))
     with ZipFile(destination) as archive:
         for name, info in files.items():

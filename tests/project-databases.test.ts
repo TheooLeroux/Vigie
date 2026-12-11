@@ -107,3 +107,17 @@ test("L’ajout rattache la base avant de demander la première collecte et expo
   assert.equal(again.collectionQueued, false);
   assert.equal(dispatch.mock.callCount(), 1);
 });
+
+test("Les anciens rattachements Convex sont exclus des fiches et des contrôles", async () => {
+  const project = await createProject("live", createProjectSchema.parse({ name: "Ancien rattachement" }));
+  const path = `projects/${project.id}/databases`;
+  await call("GET", "projects/database-options");
+  const retired = "convex:ancien-deploiement";
+  await (await hostingStorage()).prepare(
+    "INSERT INTO project_database_links(id,project_id,workspace,provider,label,identity,target_id) VALUES(?,?,?,?,?,?,?)",
+  ).run("ancien-lien", project.id, "live", "convex", "Ancienne base", retired, retired);
+  const detail = await (await call("GET", `projects/${project.id}`)).json();
+  assert.deepEqual(detail.databaseBlocks, []);
+  assert.equal((await activeDatabaseLinkTargets()).has(retired), false);
+  assert.equal((await call("POST", path, { kind: "new", provider: "convex", name: "Base" })).ok, false);
+});

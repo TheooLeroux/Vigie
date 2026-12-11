@@ -1,7 +1,5 @@
 import { Client } from "pg";
 import { z } from "zod";
-import { convexTarget } from "../convex-monitor";
-import { readProductionConvex } from "../connectors/production-convex";
 import { neonTargets, neonMonitorRole } from "../neon-monitor";
 import { railwayPostgresTarget } from "../railway-postgres-monitor";
 import { supabaseTargets } from "../supabase-monitor";
@@ -69,11 +67,6 @@ export async function readAttachedDatabase(id: string) {
   if (id === "railway-postgres:" + railwayPostgresTarget.serviceId) {
     try { await railwaySql(); } catch { throw new Error("La lecture SQL du service PostgreSQL Railway actif a échoué."); }
     return "SELECT 1 confirmé dans le conteneur PostgreSQL actif.";
-  }
-  if (id === "convex:" + convexTarget.deployment) {
-    const connection = await railwayConnection(convexTarget.projectId, convexTarget.railwayProjectId);
-    const result = await readProductionConvex(connection).catch(() => { throw new Error("Requête de métadonnées Convex non confirmée."); });
-    return "Requête Convex confirmée sur " + result.deployment + " (" + result.functionCount + " fonctions).";
   }
   throw new Error("Aucune sonde correspondant à cette base.");
 }

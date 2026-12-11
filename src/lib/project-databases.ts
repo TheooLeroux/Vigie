@@ -7,7 +7,7 @@ import { databaseTargets, type DatabaseOption, type DatabaseProvider, type Proje
 import { database } from "./storage";
 import type { Project, Workspace } from "./types";
 
-const provider = z.enum(["supabase", "neon", "railway-postgres", "convex", "postgres", "other"]);
+const provider = z.enum(["supabase", "neon", "railway-postgres", "postgres", "other"]);
 const input = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("monitored"), targetId: z.string().max(120) }).strict(),
   z.object({ kind: z.literal("new"), provider, name: z.string().trim().min(1).max(100),
@@ -30,14 +30,14 @@ async function storage() {
 
 async function projectLinks(projectId: string, workspace: Workspace) {
   return await (await storage()).prepare(
-    "SELECT id,provider,label,reference,target_id FROM project_database_links WHERE project_id=? AND workspace=? ORDER BY label,id",
+    "SELECT id,provider,label,reference,target_id FROM project_database_links WHERE project_id=? AND workspace=? AND provider<>'convex' ORDER BY label,id",
   ).all(projectId, workspace) as Link[];
 }
 
 export async function activeDatabaseLinkTargets() {
   const rows = await (await storage()).prepare(`SELECT DISTINCT link.target_id FROM project_database_links link
     JOIN projects p ON p.id=link.project_id AND p.workspace=link.workspace
-    WHERE link.workspace='live' AND link.target_id IS NOT NULL AND json_extract(p.data,'$.lifecycle')='active'`).all() as { target_id: string }[];
+    WHERE link.workspace='live' AND link.provider<>'convex' AND link.target_id IS NOT NULL AND json_extract(p.data,'$.lifecycle')='active'`).all() as { target_id: string }[];
   return new Set(rows.map(row => row.target_id));
 }
 
