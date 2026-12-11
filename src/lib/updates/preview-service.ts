@@ -1,3 +1,4 @@
+import { browserBuildInputs } from "./browser-test-proof";
 import { readBrowserTestProof, rememberBrowserHost } from "./browser-test-storage";
 import { sourceBuildFailure } from "./dependency-build-error";
 import { readFile } from "node:fs/promises";
@@ -227,6 +228,21 @@ export async function hostedDependencyPreflight(key: Key) {
     const receipt = !profile && await current(key);
     const previousManager = receipt && receipt.state === "ready" && receipt.deploymentId === scope.productionId && receipt.commit === scope.commit ? receipt.manager : undefined;
     return { scope, source, framework: staticFramework || framework, manager: profile?.manager ?? previousManager ?? "npm", staticFramework, hostedRoutes: staticSite?.hostedRoutes };
+  });
+}
+
+export async function observedBrowserInputs(key: Key, commit: string, production: string) {
+  const run = await current(key);
+  if (!run?.deploymentId || run.environment !== "production" || run.commit !== commit || run.archiveTree ||
+      run.manager !== "npm" || run.productionId !== production && !(run.state === "ready" && run.deploymentId === production)) return;
+  return withVercelCredentials(key.connectionId, async (token, team) => {
+    const api = vercelPreviewApi(token, team);
+    const d = await api("/v13/deployments/"+run.deploymentId);
+    if (d.id !== run.deploymentId || d.projectId !== key.remoteId || d.target !== "production" || d.gitSource?.sha !== commit ||
+        d.meta?.vigieDependencyMode !== "npm" || d.meta?.vigieBaseline !== run.productionId || d.meta?.vigieRequest !== run.requestId) return;
+    const events = await api("/v3/deployments/"+run.deploymentId+"/events?limit=1000&direction=backward");
+    if (!Array.isArray(events)) return;
+    return browserBuildInputs(events.map(e => String(e?.text ?? e?.payload?.text ?? "").trim()), d.projectSettings?.nodeVersion);
   });
 }
 

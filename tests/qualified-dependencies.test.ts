@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesBrowserProof } from "../src/lib/updates/browser-test-proof";
+import { matchesBrowserProof, browserBuildInputs } from "../src/lib/updates/browser-test-proof";
 import { qualifiedDependencies } from "../src/lib/updates/qualified-dependencies";
 import { hostedCraRoutes } from "../src/lib/updates/hosted-cra-output";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
@@ -183,4 +183,11 @@ test("Une preuve navigateur lie la source, la production, le runtime et les deux
     assert.equal(matchesBrowserProof(proof,{...proof,...change},now),false);
   assert.equal(matchesBrowserProof(proof,proof,now+6*60*60_000),false);
   assert.equal(matchesBrowserProof({...proof,checkedAt:now+1},proof,now),false);
+});
+
+test("Les bibliothèques navigateur suivent la version complète de Node observée chez Vercel", () => {
+  const hash="a".repeat(64), line=["VIGIE_BROWSER_INPUT","24.24.0",hash,hash,"different"].join(" ");
+  assert.deepEqual(browserBuildInputs([line],"24.x"),{node:"24.24.0",manifest:hash,lock:hash});
+  assert.equal(browserBuildInputs([line],"22.x"),undefined);
+  assert.equal(browserBuildInputs(["texte "+line],"24.x"),undefined);
 });

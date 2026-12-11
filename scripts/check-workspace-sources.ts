@@ -77,7 +77,11 @@ async function main() {
         if (ids.length !== 1 || target.provider !== "vercel" || target.root || active?.commit !== commit || !active?.id)
           throw new Error("Un seul projet Vercel à la racine et un commit de production confirmé sont requis.");
         const { checkBrowserCandidate } = await import("./check-browser-candidate");
-        await checkBrowserCandidate(target, commit, active.id);
+        const { observedBrowserInputs, browserCandidateBaseline, previewStatus } = await import("../src/lib/updates/preview-service");
+        const key = {projectId, connectionId:target.connectionId, remoteId:target.remoteId};
+        const observed = await observedBrowserInputs(key,commit,active.id);
+        const baseline = browserCandidateBaseline(await previewStatus(key) ?? undefined,{commit,productionId:active.id});
+        await checkBrowserCandidate(target, commit, active.id, baseline, observed?.node);
         continue;
       }
       const buildFile = /^(?:node )((?:scripts\/)[\w-]+\.(?:mjs|cjs|js))$/.exec(scripts["vercel-build"] || "")?.[1];

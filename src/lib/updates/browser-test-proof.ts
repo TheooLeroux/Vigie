@@ -16,3 +16,11 @@ export function matchesBrowserProof(proof: BrowserTestProof | undefined, source:
     proof.manifest === source.manifest && proof.lock === source.lock && Number.isSafeInteger(proof.checkedAt) &&
     proof.checkedAt <= now && now - proof.checkedAt < 6*60*60_000;
 }
+
+// Use only an exact runtime recorded by the worker for the selected Vercel Node line.
+export function browserBuildInputs(lines: string[], runtime?: string) {
+  for (const line of lines) {
+    const m = /^VIGIE_BROWSER_INPUT (\d{1,2}\.\d{1,3}\.\d{1,3}) ([a-f0-9]{64}) ([a-f0-9]{64}) (?:verified|different|untested)$/.exec(line);
+    if (m && runtime === m[1].split(".")[0]+".x") return {node:m[1],manifest:m[2],lock:m[3]};
+  }
+}
