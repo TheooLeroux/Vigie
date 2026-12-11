@@ -166,12 +166,20 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
             !Array.isArray(entry.output) || (expectedRoutes === undefined && entry.output.some((item: any) => item.type !== "file"))) ||
             detail.crons?.length || Object.keys(detail.functions ?? {}).length)
           return failed("La sortie candidate contient des éléments non statiques.");
-        const page = await http(url, { redirect: "manual", signal: AbortSignal.timeout(15_000) });
+        const requestPage = (secret?: string) => http(url, { redirect: "manual", signal: AbortSignal.timeout(15_000),
+          ...(secret && { headers: { "x-vercel-protection-bypass": secret } }) });
+        let page = await requestPage();
         await page.body?.cancel();
+        const location = page.headers.get("location");
+        if (page.status >= 300 && page.status < 400 && location && /^https:\/\/vercel\.com\/sso-api(?:[?#]|$)/.test(location)) {
+          // Use only an administrator's dedicated opt-in on the verified project.
+          const keys = Object.entries(project.protectionBypass ?? {}).filter(([key, config]: [string, any]) =>
+            /^[a-zA-Z0-9]{32}$/.test(key) && config?.scope === "automation-bypass" && config.note === "Vigie - verification HTTP avant publication");
+          if (keys.length !== 1) return failed("Vercel protège le candidat par authentification. La page d’accueil reste à vérifier avant publication.");
+          page = await requestPage(keys[0][0]);
+          await page.body?.cancel();
+        }
         if (!page.ok) {
-          const location = page.headers.get("location");
-          if (page.status >= 300 && page.status < 400 && location && /^https:\/\/vercel\.com\/sso-api(?:[?#]|$)/.test(location))
-            return failed("Vercel protège le candidat par authentification. La page d’accueil reste à vérifier avant publication.");
           return failed(`Le déploiement statique candidat ne sert pas sa page d’accueil (HTTP ${page.status}).`);
         }
       }
