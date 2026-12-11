@@ -283,6 +283,19 @@ test("Railway : enregistrer les versions par déploiement de production et écar
   assert.match((await cronReport()).issues[0], /tâche planifiée/);
 
   const auditRows: string[] = [];
+  // An incomplete scan of an unchanged binary must be retried after its short expiry.
+  web.activeDeployments[0].id = randomUUID();
+  await applyRailwaySnapshot(connection.id, [remote]);
+  await collectRailwayProductionVersions(project.id, { ...readers, binaries: async (target, id, shellAvailable) => target.remoteId === web.id
+    ? { packages: [], executables: 1, truncated: true, unidentifiedExecutables: 1, unversioned: [] }
+    : readers.binaries(target, id, shellAvailable) });
+  const readsBeforeRetry = binaryReads;
+  t.mock.timers.tick(16 * 60_000);
+  await applyRailwaySnapshot(connection.id, [remote]);
+  await collectRailwayProductionVersions(project.id, readers);
+  assert.equal(binaryReads, readsBeforeRetry + 1);
+  assert.ok(await readRailwayCaddyInventory(front, { ...publication, deploymentId: web.activeDeployments[0].id }));
+
   const beforeAudit = await cronReport();
   db.cronSchedule = "0 2 * * *";
   await applyRailwaySnapshot(connection.id, [remote]);

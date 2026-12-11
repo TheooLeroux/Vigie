@@ -74,6 +74,7 @@ type ImageInventory = Awaited<ReturnType<typeof readRailwayImageVersions>>;
 type ContainerInventory = Awaited<ReturnType<typeof readRailwayContainerVersions>>;
 type BinaryInventory = Awaited<ReturnType<typeof readRailwayBinaryVersions>> & { caddyBuild?: CaddyBuild };
 function reusableBinary(inventory?: BinaryInventory | null) {
+  if (inventory?.truncated || inventory?.unidentifiedExecutables) return;
   if (inventory?.unversioned.includes(caddyModule) && inventory.minimalCaddy === undefined) return;
   return inventory;
 }
