@@ -8,6 +8,7 @@ import { readUpdateHistory, readUpdateRun, readUpdateSource, updateStorage, writ
 import { projectTargetSnapshot, updateScope, updateTargets } from "./targets";
 import { applySourceBlocks, previewTargets } from "./preview-targets";
 import { projectUpdateActions } from "./project-actions";
+import { servicePublication } from "./publication-status";
 import { savedPreviews, startProductionUpdate } from "./preview-service";
 import { activeUpdateStages, type UpdateRun, type UpdateState } from "./types";
 import { currentSourceDeployment } from "./providers";
@@ -61,13 +62,18 @@ export async function projectUpdates(projectId: string): Promise<UpdateState> {
     const target = previews.find(p => p.connectionId === row.connection_id && p.remoteId === row.remote_id);
     if (target) target.run = JSON.parse(row.data);
   }
+  const publications = targets.flatMap(target => {
+    const row = saved.find(s => target.provider === "vercel" && s.connection_id === target.connectionId && s.remote_id === target.remoteId);
+    const status = servicePublication(target,detail,runs,row && JSON.parse(row.data));
+    return status ? [status] : [];
+  });
   const wordpressSettings = wordpressTargets.map(target => {
     const history = [...runs, ...(assessment ? [assessment] : [])].flatMap(run => run.results.filter(result => result.targetId === target.id));
     const licenses = history.flatMap(result => result.wordpressLicenses ? [result.wordpressLicenses] : [])
       .sort((first, second) => second.checkedAt.localeCompare(first.checkedAt))[0];
     return { targetId: target.id, licenses };
   });
-  return { assessment, wordpressSettings, enabled: updatesEnabled(), disabledReason: updatesDisabledReason(), targets, previews, railpackImageReports, automaticControls: automaticControls.filter(item => item !== null), currentSecurity, runs,
+  return { assessment, wordpressSettings, publications, enabled: updatesEnabled(), disabledReason: updatesDisabledReason(), targets, previews, railpackImageReports, automaticControls: automaticControls.filter(item => item !== null), currentSecurity, runs,
     blockedTargetIds: targets.filter(target => blockedScopes.has(updateScope(target))).map(target => target.id),
     pendingRuns: pending.map(({ id, stage, updatedAt, message }) => ({ id, stage, updatedAt, message })),
   };

@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { downloadGitArchive, extractArchive } from "../src/lib/updates/executor";
 import { runCommand } from "../src/lib/updates/process";
+import { confirmedBrowserInputs, type BrowserInputs } from "../src/lib/updates/browser-test-proof";
+import { ApiError } from "../src/lib/api-error";
 import { repositoryAllowed } from "../src/lib/updates/github";
 import type { HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
 import type { UpdateTarget } from "../src/lib/updates/types";
@@ -52,7 +54,7 @@ async function browserTests(args: string[]) {
   });
 }
 
-export async function checkBrowserCandidate(target: UpdateTarget, commit: string, production: string, baseline?: HostedNpmPlan, observedNode?: string) {
+export async function checkBrowserCandidate(target: UpdateTarget, commit: string, production: string, baseline?: HostedNpmPlan, observedNode?: string, expected?: BrowserInputs, refresh?: () => Promise<BrowserInputs>) {
   if (target.provider !== "vercel" || !target.configured || target.mode !== "git" || target.root || !target.repository ||
       (!repositoryAllowed(target.repository) && !(process.env.VIGIE_DEPENDENCY_READ_REPOSITORIES || "").split(/[,\s]+/).includes(target.repository)) ||
       !/^[a-f0-9]{40}$/.test(commit) || !/^dpl_[a-zA-Z0-9]+$/.test(production))
@@ -74,8 +76,8 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
     const baseArgs = ["run","--rm","--name",container,"--init","--read-only","--cap-drop=ALL","--security-opt=no-new-privileges",
       "--pids-limit=1024","--cpus=3","--memory=6g","--user",uid,"--tmpfs","/tmp:rw,exec,size=3g",
       "--shm-size=1g","-w","/work","-e","HOME=/tmp","-e","CI=true","-e","HUSKY=0"];
-    const runtime = observedNode ?? process.versions.node;
-    if (!/^\d{1,2}\.\d{1,3}\.\d{1,3}$/.test(runtime)) throw new Error("Runtime du navigateur non qualifié.");
+    const runtime = observedNode;
+    if (!runtime || !/^\d{1,2}\.\d{1,3}\.\d{1,3}$/.test(runtime)) throw new Error("Runtime du navigateur non qualifié.");
     const image = "node:"+runtime+"-bookworm";
     const node = join(work,"node");
     const runtimeContainer = container+"-node";
@@ -103,6 +105,8 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
         await runCommand("docker",[...args,image,"npm","ci","--no-audit",...strict],{timeout:6*60_000,errorPatterns:errors});
       }
       const manifest=await readFileChecked(join(dir,"package.json")), locked=await readFileChecked(join(dir,"package-lock.json"));
+      if (phase==="candidate" && expected && !await confirmedBrowserInputs({node:runtime,manifest:digest(manifest),lock:digest(locked)},expected,refresh))
+        throw new ApiError("Vigie · Le manifeste, le verrou ou Node diffère du candidat préparé par Vercel. Tests navigateur arrêtés avant exécution.",409);
       const version=JSON.parse(locked).packages?.["node_modules/playwright-core"]?.version;
       if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Version de Playwright absente du verrou.");
       const it = JSON.parse(manifest).scripts;

@@ -203,6 +203,7 @@ function applicationBuild(manifest: State["manifest"], cwd: string, file: string
     const env = args[0] === "run" && args[1] === "test" ? hostedTestEnvironment(process.env) : process.env;
     const testing = args[0] === "run" && args[1] === "test";
     const typecheck = args[0] === "run" && args[1] === "typecheck";
+    console.log("VIGIE_STEP", typecheck ? "typecheck" : testing ? "tests" : "compilation");
     const r = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: typecheck || testing ? 600_000 : 300_000, maxBuffer: 16_000_000 });
     if (typecheck && (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
       throw new Error("Le contrôle TypeScript a dépassé le délai de dix minutes.");
@@ -328,6 +329,7 @@ async function build(state: State) {
   };
   integrationTests();
   verifyFiles(state.file, candidate);
+  console.log("VIGIE_STEP audit");
   if (!state.pinned) await improveSecurity(state.file, candidate.versions, () => {
     npm(["ci", "--no-audit", ...strict]);
     verifyInstalledTree();
@@ -381,6 +383,12 @@ async function run() {
   ))
     throw new Error("Identité du build Vercel non confirmée.");
   if (process.argv[2] === "build") return build(JSON.parse(readFileSync(saved, "utf8")));
+  if (!isolated && process.env.VIGIE_BROWSER_TEST_PROOF) {
+    const proof: BrowserTestProof = JSON.parse(process.env.VIGIE_BROWSER_TEST_PROOF);
+    if (proof.node !== process.versions.node)
+      throw new Error("La version Node du constructeur a changé depuis les tests navigateur.");
+  }
+  console.log("VIGIE_STEP installation");
   const manifest = JSON.parse(readFileSync("package.json", "utf8"));
   const lockFile = existsSync("npm-shrinkwrap.json") ? "npm-shrinkwrap.json" : "package-lock.json";
   if (
@@ -450,6 +458,7 @@ async function run() {
       }
       catch (second) {
         if (!recoverable(second)) throw second;
+        console.log("VIGIE_STEP verrou initial");
         const reason = originalNpmProblem(state.file, state.originalManifest, state.originalLock);
         if (reason) throw new Error("Mise à jour bloquée. " + reason);
         const edge = state.lastConflict;
@@ -465,6 +474,12 @@ async function run() {
         throw second instanceof Error && second.message === "Cette combinaison a déjà été essayée." ? first : second;
       }
     }
+  }
+  if (!isolated && process.env.VIGIE_BROWSER_INPUTS_ONLY === "1") {
+    if (!state.candidate) throw new Error("Verrou candidat introuvable.");
+    verifyFiles(state.file,state.candidate);
+    console.log("VIGIE_BROWSER_INPUT",process.versions.node,state.candidate.manifestHash,state.candidate.lockHash,"untested");
+    throw new Error("Relevé de l’environnement terminé avant compilation.");
   }
   writeFileSync(saved, JSON.stringify(state), { mode: 0o600 });
 }

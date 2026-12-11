@@ -1,3 +1,4 @@
+import { ApiError } from "../api-error";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import { normalizeImageDigest } from "../image-reference";
 import { readDockerNode, type DockerNodeProof } from "./docker-node";
 import { qualifiedDependencies } from "./qualified-dependencies";
 import { activeNpmReleaseSource } from "./npm-release-source";
-import { providerPreflight, readRailwayInstance } from "./providers";
+import { providerPreflight, readRailwayInstance, verifyRailwayBuilder } from "./providers";
 import { repositoryAllowed } from "./github";
 import { fingerprint, hash, ProposalJournal } from "./npm-proposal";
 import { publishNpmProposal } from "./npm-publication";
@@ -36,8 +37,7 @@ export async function railwayPnpmPreflight(target: UpdateTarget, control?: Autom
   const data = await readRailwayInstance(target);
   const instance = data.serviceInstance, active = instance.activeDeployments;
   const deployedBuilder = active?.[0]?.meta?.serviceManifest?.build?.builder;
-  if (deployedBuilder && deployedBuilder !== "RAILPACK")
-    throw new Error("Le déploiement actif a été construit avec un autre constructeur que Railpack. Une migration du constructeur doit d’abord être qualifiée.");
+  verifyRailwayBuilder(instance.builder,deployedBuilder,false);
   const evidence = deploymentEvidence(active?.[0]?.meta);
   if (active?.length !== 1 || active[0].status !== "SUCCESS" || active[0].id !== source.deploymentId ||
       (!release && (evidence?.commit !== source.commit || evidence.branch !== target.branch)))
@@ -79,17 +79,10 @@ export async function updateRailwayPnpm(target: UpdateTarget, control?: Automati
     const nodeRange = manifest.engines?.node ?? "*";
     const versionFile = [".node-version", ".nvmrc"].find(f => names.includes(prefix + f));
     const declaredNode = versionFile && (await readFile(join(dir, versionFile), "utf8")).trim();
-    const requested = base.node || declaredNode || nodeRange;
-    let node = valid(requested);
-    if (!node) {
-      const { maxSatisfying } = await import("semver");
-      const response = await fetch("https://nodejs.org/dist/index.json", { signal: AbortSignal.timeout(20_000) });
-      if (!response.ok) throw new Error("Catalogue Node indisponible.");
-      const index = await response.json() as {version: string; lts: string | false}[];
-      node = maxSatisfying(index.filter(v => v.lts && satisfies(v.version, nodeRange)).map(v => v.version.slice(1)), requested);
-    }
-    if (!node || !satisfies(node, nodeRange) || (declaredNode && !satisfies(node, declaredNode)))
-      throw new Error("Runtime Node incompatible avec les sources pnpm.");
+    const node = valid(base.node);
+    if (!node) throw new ApiError("Hébergement · Version exacte de Node absente du déploiement Railway. Actualisez le relevé du runtime avant les tests pnpm.",409);
+    if (!satisfies(node,nodeRange) || (declaredNode && !satisfies(node,declaredNode)))
+      throw new ApiError("Projet · Le runtime Node actif "+node+" est incompatible avec les sources pnpm.",409);
     await writeFile(join(dir, "package.json"), initial.manifest);
     await writeFile(join(dir, "pnpm-lock.yaml"), initial.lock);
     const baseline = await scanNodeSources(source, [target.root], names);

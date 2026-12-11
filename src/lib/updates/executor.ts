@@ -1,7 +1,8 @@
 import { updateRailwayPnpm } from "./railway-pnpm";
 import { activeNpmReleaseSource } from "./npm-release-source";
+import { sameBrowserInputs } from "./browser-test-proof";
 import { readBrowserTestProof } from "./browser-test-storage";
-import { awaitProductionUpdate, browserCandidateBaseline, hostedDependencyPreflight, observedBrowserInputs, previewStatus, startProductionUpdate } from "./preview-service";
+import { PublishedUpdateError, awaitProductionUpdate, browserCandidateBaseline, hostedDependencyPreflight, observedBrowserInputs, probeBrowserInputs, previewStatus, startProductionUpdate } from "./preview-service";
 import { randomUUID } from "node:crypto";
 import { runProductionWordPress } from "./wordpress-production";
 import { DatabaseCheckError, projectDatabaseCheck } from "./database-check";
@@ -827,16 +828,23 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
             const key = { projectId: target.projectId, remoteId: target.remoteId, connectionId: target.connectionId };
             await progress("updating", "Validation des dépendances sur les sources hébergées par Vercel.");
             if (target.browserValidation) {
-              const { scope, manager } = await hostedDependencyPreflight(key);
+              const checked = await hostedDependencyPreflight(key);
+              const {scope,manager} = checked;
               if (manager !== "npm" || scope.productionId !== target.browserValidation.deployment || scope.commit !== target.browserValidation.commit)
                 throw new ApiError("La production a changé avant le test navigateur.", 409);
               const observed = await observedBrowserInputs(key,scope.commit,scope.productionId);
               const proof = await readBrowserTestProof(target.id,scope.commit,scope.productionId);
-              if (!proof || observed && (proof.node !== observed.node || proof.manifest !== observed.manifest || proof.lock !== observed.lock)) {
+              if (!proof || observed && !sameBrowserInputs(proof,observed)) {
                 await progress("checking", "Exécution des tests navigateur du projet en environnement isolé.");
                 const { checkBrowserCandidate } = await import("../../../scripts/check-browser-candidate");
-                const baseline = browserCandidateBaseline(await previewStatus(key) ?? undefined, scope);
-                await checkBrowserCandidate(target, scope.commit, scope.productionId, baseline, observed?.node);
+                const previous = await previewStatus(key);
+                const baseline = browserCandidateBaseline(previous ?? undefined, scope);
+                const refreshInputs = () => probeBrowserInputs(key,checked,baseline);
+                const replay = observed && previous?.state === "failed" && previous.productionId === scope.productionId &&
+                  Date.now() - Date.parse(previous.startedAt) < 15 * 60_000;
+                const inputs = replay ? observed : await refreshInputs();
+                await checkBrowserCandidate(target, scope.commit, scope.productionId, baseline, inputs.node, inputs, replay ? refreshInputs : undefined);
+                await progress("updating", "Publication du candidat vérifié sur Vercel.");
               }
             }
             const started = await startProductionUpdate(key, run.id, undefined, target.browserValidation);
@@ -856,7 +864,11 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
           } else if (npmTargets.has(targets[0].id)) {
             await progress("updating", "Validation npm et publication directe chez l’hébergeur.");
             const output = await runCommand(process.execPath, ["--import", "tsx", "scripts/propose-node.ts", "--deploy", "--target", targets[0].id],
-              { cwd: process.cwd(), timeout: 90 * 60_000, acceptedExitCodes: [2] });
+              { cwd: process.cwd(), timeout: 90 * 60_000, acceptedExitCodes: [2], failureDiagnostic: lines => {
+                const cause = lines.map(s => s.trim().replace(/^Error: /,"")).find(s =>
+                  /^Hébergement · (?:Production Railway différente du relevé\. Actualisez la fiche avant les tests npm\.|Node diffère entre la production Railway et le candidat npm\.|Version exacte de Node absente de la production Railway\.|Constructeur Railway configuré (?:RAILPACK|DOCKERFILE), constructeur actif (?:NIXPACKS|RAILPACK|DOCKERFILE|non reconnu)\. Vérifiez la recette du déploiement avant les tests\.)$/.test(s));
+                return cause;
+              } });
             const report = JSON.parse(output);
             if (report.blockedDatabaseCheck) throw new DatabaseCheckError(report.blockedDatabaseCheck, report.blockedDatabaseCheck.scope);
             if (report.publicationFailed === true) {
@@ -935,6 +947,11 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
           } else requireZeroFinalFindings(results);
           if (results.some(result => result.stage !== "completed")) throw new ApiError("Le résultat final du service n’est pas confirmé.", 502);
         } catch (error) {
+          if (error instanceof PublishedUpdateError) {
+            results[0].stage = "attention";
+            results[0].deploymentId = error.deploymentId;
+            results[0].stopPhase = "after";
+          }
           if (error instanceof DatabaseCheckError) {
             const checks = results[0].checks ??= [];
             if (!checks.includes(error.check)) checks.push(error.check);
@@ -949,6 +966,9 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
           for (const [index, result] of results.entries()) {
             // Final security checks already mark the failing result. Earlier candidate refusals are history.
             if (result.stage === "completed") continue;
+            if (error instanceof DatabaseCheckError && error.check.phase === "after") result.stopPhase = "after";
+            else if (stage === "failed" && result.stage === "checking" && error instanceof ApiError && error.status === 409)
+              result.stopPhase = "before";
             result.stage = stage;
             if (error instanceof NodePreparationError) {
               const root = targets[index].root;

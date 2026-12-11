@@ -24,3 +24,16 @@ export function browserBuildInputs(lines: string[], runtime?: string) {
     if (m && runtime === m[1].split(".")[0]+".x") return {node:m[1],manifest:m[2],lock:m[3]};
   }
 }
+
+export type BrowserInputs = Pick<BrowserTestProof,"node"|"manifest"|"lock">;
+
+export function sameBrowserInputs(actual: BrowserInputs, expected: BrowserInputs) {
+  return actual.node === expected.node && actual.manifest === expected.manifest && actual.lock === expected.lock;
+}
+
+// A previous attempt can describe an older selection at the same commit.
+// Recheck once against the current builder before spending time on the suite.
+export async function confirmedBrowserInputs(actual: BrowserInputs, reference: BrowserInputs, refresh?: () => Promise<BrowserInputs>) {
+  if (sameBrowserInputs(actual,reference)) return true;
+  return !!refresh && sameBrowserInputs(actual,await refresh());
+}

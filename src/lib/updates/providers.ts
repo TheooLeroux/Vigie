@@ -54,6 +54,17 @@ export async function currentSourceDeployment(target: UpdateTarget): Promise<str
   if (instance.source?.repo || instance.source?.image || sourceRoot(instance.rootDirectory) !== target.root) throw new ApiError("La source du service Railway a changé. Synchronisez sa fiche.");
   return instance.activeDeployments?.[0]?.id || null;
 }
+export function verifyRailwayBuilder(configured: string, deployed: unknown, sourceDockerfile?: boolean) {
+  if (typeof deployed !== "string") return; // Older deployments omit the build recipe.
+  // Railpack may intentionally auto-detect a Dockerfile that the update also builds.
+  if (configured === "RAILPACK" && deployed === "DOCKERFILE" && sourceDockerfile !== false) return;
+  if (configured !== deployed) {
+    const actual = ["NIXPACKS","DOCKERFILE","RAILPACK"].includes(deployed) ? deployed : "non reconnu";
+    const selected = ["NIXPACKS","DOCKERFILE","RAILPACK"].includes(configured) ? configured : "non reconnu";
+    throw new ApiError("Hébergement · Constructeur Railway configuré "+selected+", constructeur actif "+actual+". Vérifiez la recette du déploiement avant les tests.",409);
+  }
+}
+
 export async function providerPreflight(target: UpdateTarget, nodeVersion: string, readers = { instance: readRailwayInstance, railway: railwayUpdateRequest, vercel: vercelUpdateRequest },
   observeRailpack?: (evidence: ReturnType<typeof deploymentEvidence>) => void, previousArchive?: string) {
   if (target.provider === "vercel") {
@@ -68,6 +79,7 @@ export async function providerPreflight(target: UpdateTarget, nodeVersion: strin
   if (target.builder && target.builder !== instance.builder) throw new ApiError("Le mode de construction Railway a changé. Synchronisez sa fiche.");
   if (instance.latestDeployment && ["INITIALIZING", "QUEUED", "BUILDING", "DEPLOYING", "WAITING"].includes(instance.latestDeployment.status)) throw new ApiError("Railway déploie déjà ce service. Attendez la fin de son déploiement.");
   if (githubRepository(instance.source?.repo) !== target.repository || instance.source?.image || sourceRoot(instance.rootDirectory) !== target.root || !["RAILPACK", "DOCKERFILE"].includes(instance.builder)) throw new ApiError("La source Railway a changé. Synchronisez le projet avant de recommencer.");
+  verifyRailwayBuilder(instance.builder,instance.activeDeployments?.[0]?.meta?.serviceManifest?.build?.builder);
   const evidence = deploymentEvidence(instance.activeDeployments?.[0]?.meta);
   const archiveActive = !!previousArchive && instance.activeDeployments?.length === 1 && instance.activeDeployments[0].id === previousArchive;
   if (target.mode === "git" && !archiveActive && evidence?.branch !== target.branch) throw new ApiError("La branche Railway n’est pas confirmée. Synchronisez le projet avant de recommencer.");

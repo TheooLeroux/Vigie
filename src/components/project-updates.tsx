@@ -264,6 +264,15 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
     {error && <p role="alert" className="updates-error">{error} <button className="text-button" onClick={() => void refresh().catch(() => {})}>Réessayer le chargement</button></p>}
     {active && <><UpdateProgress run={latest} />{closeButton(latest)}</>}
     <div className="maintenance-sections">
+      {state?.publications && state.publications.length > 0 && <section aria-label="État de publication par service">
+        <h3>Publication par service</h3>
+        {state.publications.map(item => <div className="updates-target" key={item.targetId}>
+          <strong>{item.name} — {item.status}</strong>
+          {item.activeId ? <p>En production au {formatDate(item.observedAt!)} · <code>{item.activeId}</code></p> : item.tracksDeployment && <p>Version en production non confirmée pour cette tentative.</p>}
+          {item.reason && item.reason !== item.status && <p>{item.reason}</p>}
+          {item.diagnostic && item.diagnostic !== item.reason && <p>{item.diagnostic}</p>}
+        </div>)}
+      </section>}
       {children}
       {latest && !active && <MaintenanceDetails label="Dernière tentative"
         status={`${updateStopSummary(latest)?.title || "Terminée"} · ${formatDate(latest.updatedAt)}`} warning={latest.stage !== "completed"}>

@@ -9,6 +9,9 @@ export type PreviewRun = {
   commit: string;
   startedAt: string;
   nextCheckAt?: string;
+  productionObservation?: { id: string; at: string };
+  stopPhase?: "before" | "after";
+  diagnostic?: string;
   previewId?: string; // Records written before production builds were introduced.
   deploymentId?: string;
   state: "starting" | "building" | "ready" | "built" | "failed";

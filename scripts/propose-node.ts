@@ -4,6 +4,8 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { satisfies } from "semver";
+import { providerPreflight, readRailwayInstance, verifyRailwayBuilder } from "../src/lib/updates/providers";
+import { deploymentEvidence } from "../src/lib/connectors/railway-evidence";
 import { database } from "../src/lib/storage";
 import { proposeObservedNpm, receiptVersions } from "../src/lib/updates/observed-npm-proposal";
 import type { PreviewRun } from "../src/lib/updates/preview-targets";
@@ -289,6 +291,22 @@ async function main() {
       if (release.lockName !== lockName) throw new Error("Le gestionnaire a changé depuis le déploiement.");
       writeFileSync(join(folder, "package.json"), files.manifest);
       writeFileSync(join(folder, lockName), files.lock);
+    }
+    if (values.deploy && values.target?.startsWith("railway:")) {
+      const target = await productionTarget();
+      const {serviceInstance} = await readRailwayInstance(target);
+      const active = serviceInstance.activeDeployments;
+      if (active?.length !== 1 || active[0].id !== deployments[0][0] || active[0].status !== "SUCCESS")
+        throw new Error("Hébergement · Production Railway différente du relevé. Actualisez la fiche avant les tests npm.");
+      verifyRailwayBuilder(serviceInstance.builder,active[0].meta?.serviceManifest?.build?.builder,existsSync(join(folder,"Dockerfile")));
+      const runtime = deploymentEvidence(active[0].meta)?.packages.find(p => p.name === "node")?.version;
+      if (runtime && requestedNode && runtime !== requestedNode)
+        throw new Error("Hébergement · Node diffère entre la production Railway et le candidat npm.");
+      if (!requestedNode && runtime) requestedNode = runtime;
+      if (!requestedNode || (!runtime && !release?.node && !observedNodes.has(requestedNode)))
+        throw new Error("Hébergement · Version exacte de Node absente de la production Railway.");
+      if (await providerPreflight(target,requestedNode,undefined,undefined,release?.deploymentId) !== active[0].id)
+        throw new Error("Hébergement · Production Railway différente du relevé. Actualisez la fiche avant les tests npm.");
     }
     if (!requestedNode) {
       const pinned = JSON.parse(files.manifest).engines?.node;

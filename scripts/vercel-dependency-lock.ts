@@ -59,10 +59,11 @@ export function originalNpmProblem(file: string, manifest: string, lock: string)
   const original = capture(["ci", "--ignore-scripts", "--no-audit", ...strict]);
   if (original.status !== 0) {
     const peer = npmPeerConflicts(original.stderr)[0];
+    if (!peer) console.log("VIGIE_BASELINE installation unknown");
     if (peer) return "Le verrou d’origine échoue à l’installation stricte. " + peer.consumer + "@" + peer.version + " requiert " + peer.peer + " " + peer.range + ".";
     return;
   }
-  try { verifyInstalledTree(); } catch (error) {
+  try { verifyInstalledTree(); console.log("VIGIE_BASELINE installation passed"); } catch (error) {
     const invalid = /^Arbre npm installé invalide : invalid ((?:@[\w.-]+\/)?[\w.-]+)/.exec(error instanceof Error ? error.message : "");
     if (invalid) return "Le verrou d’origine installe une version incompatible de " + invalid[1] + ".";
   }
