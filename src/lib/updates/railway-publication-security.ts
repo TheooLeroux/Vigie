@@ -1,7 +1,7 @@
 import { valid } from "semver";
 import type { AutomaticControl, RailwayPublication } from "../automatic-control-state";
 import { ApiError } from "../http";
-import { readRailwayRuntimeNpm } from "../railway-version-observations";
+import { readRailwayCaddyInventory, readRailwayRuntimeNpm } from "../railway-version-observations";
 import { packageAdvisories, packageIdentity } from "./advisories";
 import { queryKnownPackages, type BrowserPackage } from "./browser-dependencies";
 import { npmDependencyUsage } from "./dependency-usage";
@@ -12,8 +12,17 @@ import { scanSourceSnapshot } from "./source-snapshot";
 import type { UpdateTarget } from "./types";
 
 const readers = { release: activeNpmReleaseSource, runtime: readRailwayRuntimeNpm, scan: scanSourceSnapshot,
-  advisories: packageAdvisories, details: queryKnownPackages, build: collectNpmReleaseBuild };
-type PublicationReaders = Omit<typeof readers, "build"> & Partial<Pick<typeof readers, "build">>;
+  advisories: packageAdvisories, details: queryKnownPackages, build: collectNpmReleaseBuild, caddy: readRailwayCaddyInventory };
+type PublicationReaders = Omit<typeof readers, "build" | "caddy"> & Partial<Pick<typeof readers, "build" | "caddy">>;
+
+async function publicationFindings(packages: BrowserPackage[], ecosystem: "Go" | "npm", root: string, read: PublicationReaders) {
+  const matches = (await read.advisories(packages, undefined, ecosystem)).filter(item => item.ids.length);
+  const batches: BrowserPackage[][] = [];
+  for (let offset = 0; offset < matches.length; offset += 250) {
+    batches.push(matches.slice(offset, offset + 250).map(({ name, version }) => ({ name, version, origin: root })));
+  }
+  return (await mapConcurrent(batches, 2, batch => read.details(batch, undefined, ecosystem))).flat();
+}
 
 export async function scanRailwayPublication(target: UpdateTarget, publication: RailwayPublication, read: PublicationReaders = readers): Promise<
   Pick<AutomaticControl, "checks" | "updates" | "warnings" | "securityCoverage" | "coverage">
@@ -35,21 +44,31 @@ export async function scanRailwayPublication(target: UpdateTarget, publication: 
   const buildPackages = build?.manifest.packages.map(({ name, version }) => ({ name, version, origin: "Installation du build Railway" }));
   const packages = buildPackages ?? installed;
   if (packages.length) {
-    const matches = (await read.advisories(packages)).filter(item => item.ids.length);
-    const batches: BrowserPackage[][] = [];
-    for (let offset = 0; offset < matches.length; offset += 250) {
-      batches.push(matches.slice(offset, offset + 250).map(({ name, version }) => ({ name, version, origin: target.root })));
-    }
-    const findings = mergeComponentFindings((await mapConcurrent(batches, 2, batch => read.details(batch))).flat().map(finding => ({
+    const findings = mergeComponentFindings((await publicationFindings(packages, "npm", target.root, read)).map(finding => ({
       ...finding, scope: target.root, usage: build ? "unknown" as const : "runtime" as const,
     })));
-    await verifiedRelease();
-    const limitations = [build
+    let limitations = [build
       ? "Périmètre npm installé pendant le build. Les paquets système de l’image et le contenu du livrable restent à vérifier séparément."
       : "Périmètre npm du conteneur actif. Les paquets système et les dépendances réservées au build demandent un contrôle séparé."];
-    return { checks: [securityCheck("OSV", "before", build ? "Paquets npm installés lors du build Railway" : "Paquets npm du conteneur Railway actif", findings)], updates: [], warnings: limitations,
+    const caddy = build && await read.caddy?.(target, publication);
+    let railwayCaddy;
+    let inventory = packages;
+    if (caddy) {
+      const modules = caddy.packages.map(({ name, version }) => ({ name, version, origin: "Binaire /caddy du conteneur Railway actif" }));
+      try {
+        findings.push(...mergeComponentFindings(await publicationFindings(modules, "Go", target.root, read)));
+        inventory = [...packages, ...modules];
+        railwayCaddy = { commit: caddy.commit, version: caddy.version, modules: modules.length, imageDigest: publication.imageDigest };
+        limitations = [];
+      } catch {
+        limitations = ["Caddy " + caddy.version + " identifié dans l’image active. Le contrôle OSV de ses modules Go reste à compléter."];
+      }
+    }
+    await verifiedRelease();
+    const scope = railwayCaddy ? "Paquets npm du build et modules Go de Caddy" : build ? "Paquets npm installés lors du build Railway" : "Paquets npm du conteneur Railway actif";
+    return { checks: [securityCheck("OSV", "before", scope, findings)], updates: [], warnings: limitations,
       securityCoverage: { scope: "dependencies", source: "railway", railwayNpm: build ? "build" : "runtime", deploymentId,
-        packages: packages.length, inventory: packages.slice(0, 2000), limitations } };
+        packages: inventory.length, inventory: inventory.slice(0, 2000), railwayCaddy, limitations } };
   }
 
   if (!["package-lock.json", "npm-shrinkwrap.json"].includes(release.lockName) || target.sharedLock)

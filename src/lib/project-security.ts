@@ -130,6 +130,14 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
   }
   if (!controlMatches(control, target, detail) || !automaticControlFresh(control)) return outcome("stale", "Le rapport a expiré, le déploiement a changé ou le relevé hébergeur doit être renouvelé.", "Actualiser les relevés et analyser le déploiement actuel.", last);
   if (evidence?.railwayNpm && sourceFresh) {
+    const caddy = evidence.railwayCaddy;
+    const publication = controlSource(target, detail)?.railwayPublication;
+    if (caddy && publication && publication.deploymentId === evidence.deploymentId && publication.imageDigest === caddy.imageDigest &&
+      evidence.railwayNpm === "build" && !control.coverage && !evidence.limitations.length) {
+      return outcome("covered", `Caddy ${caddy.version} (commit ${caddy.commit.slice(0, 12)}) identifié dans /caddy. Les ${caddy.modules} composants Go du binaire et les paquets npm installés au build ont été contrôlés avec OSV.`, "", {
+        ...last, scope: "Dépendances npm du build et modules Go de l’image statique déployée", packages: evidence.packages,
+      });
+    }
     const reports = {
       runtime: { reason: "Les versions relevées dans le conteneur actif ont été analysées.", scope: "Paquets npm observés dans le conteneur Railway actif" },
       build: { reason: "L’inventaire du build qui a produit le déploiement actif a été analysé.", scope: "Paquets npm installés lors du build Railway" },

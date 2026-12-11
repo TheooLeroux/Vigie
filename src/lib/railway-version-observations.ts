@@ -15,6 +15,7 @@ import { readRailwayBinaryVersions, readRailwayContainerVersions, readRailwayIma
 import type { RailwayPublication } from "./automatic-control-state";
 import type { UpdateTarget } from "./updates/types";
 import { observationIsFresh } from "./observation-freshness";
+import { caddyModule, readCaddyBuild, type CaddyBuild } from "./updates/railway-caddy-build";
 
 const keyPrefix = "production:versions:railway:1:";
 const lifetime = 60 * 60_000;
@@ -71,7 +72,11 @@ async function railwayVersionTargets(projectId?: string) {
 type VersionTarget = Awaited<ReturnType<typeof railwayVersionTargets>>[number];
 type ImageInventory = Awaited<ReturnType<typeof readRailwayImageVersions>>;
 type ContainerInventory = Awaited<ReturnType<typeof readRailwayContainerVersions>>;
-type BinaryInventory = Awaited<ReturnType<typeof readRailwayBinaryVersions>>;
+type BinaryInventory = Awaited<ReturnType<typeof readRailwayBinaryVersions>> & { caddyBuild?: CaddyBuild };
+function reusableBinary(inventory?: BinaryInventory | null) {
+  if (inventory?.unversioned.includes(caddyModule) && inventory.minimalCaddy === undefined) return;
+  return inventory;
+}
 type Binding = Pick<VersionTarget, "projectId" | "railwayProjectId" | "root" | "image" | "revision">;
 type CurrentReport = Binding & {
   checkedAt: string;
@@ -91,7 +96,8 @@ type CurrentReport = Binding & {
   }[];
 };
 
-export async function readRailwayRuntimeNpm(target: UpdateTarget, publication: RailwayPublication) {
+type InventoryTarget = Pick<UpdateTarget, "projectId" | "connectionId" | "remoteId" | "environmentId" | "root">;
+async function versionedDeployment(target: InventoryTarget, publication: RailwayPublication) {
   const key = keyPrefix + [target.connectionId, target.remoteId, target.environmentId].join(":");
   const report = (await readCatalogReports<CurrentReport & { serviceId: string; environmentId: string }>([key])).get(key);
   // An incomplete binary or OS inventory expires early. The independently complete npm read keeps its normal lifetime.
@@ -99,8 +105,20 @@ export async function readRailwayRuntimeNpm(target: UpdateTarget, publication: R
     report.environmentId !== target.environmentId || (report.root || "").replace(/^\/+|\/+$/g, "") !== target.root ||
     !observationIsFresh(report.checkedAt, lifetime) || report.deployments.length !== 1) return;
   const [deployment] = report.deployments;
-  if (deployment.id !== publication.deploymentId || deployment.status !== "SUCCESS" || deployment.imageDigest !== publication.imageDigest ||
-    !deployment.instances?.length || deployment.instances.some(instance => instance.truncated || instance.nodePackages !== "read")) return;
+  if (deployment.id === publication.deploymentId && deployment.status === "SUCCESS" && deployment.imageDigest === publication.imageDigest) return deployment;
+}
+
+export async function readRailwayCaddyInventory(target: InventoryTarget, publication: RailwayPublication) {
+  const inventory = (await versionedDeployment(target, publication))?.binaryInventory;
+  if (inventory?.minimalCaddy && inventory.caddyBuild && !inventory.truncated && inventory.executables === 1 &&
+    inventory.unidentifiedExecutables === 0 && !inventory.unversioned.length && inventory.packages.some(pkg => pkg.name === "stdlib") &&
+    inventory.packages.some(pkg => pkg.name === caddyModule && pkg.version === inventory.caddyBuild?.version) &&
+    inventory.packages.every(pkg => pkg.ecosystem === "golang")) return { ...inventory.caddyBuild, packages: inventory.packages };
+}
+
+export async function readRailwayRuntimeNpm(target: UpdateTarget, publication: RailwayPublication) {
+  const deployment = await versionedDeployment(target, publication);
+  if (!deployment?.instances?.length || deployment.instances.some(instance => instance.truncated || instance.nodePackages !== "read")) return;
   return deployment.instances.flatMap(instance => instance.packages.filter(pkg => pkg.ecosystem === "npm"));
 }
 
@@ -147,7 +165,7 @@ export async function planRailwayVersions(projectId?: string) {
     const report = reports.get(target.key);
     return target.deployments.some(deployment => deployment.image ? !images.has(deployment.image) :
       deployment.status === "SUCCESS" && !!deployment.imageDigest &&
-      !(sameTarget(report, target) && report?.deployments.some(item => item.id === deployment.id && item.binaryInventory)));
+      !(sameTarget(report, target) && report?.deployments.some(item => item.id === deployment.id && reusableBinary(item.binaryInventory))));
   }) };
 }
 
@@ -171,7 +189,7 @@ type AuditObservation = {
 };
 
 export async function collectRailwayProductionVersions(
-  projectId?: string, readers: typeof defaultReaders = defaultReaders, audit?: (row: AuditObservation) => void,
+  projectId?: string, readers: typeof defaultReaders & { caddyBuild?: typeof readCaddyBuild } = defaultReaders, audit?: (row: AuditObservation) => void,
 ) {
   const deadline = Date.now() + railwayCronWaitBudget;
   const { due, images: cachedImages, reports, deferred } = audit
@@ -253,8 +271,14 @@ export async function collectRailwayProductionVersions(
             }
             if (!imageInventory?.packages.length) {
               try {
-                binaryInventory = prior?.binaryInventory ?? (!cronSchedule || cronObservation === "running"
+                binaryInventory = reusableBinary(prior?.binaryInventory) ?? (!cronSchedule || cronObservation === "running"
                   ? await readers.binaries(target, deployment.id, instances.length > 0) : null);
+                if (binaryInventory?.minimalCaddy && binaryInventory.unversioned.includes(caddyModule)) {
+                  const build = await (readers.caddyBuild ?? readCaddyBuild)(target.connectionId, deployment.id).catch(() => undefined);
+                  if (build) binaryInventory = { ...binaryInventory, caddyBuild: build,
+                    packages: [...binaryInventory.packages, { name: caddyModule, version: build.version, ecosystem: "golang" }],
+                    unversioned: binaryInventory.unversioned.filter(name => name !== caddyModule) };
+                }
               } catch { issues.push("Inventaire des exécutables hors gestionnaire indisponible par SFTP."); }
             }
             if (containerUnavailable && !instances.length && !imageInventory?.packages.length && !binaryInventory?.executables) {

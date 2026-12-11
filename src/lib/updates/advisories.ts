@@ -11,12 +11,12 @@ const reportSchema = z.object({ results: z.array(z.looseObject({
 
 // Planning hints only: the resolved graph and the final sources still require
 // their own complete scans. Cache belongs to this update, never to another job.
-export async function packageAdvisories(items: PackageIdentity[], transport: typeof fetch = fetch) {
+export async function packageAdvisories(items: PackageIdentity[], transport: typeof fetch = fetch, ecosystem: "npm" | "Go" = "npm") {
   const unique = [...new Map(items.map(item => [packageIdentity(item), item])).values()].sort((a, b) => packageIdentity(a).localeCompare(packageIdentity(b)));
   const batches: PackageIdentity[][] = [];
   for (let offset = 0; offset < unique.length; offset += 128) batches.push(unique.slice(offset, offset + 128));
   const results = await mapConcurrent(batches, 4, async batch => {
-    const queries = batch.map(item => ({ package: { name: item.name, ecosystem: "npm" }, version: item.version }));
+    const queries = batch.map(item => ({ package: { name: item.name, ecosystem }, version: item.version }));
     const findings = await planningCatalog(`osv:${JSON.stringify(queries)}`, transport, async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         let response: Response;
