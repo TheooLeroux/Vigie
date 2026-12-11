@@ -88,6 +88,27 @@ test("Une publication Railway Vigie sans commit rattache le relevé npm à son d
   assert.equal(fromBuild.checks[0].findings[0].usage, "unknown");
   const buildState = { ...state, automaticControls: [{ ...report, ...fromBuild, identity: source.identity }] };
   assert.equal(projectSecurity(detail, buildState).services[0].scope, "Paquets npm installés lors du build Railway");
+  const caddy = { commit: "a".repeat(40), version: "v2.11.8-0.20261109032948-9ea3108377d2",
+    packages: [{ name: "stdlib", version: "v1.27.3", ecosystem: "golang" }] };
+  const caddyReaders = { ...readers, runtime: async () => undefined, release: async () => ({ ...release, buildRequestId: build.manifest.requestId }),
+    build: async () => build, caddy: async () => caddy };
+  const audited = await scanRailwayPublication(target, publication, { ...caddyReaders,
+    details: async (packages, _transport, ecosystem) => packages.map(pkg => ({ ...healthCheck().findings[0],
+      package: pkg.name, version: pkg.version, id: ecosystem === "Go" ? "GO-2026-example" : "GHSA-example", usage: "runtime" as const })),
+  });
+  const coverage = (audit: typeof audited) => projectSecurity(detail, { ...state, automaticControls: [{ ...report, ...audit, identity: source.identity }] });
+  assert.equal(coverage(audited).services[0].status, "covered");
+  assert.match(coverage(audited).services[0].reason, /Caddy v2\.11\.8/);
+  assert.ok(audited.checks[0].findings.some(f => f.id === "GO-2026-example" && f.package === "stdlib"));
+  const failedGo = await scanRailwayPublication(target, publication, { ...caddyReaders,
+    advisories: async (items, _transport, ecosystem) => {
+      if (ecosystem === "Go") throw new Error("Catalogue indisponible");
+      return readers.advisories(items);
+    },
+  });
+  assert.equal(coverage(failedGo).services[0].status, "partial");
+  assert.equal(failedGo.checks[0].findings.length, 1);
+  assert.match(failedGo.warnings[0], /contrôle OSV/);
   await assert.rejects(scanRailwayPublication(target, publication, { ...readers, release: async () => undefined }), /reçu de publication/);
   evidence.imageDigest = "sha256:" + "c".repeat(64);
   assert.notEqual(controlSource(target, detail)?.identity, source.identity);

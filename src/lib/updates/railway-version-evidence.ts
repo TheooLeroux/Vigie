@@ -7,6 +7,7 @@ import { ApiError } from "../http";
 import { deployedImageReference } from "../image-reference";
 import { readRailwayProbe, withRailwaySftp } from "./docker-node";
 import { runCommand } from "./process";
+import { caddyModule } from "./railway-caddy-build";
 
 type VersionTarget = { provider: "railway"; connectionId: string; remoteId: string; environmentId: string; root: string | null };
 export type InstalledPackage = { name: string; version: string; ecosystem: string };
@@ -254,7 +255,7 @@ export async function readRailwayBinaryVersions(target: VersionTarget, deploymen
     let remaining = binaryBudget;
     const replicas = await read(target, deploymentId, async (id, directory, sftp) => {
       const observed: string[] = [];
-      let limited = false, downloaded = 0;
+      let limited = false, downloaded = 0, minimalCaddy = false;
       const locations = shellAvailable ? ["/usr/local/bin", "/opt/bin"] : ["/", "/app", "/usr/local/bin", "/opt/bin"];
       for (const location of locations) {
         const listing = await sftp(`@-ls -lan ${location}\n`, "inventaire des exécutables");
@@ -279,6 +280,12 @@ export async function readRailwayBinaryVersions(target: VersionTarget, deploymen
           try { await handle.read(magic, 0, magic.length, 0); } finally { await handle.close(); }
           if (!magic.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) continue;
           const hash = createHash("sha256").update(await readFile(binary)).digest("hex");
+          if (location === "/" && name === "caddy") {
+            const { assertMinimalListing } = await import("./minimal-static");
+            const listing = await sftp("@ls -1a /\n", "vérification de l’image statique");
+            try { assertMinimalListing(listing); minimalCaddy = true; }
+            catch (error) { if (!(error instanceof ApiError)) throw error; }
+          }
           observed.push(hash);
           if (hashes.has(hash)) continue;
           const destination = join(root, hash);
@@ -287,12 +294,13 @@ export async function readRailwayBinaryVersions(target: VersionTarget, deploymen
           hashes.add(hash);
         }
       }
-      return { limited, observed: observed.sort().join(",") };
+      return { limited, minimalCaddy, observed: observed.sort().join(",") };
     });
     const inventory = hashes.size ? await readImageInventory(folder, ["rootfs"], root, execute, hashes) : { packages: [], unversioned: [], truncated: false, unidentifiedExecutables: 0 };
     const differences = new Set(replicas.map(replica => replica.observed)).size > 1;
     const incomplete = replicas.some(replica => replica.limited) || differences || (hashes.size > 0 && !inventory.packages.length);
-    return { ...inventory, truncated: inventory.truncated || incomplete, executables: hashes.size, unidentifiedExecutables: inventory.unidentifiedExecutables ?? 0 };
+    return { ...inventory, truncated: inventory.truncated || incomplete, executables: hashes.size, unidentifiedExecutables: inventory.unidentifiedExecutables ?? 0,
+      ...(inventory.unversioned.includes(caddyModule) && { minimalCaddy: hashes.size === 1 && replicas.length > 0 && replicas.every(replica => replica.minimalCaddy) }) };
   } finally {
     await rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }

@@ -41,20 +41,21 @@ export function browserDependencies(files: { path: string; content: string }[]) 
 }
 function decodeURIComponentSafe(value: string) { try { return decodeURIComponent(value); } catch { return value; } }
 
-export async function queryKnownPackages(packages: BrowserPackage[], transport: typeof fetch = fetch) {
-  if (packages.length > 250 || packages.some(item => !packageName.test(item.name) || !valid(item.version))) throw new ApiError("Inventaire des bibliothèques invalide ou trop volumineux.");
+export async function queryKnownPackages(packages: BrowserPackage[], transport: typeof fetch = fetch, ecosystem: "npm" | "Go" = "npm") {
+  const namePattern = ecosystem === "npm" ? packageName : /^[a-z0-9][a-z0-9_.~/-]{0,299}$/i;
+  if (packages.length > 250 || packages.some(item => !namePattern.test(item.name) || !valid(item.version))) throw new ApiError("Inventaire des bibliothèques invalide ou trop volumineux.");
   const deadline = AbortSignal.timeout(120_000);
   return (await mapConcurrent(packages, 4, async item => {
     let pageToken: string | undefined;
     const vulnerabilities: unknown[] = [];
     const seen = new Set<string>();
     for (let page = 0; page < 10; page++) {
-      const response = await transport("https://api.osv.dev/v1/query", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ package: { name: item.name, ecosystem: "npm" }, version: item.version, ...(pageToken ? { page_token: pageToken } : {}) }), redirect: "error", signal: AbortSignal.any([deadline, AbortSignal.timeout(30_000)]) });
+      const response = await transport("https://api.osv.dev/v1/query", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ package: { name: item.name, ecosystem }, version: item.version, ...(pageToken ? { page_token: pageToken } : {}) }), redirect: "error", signal: AbortSignal.any([deadline, AbortSignal.timeout(30_000)]) });
       if (!response.ok) throw new ApiError("Le catalogue OSV des bibliothèques n’est pas disponible.", 502);
       const body = await boundedSourceJson(response, 8_000_000);
       if (!body || typeof body !== "object" || Array.isArray(body) || body.vulns !== undefined && !Array.isArray(body.vulns)) throw new ApiError("Rapport OSV non exploitable.", 502);
       vulnerabilities.push(...(body.vulns || []).filter((entry: { withdrawn?: string } | null) => !entry?.withdrawn));
-      if (!body.next_page_token) return parseOsv(JSON.stringify({ results: [{ source: { path: item.origin }, packages: [{ package: { name: item.name, version: item.version, ecosystem: "npm" }, vulnerabilities }] }] })).findings.map(finding => ({ ...finding, usage: "runtime" as const }));
+      if (!body.next_page_token) return parseOsv(JSON.stringify({ results: [{ source: { path: item.origin }, packages: [{ package: { name: item.name, version: item.version, ecosystem }, vulnerabilities }] }] })).findings.map(finding => ({ ...finding, usage: "runtime" as const }));
       if (typeof body.next_page_token !== "string" || seen.has(body.next_page_token)) break;
       pageToken = body.next_page_token; seen.add(body.next_page_token);
     }

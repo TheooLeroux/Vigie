@@ -8,11 +8,32 @@ import { createProject } from "../src/lib/db";
 import { readCatalogReports } from "../src/lib/hosting-storage";
 import { applyRailwaySnapshot, linkRailwayProject, saveRailwayConnection } from "../src/lib/railway";
 import type { RailwayProject, RailwayService } from "../src/lib/railway-types";
-import { collectRailwayProductionVersions, planRailwayVersions } from "../src/lib/railway-version-observations";
+import { collectRailwayProductionVersions, planRailwayVersions, readRailwayCaddyInventory } from "../src/lib/railway-version-observations";
 import { awaitRailwayCronInstance } from "../src/lib/updates/railway-cron-window";
+import { caddySourceCommit, readCaddyBuild } from "../src/lib/updates/railway-caddy-build";
 import { parseRailwayVersions, readRailwayBinaryVersions, readRailwayImageVersions } from "../src/lib/updates/railway-version-evidence";
 import { createProjectSchema } from "../src/lib/validation";
 import "./auth-fixture";
+
+test("Caddy : rattacher le module Go au commit compilé et copié dans l’image finale", async () => {
+  const commit = "9ea3108377d2abec102866808133c40ac9582162";
+  const version = "v2.11.8-0.20261109032948-9ea3108377d2";
+  const logs = [
+    `[caddy 2/5] ADD --checksum=sha256:${"f".repeat(64)} https://codeload.github.com/caddyserver/caddy/tar.gz/${commit} /caddy.tgz`,
+    "[caddy 3/5] RUN mkdir /src && tar -xzf /caddy.tgz -C /src --strip-components=1",
+    "[caddy 4/5] WORKDIR /src",
+    '[caddy 5/5] RUN go build -trimpath -buildvcs=false -ldflags="-s -w" -o /caddy ./cmd/caddy',
+    "[stage-2 1/3] COPY --from=caddy /caddy /caddy",
+    "[stage-2 2/3] COPY --from=frontend /app/dist /dist",
+    "[stage-2 3/3] COPY Caddyfile /Caddyfile",
+  ].map(message => ({ message }));
+  const read = (hash: string) => readCaddyBuild("connection", "deployment", async () => ({ buildLogs: logs }),
+    async () => Response.json({ Version: version, Origin: { URL: "https://github.com/caddyserver/caddy", VCS: "git", Hash: hash } }));
+  assert.deepEqual(await read(commit), { commit, version });
+  assert.equal(await read("b".repeat(40)), undefined);
+  assert.equal(caddySourceCommit(logs.filter(line => !line.message.includes("--from=caddy"))), undefined);
+  assert.equal(caddySourceCommit([...logs, { message: logs[0].message.replace(commit, "b".repeat(40)) }]), undefined);
+});
 
 test("Railway : valider la preuve du conteneur et distinguer exécutables et paquets", () => {
   const nonce = randomUUID();
@@ -162,6 +183,7 @@ test("Railway : enregistrer les versions par déploiement de production et écar
   const reads: string[] = [];
   let images = 0, cronRunning = false, cronReads = 0, binaryReads = 0, changingReads = 0;
   const readers = {
+    async caddyBuild() { return { commit: "a".repeat(40), version: "v2.11.9" }; },
     async image(reference: string) {
       images++;
       assert.equal(reference, "docker.io/library/postgres@sha256:" + "a".repeat(64));
@@ -184,7 +206,8 @@ test("Railway : enregistrer les versions par déploiement de production et écar
       if (target.remoteId === web.id) {
         assert.equal(shellAvailable, false);
         binaryReads++;
-        return { packages: [{ name: "example.org/app", ecosystem: "golang", version: "2.8.4" }], executables: 1, unidentifiedExecutables: 0, truncated: false, unversioned: [] };
+        return { packages: [{ name: "stdlib", ecosystem: "golang", version: "v1.27.3" }], executables: 1, minimalCaddy: true,
+          unidentifiedExecutables: 0, truncated: false, unversioned: ["github.com/caddyserver/caddy/v2"] };
       }
       assert.equal(shellAvailable, true);
       return { packages: [], executables: 0, unidentifiedExecutables: 0, truncated: false, unversioned: [] };
@@ -212,6 +235,12 @@ test("Railway : enregistrer les versions par déploiement de production et écar
   const key = (service: RailwayService) => `production:versions:railway:1:${connection.id}:${service.id}:${service.environmentId}`;
   const reports = await readCatalogReports<{ deployments: { id: string; issues: string[]; imageInventory: { packages: unknown[] } | null }[] }>(remote.services.map(key));
   assert.equal(reports.size, 3);
+  const front = { projectId: project.id, connectionId: connection.id, remoteId: web.id, environmentId, root: "" };
+  const publication = { deploymentId: web.activeDeployments[0].id, imageDigest: web.activeDeployments[0].evidence!.imageDigest! };
+  const inventory = await readRailwayCaddyInventory(front, publication);
+  assert.ok(inventory?.packages.some(pkg => pkg.name === "github.com/caddyserver/caddy/v2" && pkg.version === "v2.11.9"));
+  assert.equal(await readRailwayCaddyInventory(front, { ...publication, imageDigest: "sha256:" + "c".repeat(64) }), undefined);
+  assert.equal(await readRailwayCaddyInventory(front, { ...publication, deploymentId: randomUUID() }), undefined);
   assert.equal(reports.get(key(web))?.deployments[0].id, web.activeDeployments[0].id);
   assert.equal(reports.get(key(db))?.deployments[0].imageInventory?.packages.length, 1);
   assert.match(reports.get(key(cron))!.deployments[0].issues[0], /tâche planifiée/);
