@@ -32,7 +32,7 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Sauvegarder les fichiers Railway et récupérer le dernier export Convex terminé
+      - name: Sauvegarder les fichiers Railway de Francofil App
         env:
           DATABASE_URL: ${{ secrets.VIGIE_LINKED_BACKUP_DATABASE_URL }}
           VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_LINKED_BACKUP_CONNECTOR_KEY }}
