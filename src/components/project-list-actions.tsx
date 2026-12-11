@@ -4,9 +4,7 @@ import { Loader2 } from "lucide-react";
 import { useState } from "react";
 import type { Project } from "@/lib/types";
 import { useProjectSummary } from "./project-summaries";
-import { VercelPreviewAction } from "./vercel-preview-action";
 import { ProjectSecurityBadge } from "./project-security-badge";
-import { ProjectActionButton } from "./project-action-button";
 
 type Request = (path: string, method?: string, payload?: unknown) => Promise<any>;
 
@@ -19,35 +17,29 @@ export function ProjectListActions({ project, request, onOpen, layout = "list" }
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const { summary, loading } = useProjectSummary(project.id);
   const { active, attention, refreshNeeded, disabledReason } = summary || { active: false, attention: false, refreshNeeded: false, disabledReason: "État du projet indisponible." };
-  const action = active ? "Suivre la mise à jour" : attention ? "Vérifier le résultat" : refreshNeeded ? "Actualiser les relevés" : undefined;
-  const unavailable = !active && !attention && !refreshNeeded && disabledReason;
-
-  async function performAction() {
-    if (active || attention) { onOpen(); return; }
+  const hosted = summary?.previews ?? [];
+  const pending = active || hosted.some(target => target.run?.state === "starting" || target.run?.state === "building");
+  const unavailable = !pending && !attention && !refreshNeeded && disabledReason && !hosted.some(target => !target.reason) && (hosted[0]?.reason || disabledReason);
+  async function refresh() {
     setBusy(true);
     setError("");
     try {
-      const result = await request(refreshNeeded ? "updates/refresh" : "updates", "POST", { projectId: project.id });
-      if (refreshNeeded && result.errors?.length) {
-        setError(result.errors.join(" "));
-        return;
-      }
-      onOpen();
+      const result = await request("updates/refresh", "POST", { projectId: project.id });
+      if (result.errors?.length) setError(result.errors.join(" "));
+      else onOpen();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : refreshNeeded ? "L’actualisation a échoué." : "La mise à jour n’a pas démarré.");
+      setError(cause instanceof Error ? cause.message : "L’actualisation a échoué.");
     } finally { setBusy(false); }
   }
 
   const security = loading ? <span className="subtle" role="status"><Loader2 size={14} className="spin" aria-label="Chargement des contrôles" /></span> :
     <ProjectSecurityBadge summary={summary} onOpen={onOpen} />;
   const maintenance = <>
-      {loading ? <span className="subtle">Chargement…</span> : unavailable ? summary?.previews?.length ? null : <span className="project-action-unavailable">{unavailable}</span> : <div className="record-secondary">
-        {!!summary?.previews?.length && <strong>Services du projet</strong>}
-        <ProjectActionButton label={busy ? refreshNeeded ? "Actualisation…" : "Mise à jour en cours…" : action}
-          target={`Services de ${project.name}`} disabled={busy} spinning={busy || active} onClick={performAction} />
-      </div>}
-      {summary?.previews?.map(target => <VercelPreviewAction key={target.connectionId + target.remoteId}
-        projectId={project.id} target={target} request={request} multiple={summary.previews.length > 1 || !unavailable} />)}
+      {loading ? <span className="subtle">Chargement…</span> : unavailable ? <span className="project-action-unavailable">{unavailable}</span> :
+        <button type="button" className="button secondary small record-secondary" disabled={busy}
+          onClick={refreshNeeded && !pending && !attention ? refresh : onOpen}>
+          {pending ? "Suivre la mise à jour" : attention ? "Vérifier le résultat" : busy ? "Actualisation…" : refreshNeeded ? "Actualiser les relevés" : "Ouvrir la fiche"}
+        </button>}
       {error && <p className="updates-error record-secondary" role="alert">{error}</p>}
   </>;
 

@@ -5,7 +5,9 @@ import { log, requireProject, transaction } from "../db";
 import { ApiError } from "../http";
 import { dispatchUpdate, githubRequest, updateRunner } from "./github";
 import { readUpdateHistory, readUpdateRun, readUpdateSource, updateStorage, writeUpdateRun, writeUpdateSource } from "./storage";
-import { updateScope, updateTargets } from "./targets";
+import { projectTargetSnapshot, updateScope, updateTargets } from "./targets";
+import { previewTargets } from "./preview-targets";
+import { savedPreviews } from "./preview-service";
 import { activeUpdateStages, type UpdateRun, type UpdateState } from "./types";
 import { currentSourceDeployment } from "./providers";
 import { isPostgres } from "../storage";
@@ -38,7 +40,8 @@ export function updatesDisabledReason() {
 }
 export async function projectUpdates(projectId: string): Promise<UpdateState> {
   const railway = railwayTrackingState({ projectIds: [projectId] });
-  const [targets, { projects }] = await Promise.all([updateTargets(projectId, railway), railway]);
+  const [{ detail, targets }, { projects }] = await Promise.all([projectTargetSnapshot(projectId, railway), railway]);
+  const previews = previewTargets(detail.project, detail, { targets });
   const db = await updateStorage();
   const { runs, assessment } = (await readUpdateHistory([projectId])).get(projectId)!;
   const pendingRows = await db.prepare("SELECT data FROM update_runs WHERE project_id=? AND stage='attention' ORDER BY json_extract(data,'$.createdAt') DESC").all(projectId) as { data: string }[];
@@ -46,18 +49,23 @@ export async function projectUpdates(projectId: string): Promise<UpdateState> {
   const blockedScopes = new Set(pending.flatMap(attentionScopes));
   const identities = targets.map(target => railpackImageIdentity(target, projects)).filter(identity => identity !== null);
   const wordpressTargets = targets.filter(target => target.mode === "wordpress");
-  const [railpackImageReports, automaticControls, currentSecurity] = await Promise.all([
+  const [railpackImageReports, automaticControls, currentSecurity, saved] = await Promise.all([
     projectRailpackReports(projectId, identities, runs),
     Promise.all(targets.map(target => readAutomaticControl(target.id))),
     Promise.all(wordpressTargets.map(target => currentWordPressSecurity(target, { cacheOnly: true }))),
+    savedPreviews(previews.length ? [projectId] : []),
   ]);
+  for (const row of saved) {
+    const target = previews.find(p => p.connectionId === row.connection_id && p.remoteId === row.remote_id);
+    if (target) target.run = JSON.parse(row.data);
+  }
   const wordpressSettings = wordpressTargets.map(target => {
     const history = [...runs, ...(assessment ? [assessment] : [])].flatMap(run => run.results.filter(result => result.targetId === target.id));
     const licenses = history.flatMap(result => result.wordpressLicenses ? [result.wordpressLicenses] : [])
       .sort((first, second) => second.checkedAt.localeCompare(first.checkedAt))[0];
     return { targetId: target.id, licenses };
   });
-  return { assessment, wordpressSettings, enabled: updatesEnabled(), disabledReason: updatesDisabledReason(), targets, railpackImageReports, automaticControls: automaticControls.filter(item => item !== null), currentSecurity, runs,
+  return { assessment, wordpressSettings, enabled: updatesEnabled(), disabledReason: updatesDisabledReason(), targets, previews, railpackImageReports, automaticControls: automaticControls.filter(item => item !== null), currentSecurity, runs,
     blockedTargetIds: targets.filter(target => blockedScopes.has(updateScope(target))).map(target => target.id),
     pendingRuns: pending.map(({ id, stage, updatedAt, message }) => ({ id, stage, updatedAt, message })),
   };

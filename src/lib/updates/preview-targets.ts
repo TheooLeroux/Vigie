@@ -47,7 +47,7 @@ function reason(project: Project, remote: VercelProjectView, staticFramework?: s
   return "";
 }
 
-export function previewTargets(project: Project, detail: ProjectObservationDetail | null, updates: UpdateState | null, includeStatic = false): PreviewTarget[] {
+export function previewTargets(project: Project, detail: ProjectObservationDetail | null, updates: Pick<UpdateState, "targets"> | null, includeStatic = false): PreviewTarget[] {
   const staticTarget = (id: string, connection: string) => includeStatic && updates?.targets.find(t => t.remoteId === id && t.connectionId === connection && !t.unavailable && t.capability?.adapter === "node-static")?.capability?.staticFramework || undefined;
   return (detail?.vercel ?? []).filter(remote => !remote.excluded && updates?.targets.some(t =>
     t.remoteId === remote.id && t.connectionId === remote.connectionId && t.provider === "vercel" &&

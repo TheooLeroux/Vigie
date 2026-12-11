@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { maintenanceCapability, matchingQualification, qualifySources, sourceFamily, SourceQualificationError } from "../src/lib/updates/capabilities";
 import { checkNodeEndpoint, nodeCompletionMessage } from "../src/lib/updates/executor";
+import { projectUpdateActions } from "../src/lib/updates/project-actions";
 import { sourceImpact } from "../src/lib/updates/source-impact";
 import { MaintenanceScope, UpdateReadiness } from "../src/components/project-updates";
 import { scanCurrentNode } from "../src/lib/updates/node-monitor";
@@ -96,7 +97,7 @@ test("Inventaire de sources : un projet PHP est reconnu sans lancer le scanner N
 });
 test("Interface : service manuel et périmètre automatique sont expliqués sans faux statut prêt", () => {
   const manual = maintenanceCapability({ ...target, provider: "o2switch" }, { installation: "dolibarr" });
-  const markup = renderToStaticMarkup(createElement(MaintenanceScope, { targets: [{ ...target, capability: manual, unavailable: manual.reason }] }));
+  const markup = renderToStaticMarkup(createElement(MaintenanceScope, { reasons: new Map([[target.id, manual.reason]]), targets: [{ ...target, capability: manual, unavailable: manual.reason }] }));
   assert.match(markup, /Dolibarr/); assert.match(markup, /Intervention séparée/); assert.match(markup, /autres services admissibles/);
   const readiness = renderToStaticMarkup(createElement(UpdateReadiness, {
     state: { enabled: true, runs: [], targets: [target, { ...target, id: "manual", name: "Dolibarr", capability: manual }] },
@@ -104,4 +105,27 @@ test("Interface : service manuel et périmètre automatique sont expliqués sans
   assert.match(readiness, /1 service éligible à la maintenance automatique sur 2/);
   assert.match(readiness, /Dolibarr<\/strong> · Intervention manuelle/);
   assert.doesNotMatch(markup, /Parcours automatique disponible/);
+});
+
+test("La fiche de 3DQuote propose le parcours Vercel et respecte une publication en attente de vérification", () => {
+  const site: UpdateTarget = { ...target, provider: "vercel", id: "vercel:test:quote", remoteId: "quote", name: "3DQuote", unavailable: "Maintenance générale indisponible." };
+  const preview = { remoteId: site.remoteId, connectionId: site.connectionId, name: site.name, reason: "" };
+  const state = { enabled: false, runs: [], targets: [site], previews: [preview] };
+  const { choices, reasons } = projectUpdateActions(state);
+  assert.deepEqual(choices, [{ id: site.id, label: "3DQuote · Vercel", preview }]);
+  assert.equal(reasons.size, 0);
+  assert.match(renderToStaticMarkup(createElement(UpdateReadiness, { state })), /1 service éligible/);
+  assert.deepEqual(projectUpdateActions({ ...state, blockedTargetIds: [site.id] }).choices, []);
+  assert.deepEqual(projectUpdateActions({ ...state, previews: [{ ...preview, reason: "Source à confirmer." }] }).choices, []);
+});
+
+test("Le bouton conserve le lot Railway, le choix de l’image et le service Vercel séparé", () => {
+  const image: UpdateTarget = { ...target, id: "railway:image", mode: "image", name: "tailscale" };
+  const site: UpdateTarget = { ...target, id: "vercel:test:web", provider: "vercel", remoteId: "web" };
+  const preview = { remoteId: "web", connectionId: site.connectionId, name: site.name, reason: "" };
+  const state = { enabled: true, runs: [], targets: [target, image, site], previews: [preview] };
+  assert.deepEqual(projectUpdateActions(state).choices.map(item => "preview" in item ? item.preview : item.targetIds),
+    [[target.id, image.id], preview, [image.id]]);
+  assert.deepEqual(projectUpdateActions({ ...state, blockedTargetIds: [image.id] }).choices.map(item => item.id),
+    ["services", site.id]);
 });

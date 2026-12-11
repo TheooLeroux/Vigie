@@ -44,7 +44,7 @@ export function matchingQualification(raw: unknown, repository: string | null, r
 }
 type Evidence = { framework?: string | null; runtimes?: string[]; staticSite?: boolean; image?: string | null; cron?: string | null; installation?: string; commit?: string | null; source?: unknown };
 export const wordpressSuspended = "Mises à jour WordPress sur o2switch suspendues. L’inventaire reste disponible.";
-export const vercelNodeSuspended = "Pour les dépendances Node, consultez l’action Vercel dans Sites & projets. Les mises à jour du runtime Node restent suspendues.";
+export const vercelNodeSuspended = "La fiche projet propose la mise à jour des dépendances via Vercel lorsque la production est éligible. Les mises à jour du runtime Node restent suspendues.";
 
 export function maintenanceCapability(target: Pick<UpdateTarget, "provider" | "repository" | "root" | "url" | "mode">, evidence: Evidence): MaintenanceCapability {
   const result = (family: MaintenanceCapability["family"], workload: MaintenanceCapability["workload"], adapter: MaintenanceCapability["adapter"], status: MaintenanceCapability["status"], label: string, reason: string): MaintenanceCapability => ({ family, workload, adapter, status, label, reason });

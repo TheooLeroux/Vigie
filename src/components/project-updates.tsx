@@ -6,7 +6,8 @@ import { activeUpdateStages, remainingNpmFindings, type SecurityFinding, type Up
 import { formatDate } from "./ui";
 import { updateStopSummary } from "@/lib/updates/stop-summary";
 import { updateProgressStatus } from "@/lib/updates/progress";
-import { allowsAutomaticMaintenance } from "@/lib/updates/capabilities";
+import { projectUpdateActions } from "@/lib/updates/project-actions";
+import { VercelPreviewAction } from "./vercel-preview-action";
 import { createRefreshQueue } from "@/lib/project-realtime";
 import { useProjectRealtime } from "./project-realtime";
 import { projectObservations } from "@/lib/observation-freshness";
@@ -37,28 +38,28 @@ export function RemainingNpmFindings({ result, proposal = false }: { result: Upd
   </li>)}</ul></div>;
 }
 export const updateStageLabels: Record<UpdateStage, string> = { queued: "En attente", checking: "Vérification", updating: "Mise à jour", publishing: "Publication", verifying: "Contrôle du déploiement", completed: "Terminé", failed: "Non publiée", attention: "À vérifier" };
-export function MaintenanceScope({ targets }: { targets: UpdateTarget[] }) {
+export function MaintenanceScope({ targets, reasons }: { targets: UpdateTarget[]; reasons: Map<string, string> }) {
   if (!targets.some(target => target.capability)) return null;
-  const deferred = targets.filter(target => target.capability?.status !== "automatic" || target.unavailable);
   return <div className="updates-scope" aria-label="Périmètre de maintenance">
     <p><strong>Maintenance selon le type de service</strong></p>
-    {targets.map(target => <div className="updates-target" key={target.id}><strong>{target.name}</strong><p>{target.capability?.label || "Service à qualifier"} · {target.capability?.status === "manual" ? "Intervention séparée" : target.unavailable || target.capability?.status === "qualify" ? "Qualification nécessaire" : "Parcours automatique disponible"}</p><p>{target.unavailable || target.capability?.reason}</p></div>)}
-    {deferred.length > 0 && <p className="updates-note">{deferred.length} service(s) restent à qualifier ou à traiter séparément. Le bouton traite les autres services admissibles ; les sources partagées restent vérifiées ensemble.</p>}
+    {targets.map(target => <div className="updates-target" key={target.id}><strong>{target.name}</strong><p>{target.capability?.label || "Service à qualifier"} · {!reasons.has(target.id) ? "Parcours automatique disponible" : target.capability?.status === "manual" ? "Intervention séparée" : "Qualification nécessaire"}</p><p>{reasons.get(target.id) || target.capability?.reason}</p></div>)}
+    {reasons.size > 0 && <p className="updates-note">{reasons.size} service(s) restent à qualifier ou à traiter séparément. Le bouton traite les autres services admissibles ; les sources partagées restent vérifiées ensemble.</p>}
   </div>;
 }
 export function UpdateReadiness({ state }: { state: UpdateState }) {
-  const ready = state.targets.filter(allowsAutomaticMaintenance);
-  const blocked = state.targets.filter(target => !allowsAutomaticMaintenance(target));
+  const { reasons } = projectUpdateActions(state);
+  const ready = state.targets.filter(target => !reasons.has(target.id));
+  const blocked = state.targets.filter(target => reasons.has(target.id));
   const wordpress = state.targets.some(target => target.mode === "wordpress");
   return <div className="updates-note" role="status">
-    {!state.enabled && <p><strong>Maintenance non activée.</strong> {state.disabledReason || "L’exécuteur de maintenance doit être configuré et activé."}</p>}
-    {state.enabled && ready.length > 0 && <p>{ready.every(target => target.mode === "wordpress")
+    {!state.enabled && !ready.length && <p><strong>Maintenance non activée.</strong> {state.disabledReason || "L’exécuteur de maintenance doit être configuré et activé."}</p>}
+    {ready.length > 0 && <p>{ready.every(target => target.mode === "wordpress")
       ? "WordPress est prêt pour une maintenance des composants compatibles."
       : `${ready.length} service${ready.length > 1 ? "s" : ""} éligible${ready.length > 1 ? "s" : ""} à la maintenance automatique sur ${state.targets.length}.`}</p>}
     {state.enabled && !ready.length && blocked.length > 0 && <p>Aucun service éligible à la maintenance automatique.</p>}
     {blocked.length > 0 && <ul className="updates-blocked-services">{blocked.map(target => <li key={target.id}>
       <strong>{target.name}</strong> · {target.unavailable ? "Vérification technique" : target.capability?.status === "manual" ? "Intervention manuelle" : "Qualification nécessaire"}
-      <p>{target.unavailable || target.capability?.reason}</p>
+      <p>{reasons.get(target.id)}</p>
     </li>)}</ul>}
     {state.targets.length === 0 && <p>Aucun service de mise à jour rattaché. Consultez les connexions et la configuration.</p>}
     {wordpress && <p>L’agent peut mettre à jour les extensions et les thèmes compatibles. Le cœur WordPress conserve sa version.</p>}
@@ -144,7 +145,7 @@ export function MaintenanceDetails({ label, status, warning, children }: {
   </details>;
 }
 
-export function ProjectUpdates({ projectId, request, onState, detail, observationTime, onObservationsRefreshed, embedded = false, children, overviewActionTarget }: {
+export function ProjectUpdates({ projectId, request, onState, detail, observationTime, onObservationsRefreshed, embedded = false, children, actionTarget }: {
   projectId: string;
   request: Request;
   onState?: (projectId: string, state: UpdateState | null) => void;
@@ -153,7 +154,7 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
   onObservationsRefreshed?: (projectId: string) => Promise<void>;
   embedded?: boolean;
   children?: ReactNode;
-  overviewActionTarget?: HTMLDivElement | null;
+  actionTarget?: HTMLDivElement | null;
 }) {
   const [state, setState] = useState<UpdateState | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const alive = useRef(true);
@@ -202,38 +203,47 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
   const observations = detail ? projectObservations(detail) : [];
   const latest = state?.runs[0], active = latest && activeUpdateStages.includes(latest.stage);
   const assessmentActive = !!state?.assessment && activeUpdateStages.includes(state.assessment.stage);
-  const blocked = new Set(state?.blockedTargetIds);
-  const eligible = state?.targets.filter(allowsAutomaticMaintenance) || [];
-  const available = eligible.filter(target => !blocked.has(target.id));
-  async function startUpdate(targetIds?: string[]) {
+  const { choices, reasons } = projectUpdateActions(state);
+  const [selectedId, setSelectedId] = useState("");
+  const choice = choices.find(item => item.id === selectedId) ?? choices[0];
+  const waiting = busy || refreshingHosting || !!active || assessmentActive;
+  async function startUpdate(targetIds: string[]) {
     setBusy(true); setError("");
-    try { await request("updates", "POST", { projectId, ...(targetIds ? { targetIds } : {}) }); await refresh(); }
+    try { await request("updates", "POST", { projectId, targetIds }); await refresh(); }
     catch (error) { setError(error instanceof Error ? error.message : "La mise à jour n’a pas démarré."); }
     finally { setBusy(false); }
   }
-  const updateButton = <button className="button primary" disabled={busy || refreshingHosting || !!active || assessmentActive || !state?.enabled || !available.length} onClick={() => void startUpdate(available.length < eligible.length ? available.map(target => target.id) : undefined)}>
-    {busy || active ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
-    {busy || active ? "Mise à jour en cours" : "Mettre à jour"}
-  </button>;
-  const errorNotice = error && <p role="alert" className="updates-error">{error} <button className="text-button" onClick={() => void refresh().catch(() => {})}>Réessayer le chargement</button></p>;
+  const action = <>
+    {choices.length > 1 && <label className="field"><span>Services à mettre à jour</span>
+      <select value={choice.id} disabled={waiting} onChange={event => setSelectedId(event.target.value)}>
+        {choices.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+      </select>
+    </label>}
+    {choices.map(item => "preview" in item && <VercelPreviewAction key={item.id} projectId={projectId}
+      target={item.preview} request={request} selected={choice.id === item.id} disabled={waiting} />)}
+    {(!choice || "targetIds" in choice) && <button className="button primary" disabled={waiting || !choice} onClick={() => choice && void startUpdate(choice.targetIds)}>
+      {busy || active ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
+      {busy || active ? "Mise à jour en cours" : "Mettre à jour"}
+    </button>}
+    {error && <p role="alert" className="updates-error">{error} <button className="text-button" onClick={() => void refresh().catch(() => {})}>Réessayer le chargement</button></p>}
+  </>;
   const closeButton = (run: Pick<UpdateRun, "id" | "stage" | "updatedAt">) => !["completed", "failed"].includes(run.stage) && Date.now() - Date.parse(run.updatedAt) > 30 * 60_000 && <button className="button secondary updates-close-button" onClick={async () => {
           if (!window.confirm("Confirmez avoir vérifié les déploiements et le site chez l’hébergeur. Clôturer ne restaure ni le code ni les données ; cela autorise une prochaine mise à jour.")) return;
           try { await request(`updates/${run.id}/close`, "POST", { confirmed: true }); await refresh(); }
           catch (error) { setError(error instanceof Error ? error.message : "Clôture non confirmée."); }
         }}>Clôturer après vérification manuelle</button>;
   const maintenanceStatus = !state ? !error && "Chargement de la maintenance…"
+    : refreshingHosting ? "Actualisation des relevés en cours."
     : assessmentActive ? "Vérification des versions en cours."
-    : !state.enabled ? "Maintenance non activée."
-    : available.length ? null
-    : blocked.size ? "Les sources en attente de vérification restent protégées."
+    : choices.length ? null
+    : reasons.size === 1 ? [...reasons.values()][0]
+    : !state.enabled ? state.disabledReason || "Maintenance non activée."
     : state.targets.length ? "Aucun service éligible à la maintenance automatique." : "Aucun service rattaché à la maintenance.";
+  const controls = <>{action}{maintenanceStatus && <p className="updates-note" role="status">{maintenanceStatus}</p>}</>;
   return <section id="project-updates" className={`project-updates ${embedded ? "updates-embedded" : "panel"}`} aria-label="Mises à jour du projet">
-    {overviewActionTarget && createPortal(<>{updateButton}{errorNotice}</>, overviewActionTarget)}
-    <div className="updates-heading"><div>{!embedded && <h2>Maintenance</h2>}</div>
-      {updateButton}
+    <div className="updates-heading">{!embedded && <h2>Maintenance</h2>}
+      {actionTarget ? createPortal(controls, actionTarget) : controls}
     </div>
-    {errorNotice}
-    {maintenanceStatus && <p className="updates-note" role="status">{maintenanceStatus}</p>}
     {active && <><UpdateProgress run={latest} />{closeButton(latest)}</>}
     <div className="maintenance-sections">
       {children}
@@ -253,17 +263,16 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
         <p>{run.message}</p>{closeButton(run)}
       </MaintenanceDetails>)}
       {state && <MaintenanceDetails label="Services et configuration"
-        status={state.enabled && available.length > 0 && available.length < state.targets.length ? `${available.length}/${state.targets.length} services éligibles` : undefined}>
+        status={choices.length && reasons.size ? `${state.targets.length - reasons.size}/${state.targets.length} services éligibles` : undefined}>
         <UpdateReadiness state={state} />
         <WordPressManualUpdates run={latest} observations={state?.currentSecurity} targets={state?.targets} />
         {!!state?.currentSecurity?.length && <details className="updates-details"><summary>Rapports de sécurité</summary>
           {state.currentSecurity.map(observation => <details className="updates-security-report" key={observation.targetId}><summary>{state.targets.find(target => target.id === observation.targetId)?.name || "Service"}{observation.check ? ` · ${observation.check.findings.length} signalement(s)` : " · indisponible"}</summary>{observation.error && <p role="status">{observation.error}</p>}{observation.check && <><p>{formatDate(observation.check.checkedAt)} · Ce contrôle ne lance aucune mise à jour. Les rapports des exécutions précédentes restent dans l’historique.</p>{observation.check.findings.map(finding => <FindingDetails key={finding.id} finding={finding} />)}{!observation.check.findings.length && <p>Aucune vulnérabilité connue dans le périmètre contrôlé.</p>}</>}{observation.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</details>)}
         </details>}
-        {state?.targets.some(target => target.capability) && <details className="updates-details"><summary>Conditions par type de service</summary><MaintenanceScope targets={state.targets} />
+        {state?.targets.some(target => target.capability) && <details className="updates-details"><summary>Conditions par type de service</summary><MaintenanceScope targets={state.targets} reasons={reasons} />
         {state?.targets.some(target => target.mode === "image" && target.capability?.adapter === "railway-image") && <p className="updates-note">Images Tailscale Railway : le proxy SOCKS sortant standard dispose d’un parcours dédié. L’image stable est analysée puis la reconnexion et l’accès réseau sont contrôlés. Les alertes non classées déjà présentes restent visibles comme réserves ; les configurations persistantes ou personnalisées demandent une qualification séparée.</p>}
         {state?.targets.some(target => target.provider === "vercel" && target.capability?.workload === "static") && <p className="updates-note">Sites statiques Vercel : Vite, Astro et Create React App sont pris en charge après qualification des sources et de la sortie du build. Les fichiers publiés sont comparés aux empreintes du build validé ; Node sert à la construction locale. Les fonctions serveur, workspaces, variables externes et configurations particulières demandent une qualification séparée.</p>}
         </details>}
-        {available.filter(target => target.mode === "image").map(target => <p className="updates-note" key={target.id}><button className="button secondary" disabled={busy || refreshingHosting || !!active || assessmentActive || !state?.enabled} onClick={() => void startUpdate([target.id])}>Mettre à jour l’image de {target.name}</button></p>)}
         {detail && observations.length > 0 && <details className="updates-details"><summary>Relevés d’hébergement</summary>
           <div className="updates-scope">
             {observations.length ? <ul>
@@ -283,7 +292,7 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
         <p className="updates-note">Les versions majeures sont incluses si leur validation réussit.</p>
         {state?.targets.map(target => {
           const wordpressSettings = state.wordpressSettings?.find(item => item.targetId === target.id);
-          return <div className="updates-target" key={target.id}><strong>{target.name}</strong><p>{target.provider} · {target.mode === "git" ? "Sources GitHub" : target.mode === "archive" ? "Sources sans Git" : target.mode === "image" ? "Image officielle Railway" : "WordPress"}</p><p>{target.unavailable || "Prêt pour la mise à jour."}</p>{wordpressSettings && <WordPressSettings settings={wordpressSettings} />}{target.mode === "archive" && target.capability?.status === "automatic" && !active && <details><summary>{target.configured ? "Sources et accès" : "Configurer une première fois"}</summary><SourceSetup target={target} projectId={projectId} request={request} onSaved={async () => { await refresh(); }} /></details>}</div>;
+          return <div className="updates-target" key={target.id}><strong>{target.name}</strong><p>{target.provider} · {target.mode === "git" ? "Sources GitHub" : target.mode === "archive" ? "Sources sans Git" : target.mode === "image" ? "Image officielle Railway" : "WordPress"}</p><p>{reasons.get(target.id) || "Prêt pour la mise à jour."}</p>{wordpressSettings && <WordPressSettings settings={wordpressSettings} />}{target.mode === "archive" && target.capability?.status === "automatic" && !active && <details><summary>{target.configured ? "Sources et accès" : "Configurer une première fois"}</summary><SourceSetup target={target} projectId={projectId} request={request} onSaved={async () => { await refresh(); }} /></details>}</div>;
         })}
         <p className="updates-note">Les tests automatiques et le contrôle HTTPS ne garantissent pas tous les parcours métier. Une restauration de base de données n’est jamais lancée automatiquement.</p>
       </MaintenanceDetails>}
