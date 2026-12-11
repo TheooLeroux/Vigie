@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compatibleVersions, verifiedPeerConflicts, type PackageVersion } from "../src/lib/updates/versions";
+import { compatibleVersions, previousConsumerLines, verifiedPeerConflicts, type PackageVersion } from "../src/lib/updates/versions";
 import { npmPeerConflicts, PeerResolutionError, runCommand } from "../src/lib/updates/process";
 import { dockerBaseAlternatives, dockerPackages, repairAlpineDockerfile, rewriteDockerfile, validatedDockerfileChange, versionOnlyDockerfile } from "../src/lib/updates/dockerfile";
 import { prepareNodeSources } from "../src/lib/updates/node";
@@ -82,6 +82,14 @@ test("Résolution npm : pairs indirects structurés, confirmés au registre et r
   await assert.rejects(runCommand(process.execPath, args), error => !(error instanceof PeerResolutionError) && error instanceof Error && !error.message.includes("secret-fixture"));
 });
 
+test("Un conflit transitif peut réessayer la branche du consommateur direct confirmé au registre", async () => {
+  const peer = { consumer: "editor", version: "4.0.5", peer: "react", range: ">=18 <20" };
+  const registryData = registry({ editor: [{ version: "4.0.5", peerDependencies: { react: ">=18 <20" } }] });
+  const recover = (edges: typeof peer[], lock: string) => previousConsumerLines(edges, { editor: "4.0.5" }, { editor: lock }, registryData.transport);
+  assert.deepEqual({ ...await recover([peer], "2.2.3") }, { editor: "^2.2.3" });
+  assert.deepEqual({ ...await recover([{ ...peer, range: "^17" }, { ...peer, consumer: "indirect" }], "2.2.3") }, {});
+  assert.deepEqual({ ...await recover([peer], "4.0.0") }, {});
+});
 test("Versions compatibles : les pairs peuvent monter ensemble et les versions ne sont pas rétrogradées", async () => {
   const { transport } = registry({ first: [{ version: "2.0.0", peerDependencies: { second: "^2" } }], second: [{ version: "2.0.0", peerDependencies: { first: "^2" } }] });
   assert.deepEqual((await compatibleVersions({ dependencies: { first: "1.0.0", second: "1.0.0" } }, "24.14.0", transport)).versions, { first: "2.0.0", second: "2.0.0" });

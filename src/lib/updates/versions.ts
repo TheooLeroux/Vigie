@@ -109,6 +109,20 @@ export async function verifiedPeerConflicts(conflicts: PeerConflict[], selected:
   return verified;
 }
 
+// A resolver can reject a shared transitive peer even when its individual
+// ranges accept our root selections. Try the compatible line of a direct
+// consumer only when its registry metadata confirms that exact reported edge.
+export async function previousConsumerLines(conflicts: PeerConflict[], selected: Record<string, string>, locked: Record<string, string>, transport: typeof fetch = fetch) {
+  const limits: Record<string, string> = Object.create(null);
+  for (const { consumer, version, peer, range } of conflicts) {
+    if (limits[consumer] || !Object.hasOwn(selected, consumer) || selected[consumer] !== version || !Object.hasOwn(locked, consumer) ||
+        !stableVersion(locked[consumer]) || satisfies(version, "^" + locked[consumer])) continue;
+    const entry = (await packageCatalog(consumer, transport)).find(item => item.version === version);
+    if (entry?.peerDependencies?.[peer] === range) limits[consumer] = "^" + locked[consumer];
+  }
+  return limits;
+}
+
 // A top-level npm peer is shared even when it is absent from dependencies.
 // Learn a rejection only for the consumer versions that cannot coexist.
 async function sharedPeerConflict(selected: Map<string, PackageVersion>, manifest: Record<string, any>, nodeVersion: string,

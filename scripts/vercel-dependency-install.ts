@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { satisfies, validRange } from "semver";
-import { CompatibilitySelectionError, compatibleVersions, verifiedPeerConflicts } from "../src/lib/updates/versions";
+import { CompatibilitySelectionError, compatibleVersions, previousConsumerLines, verifiedPeerConflicts } from "../src/lib/updates/versions";
 import type { PeerConflict } from "../src/lib/updates/process";
 import { withPlanningSession } from "../src/lib/updates/planning";
 import { hostedTestEnvironment } from "./hosted-test-environment";
@@ -77,6 +77,11 @@ async function prepare(state: State) {
     if (!result.winner) {
       peers = await verifiedPeerConflicts(result.conflicts, plan.versions);
       if (!peers.length) {
+        const recovery = await previousConsumerLines(result.conflicts, plan.versions, locked);
+        if (Object.keys(recovery).length) {
+          for (const [name, range] of Object.entries(recovery)) (limits[name] ??= []).push(range);
+          continue;
+        }
         const observed = result.conflicts.map(c => c.consumer + "@" + c.version + " requiert " + c.peer);
         throw new Error("Conflit npm sans contrainte de pair directe vérifiable" + (observed.length ? " : " + observed.slice(0, 4).join(", ") : "") + ".");
       }
