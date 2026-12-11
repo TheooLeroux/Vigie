@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { qualifiedDependencies } from "../src/lib/updates/qualified-dependencies";
 import { hostedCraRoutes } from "../src/lib/updates/hosted-cra-output";
-import { pnpmVersion } from "../scripts/pnpm-dependency-build";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pnpmVersion, preserveWorkspaceSettings } from "../scripts/pnpm-dependency-build";
 import { configurationFailure, productionPnpmVersion } from "../src/lib/updates/preview-provider";
 import { checkHostedLockSources } from "../scripts/vercel-dependency-lock";
 import { sourceBlock, type PreviewRun } from "../src/lib/updates/preview-targets";
@@ -26,6 +29,23 @@ test("un conflit de configuration exige deux preuves et se libère après redép
   assert.equal(sourceBlock(blocked, "a", "old"), "bloquée");
   assert.equal(sourceBlock(blocked, "a", "new"), undefined);
   assert.equal(sourceBlock({...blocked, configurationIncompatible:false}, "a", "new"), "bloquée");
+});
+
+test("une tentative pnpm qui ajoute des exceptions est rejetée et restaure les règles du projet", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vigie-pnpm-settings-"));
+  const file = join(dir, "pnpm-workspace.yaml");
+  try {
+    const absent = preserveWorkspaceSettings(file);
+    writeFileSync(file, "minimumReleaseAgeExclude: [example]");
+    assert.throws(absent, /règles/);
+    assert.equal(existsSync(file), false);
+    writeFileSync(file, "minimumReleaseAge: 1440");
+    const verify = preserveWorkspaceSettings(file);
+    writeFileSync(file, "minimumReleaseAge: 0");
+    assert.throws(verify, /règles/);
+    assert.equal(readFileSync(file, "utf8"), "minimumReleaseAge: 1440");
+    verify();
+  } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
 test("Railpack reprend la version Node attestée par tous les processus et réplicas", () => {

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { valid } from "semver";
 import { compatibleVersions } from "../src/lib/updates/versions";
 import { checkPackageVersions } from "../src/lib/updates/advisories";
@@ -63,7 +63,9 @@ type PreparedBuild = { sha: string; version: string; manifestHash: string; lockH
 
 function finishBuild(prepared: PreparedBuild, sha: string, version: string) {
   const { manifestHash, lockHash, starting, versions } = prepared;
+  const checkWorkspace = preserveWorkspaceSettings("pnpm-workspace.yaml");
   function verify() {
+    checkWorkspace();
     if (prepared.sha !== sha || prepared.version !== version || digest(read("package.json")) !== manifestHash || digest(read(lock)) !== lockHash)
       throw new Error("Sources pnpm modifiées pendant les contrôles.");
   }
@@ -81,17 +83,34 @@ function finishBuild(prepared: PreparedBuild, sha: string, version: string) {
   console.log("VIGIE_NPM_OK");
 }
 
+// pnpm may add release-age exceptions while solving a candidate. Discard that
+// candidate and restore the original settings before testing another version.
+export function preserveWorkspaceSettings(file: string) {
+  const snapshot = () => existsSync(file) ? read(file) : undefined;
+  const original = snapshot();
+  return () => {
+    if (snapshot() === original) return;
+    if (original === undefined) rmSync(file);
+    else writeFileSync(file, original);
+    throw new Error("La résolution pnpm modifie les règles du projet.");
+  };
+}
+
 async function main() {
   const sha = process.env.VIGIE_SOURCE_SHA;
   if (!sha || !/^[a-f0-9]{40}$/.test(sha) || (process.env.VIGIE_BUILD_PROVIDER !== "railway" && (process.env.VERCEL_ENV !== "production" || sha !== process.env.VERCEL_GIT_COMMIT_SHA)))
     throw new Error("Identité du build pnpm non confirmée.");
-  if ((existsSync("pnpm-workspace.yaml") && digest(read("pnpm-workspace.yaml")) !== process.env.VIGIE_PNPM_WORKSPACE_HASH) || ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lock", "bun.lockb"].some(existsSync))
+  if ((existsSync("pnpm-workspace.yaml") ? digest(read("pnpm-workspace.yaml")) : undefined) !== process.env.VIGIE_PNPM_WORKSPACE_HASH || ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lock", "bun.lockb"].some(existsSync))
     throw new Error("Verrou pnpm autonome requis.");
   const original = read("package.json"), raw = read(lock), manifest = JSON.parse(original);
   if (!manifest.packageManager && existsSync("pnpm-workspace.yaml") && !process.env.VIGIE_PRODUCTION_PNPM)
     throw new Error("Version de pnpm utilisée en production non confirmée pour cette configuration.");
   const version = pnpmVersion(manifest, raw, process.env.VIGIE_PRODUCTION_PNPM);
-  const frozen = () => pnpm(version, ["install", "--prod=false", "--frozen-lockfile", "--strict-peer-dependencies"]);
+  const checkWorkspace = preserveWorkspaceSettings("pnpm-workspace.yaml");
+  const frozen = () => {
+    try { pnpm(version, ["install", "--prod=false", "--frozen-lockfile", "--strict-peer-dependencies"]); }
+    finally { checkWorkspace(); }
+  };
   const hosted = process.env.VIGIE_BUILD_PROVIDER !== "railway";
   const buildPhase = process.argv[2] === "build";
   const receipt = "/tmp/vigie-pnpm-prepared.json";
@@ -120,7 +139,8 @@ async function main() {
     pinHostedManifest(candidate, { versions: selection, overrides: {}, allowances: [], commit: sha!, productionId: "" });
     writeFileSync("package.json", JSON.stringify(candidate, null, 2) + "\n");
     writeFileSync(lock, raw);
-    pnpm(version, ["install", "--prod=false", "--lockfile-only", "--ignore-scripts", "--strict-peer-dependencies"]);
+    try { pnpm(version, ["install", "--prod=false", "--lockfile-only", "--ignore-scripts", "--strict-peer-dependencies"]); }
+    finally { checkWorkspace(); }
     return read(lock);
   }
   const sourceIsBaseline = !baseline || baseline.lockDigest === digest(raw);
