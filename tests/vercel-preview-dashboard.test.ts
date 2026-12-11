@@ -97,6 +97,30 @@ test("Un build refusé expose uniquement le diagnostic qualifié du moteur", asy
   assert.equal((await inspect([error + " private"])).message, "Construction Vercel arrêtée (ERROR).");
 });
 
+test("L’accès dédié vérifie le même candidat protégé sans suivre sa redirection", async () => {
+  const secret = "v".repeat(32);
+  const operation: PreviewRun = { ...run, environment: "production", deploymentId: preview.id, autoPromote: true, staticFramework: "astro" };
+  const staged = { ...preview, target: "production", readySubstate: "STAGED", lambdas: [{ readyState: "READY", output: [{ type: "file" }] }] };
+  const settings = { ...project, protectionBypass: { [secret]: { scope: "automation-bypass", note: "Vigie - verification HTTP avant publication" } } };
+  async function check(location: string, status: number) {
+    let reads = 0, promotions = 0;
+    const read = api(staged, settings);
+    const result = await inspectDependencyBuild(scope, operation, async (path, method, body) => {
+      if (method === "POST") { promotions++; return; }
+      return read(path, method, body);
+    }, async (url, opts) => {
+      assert.equal(url, "https://" + preview.url);
+      assert.equal(opts?.redirect, "manual");
+      assert.equal(new Headers(opts?.headers).get("x-vercel-protection-bypass"), reads === 0 ? null : secret);
+      return ++reads === 1 ? new Response(null, { status: 302, headers: { location } }) : new Response(null, { status });
+    });
+    return [result.state, reads, promotions];
+  }
+  assert.deepEqual(await check("https://vercel.com/sso-api?test", 200), ["building", 2, 1]);
+  assert.deepEqual(await check("https://vercel.com/sso-api?test", 403), ["failed", 2, 0]);
+  assert.deepEqual(await check("https://example.org", 200), ["failed", 1, 0]);
+});
+
 test("Promotion automatique du seul build validé tant que la même production est active", async () => {
   const operation: PreviewRun = { ...run, environment: "production", deploymentId: preview.id, autoPromote: true, expectedVersions: {next:"1.0.1"} };
   const staged = { ...preview, target: "production", readySubstate: "STAGED" };
