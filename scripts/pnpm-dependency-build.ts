@@ -26,7 +26,7 @@ function pnpm(version: string, args: string[], json = false, audit = false) {
   if (process.env.VIGIE_BUILD_PROVIDER === "railway") console.log("VIGIE_PNPM_STEP " + step);
   const result = spawnSync("npx", ["--yes", "--package=pnpm@" + version, "--", "pnpm", ...args], {
     stdio: json ? ["ignore", "pipe", "inherit"] : "inherit", encoding: "utf8", timeout: 420_000, maxBuffer: 25_000_000,
-    env: { ...process.env, CI: "true", npm_config_engine_strict: "true", npm_config_manage_package_manager_versions: "false" },
+    env: { ...process.env, ...(args[0] === "run" && args[1] === "test" && { NODE_ENV: "test" }), CI: "true", npm_config_engine_strict: "true", npm_config_manage_package_manager_versions: "false" },
   });
   if (result.error || result.signal || result.status !== 0 && !(audit && result.status === 1))
     throw new Error("Échec du contrôle pnpm " + step);

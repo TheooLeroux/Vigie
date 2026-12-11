@@ -101,6 +101,18 @@ test("Versions compatibles : les types Node restent alignés sur le runtime LTS 
   assert.equal(result.manifest.devDependencies["@types/node"], "24.19.2");
 });
 
+test("Un build hébergé conserve uniquement les types de développement verrouillés et contrôlés", async () => {
+  const name = "@types/node", runtime = "22.14.0", locked = "24.1.0";
+  const { transport } = registry({ [name]: [{ version: "26.0.0" }, { version: "24.2.0" }, { version: locked }, { version: "22.0.0" }] });
+  const limits = { migrateNode: false, lockedVersions: { [name]: locked }, screen: async () => new Set([JSON.stringify([name, locked])]) };
+  const manifest = { devDependencies: { [name]: "^24.0.0" } };
+  assert.equal((await compatibleVersions(manifest, runtime, transport, {}, {}, limits)).versions[name], locked);
+  for (const section of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+    await assert.rejects(compatibleVersions({ ...manifest, [section]: manifest.devDependencies }, runtime, transport, {}, {}, limits));
+  }
+  await assert.rejects(compatibleVersions(manifest, runtime, transport, {}, {}, { ...limits, screen: async () => new Set() }));
+});
+
 test("Versions compatibles : les noms ne peuvent pas devenir des contraintes héritées du prototype", async () => {
   const { transport } = registry({ constructor: [{ version: "2.0.0" }] });
   const result = await compatibleVersions({ dependencies: { constructor: "1.0.0" } }, "24.14.0", transport);

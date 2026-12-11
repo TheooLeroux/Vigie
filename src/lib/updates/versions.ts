@@ -175,7 +175,18 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
     return [name, versions.sort(rcompare)[0]];
   }));
   const permits = (values: string[] | undefined, value: string) => !values?.length || !values.includes(`!${value}`) && (!values.some(item => !item.startsWith("!")) || values.includes(value) || values.includes("any"));
-  const usable = (name: string, item: PackageVersion) => stableVersion(item.version) && (!item.deprecated || !!options.screen && options.retainLockedDeprecated?.has(name) && item.version === options.lockedVersions?.[name]) && compare(item.version, floors.get(name)!) >= 0 && (!Object.hasOwn(manifest.peerDependencies || {}, name) || acceptsPeer(item.version, manifest.peerDependencies[name])) && (name !== "@types/node" || item.version.split(".")[0] === nodeVersion.split(".")[0]) && (!Object.hasOwn(limits, name) || [limits[name]].flat().every(range => satisfies(item.version, range))) && (!item.engines?.node || !!validRange(item.engines.node) && satisfies(nodeVersion, item.engines.node)) && (!options.platform || permits(item.os, options.platform.os) && permits(item.cpu, options.platform.cpu) && (!options.platform.libc || permits(item.libc, options.platform.libc)));
+  // A hosted build can keep its existing development-only declarations when a
+  // runtime-aligned release is outside the permitted range. Never advance on
+  // an unrelated Node line. The same peers, floors and advisory screen apply.
+  const types = "@types/node";
+  const lockedTypes = options.lockedVersions?.[types];
+  const retainTypes = !migrateNode && !!options.screen && stableVersion(lockedTypes) &&
+    Object.hasOwn(manifest.devDependencies || {}, types) &&
+    ![manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies, extra].some(section => Object.hasOwn(section || {}, types)) &&
+    satisfies(lockedTypes, manifest.devDependencies[types]);
+  const alignsTypes = (name: string, version: string) => name !== types ||
+    version.split(".")[0] === nodeVersion.split(".")[0] || retainTypes && version === lockedTypes;
+const usable = (name: string, item: PackageVersion) => stableVersion(item.version) && (!item.deprecated || !!options.screen && options.retainLockedDeprecated?.has(name) && item.version === options.lockedVersions?.[name]) && compare(item.version, floors.get(name)!) >= 0 && (!Object.hasOwn(manifest.peerDependencies || {}, name) || acceptsPeer(item.version, manifest.peerDependencies[name])) && alignsTypes(name, item.version) && (!Object.hasOwn(limits, name) || [limits[name]].flat().every(range => satisfies(item.version, range))) && (!item.engines?.node || !!validRange(item.engines.node) && satisfies(nodeVersion, item.engines.node)) && (!options.platform || permits(item.os, options.platform.os) && permits(item.cpu, options.platform.cpu) && (!options.platform.libc || permits(item.libc, options.platform.libc)));
   async function screen() {
     const pending = [...domains].flatMap(([name, items]) => items.map(item => ({ name, version: item.version }))).filter(item => !screened.has(packageIdentity(item)));
     const safe = options.screen && pending.length ? await options.screen(pending) : new Set(pending.map(packageIdentity));

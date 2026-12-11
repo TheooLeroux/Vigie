@@ -90,6 +90,27 @@ export function agentRequestId(runId: string, operation: AgentOperation) {
   bytes[6] = (bytes[6] & 0x0f) | 0x40; bytes[8] = (bytes[8] & 0x3f) | 0x80;
   return bytes.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
 }
+// The same hosting account also runs the scheduled full backups.
+export async function accountWordPressBackup(accountId: string, backup: () => Promise<unknown>,
+  stopped: () => Promise<void>, claim = async (id: string) => (await import("../backups")).claimBackupAccount(id),
+  wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))) {
+  const deadline = Date.now() + 30 * 60_000;
+  let release = await claim(accountId);
+  while (!release && Date.now() < deadline) {
+    await wait(10_000);
+    release = await claim(accountId);
+  }
+  if (!release) throw new ApiError("Une autre sauvegarde occupe toujours ce compte d’hébergement.", 409);
+  try {
+    await backup();
+  } catch (error) {
+    // A disconnected runner cannot assume the remote backup has stopped.
+    // The existing lease expires if the signed terminal receipt is unavailable.
+    await stopped().then(release, () => undefined);
+    throw error;
+  }
+  await release();
+}
 export async function confirmedAgentOperation(files: ReturnType<typeof cpanelAgentFiles>, settings: LocalAgentSettings, root: string, runId: string,
   operation: "inspect" | "backup" | "update", extra: { webPhp?: string; plan?: import("./wordpress-security").WordPressUpdatePlan } = {}) {
   const id = agentRequestId(runId, operation);

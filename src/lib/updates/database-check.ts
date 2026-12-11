@@ -72,7 +72,7 @@ async function readTarget(id: string, http: typeof fetch) {
   return (await import("./attached-database")).readAttachedDatabase(id);
 }
 
-async function wordpressDatabase(projectId: string, siteId: string) {
+export async function directWordPressSql(projectId: string, siteId: string) {
   const { hostingInstallation } = await import("../hosting-discovery");
   const { withWordPressObserver } = await import("../hosting-inventory");
   const { collectObserver } = await import("../connectors/wordpress-observer");
@@ -83,6 +83,14 @@ async function wordpressDatabase(projectId: string, siteId: string) {
     { refresh: false, signal: AbortSignal.timeout(25_000) }));
   const version = inventory?.database?.version;
   if (!version || !/^\d+\.\d+/.test(version) || inventory?.collectionMode === "early") throw new Error("Version SQL non confirmée par WordPress.");
+  return version;
+}
+
+async function wordpressDatabase(projectId: string, siteId: string) {
+  const origin = process.env.VIGIE_WORDPRESS_CONTROL_URL;
+  const version = origin
+    ? await (await import("./wordpress-web-check")).relayedWordPressSql(origin, projectId, siteId)
+    : await directWordPressSql(projectId, siteId);
   return "WordPress a répondu via son observateur et confirme la version SQL " + version + ".";
 }
 

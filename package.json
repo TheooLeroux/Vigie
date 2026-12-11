@@ -22,7 +22,7 @@
     "backups:discover": "tsx --env-file-if-exists=.env.local scripts/backup-linked-platforms.ts --mode plan"
   },
   "engines": {
-    "node": "24.22.2"
+    "node": "^24.22.2"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1165.0",

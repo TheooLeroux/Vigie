@@ -33,7 +33,14 @@ export async function maintainSharedLock(target: UpdateTarget, result: UpdateRes
       "--mount","type=bind,readonly,source=" + source + ",target=/source",
       "--mount","type=bind,readonly,source=" + join(process.cwd(),"scripts/shared-lock-candidate.cjs") + ",target=/worker.cjs",
       ...mounts,"-e","HOME=/tmp","-e","CI=true","-e","VIGIE_SHARED_LOCK=" + JSON.stringify(profile),
-      "node:" + profile.node + "-bookworm","node","/worker.cjs"],{timeout:75*60_000});
+      "node:" + profile.node + "-bookworm","node","/worker.cjs"],{
+        timeout:75*60_000,
+        failureDiagnostic(lines) {
+          const step = lines.map(line => /^VIGIE_WORKSPACE_STEP (npm|pnpm) (update|ci|install|run (?:typecheck|type-check|test|build|vercel-build))$/.exec(line)).find(Boolean);
+          const code = lines.map(line => /\b(ERESOLVE|EBADENGINE|ENOSPC|EACCES|ERR_PNPM_[A-Z_]{1,60}|TS\d{4})\b/.exec(line)).find(Boolean);
+          if (step) return "Échec du contrôle workspace " + step[1] + " " + step[2] + (code ? " (" + code[1] + ")" : "") + ".";
+        },
+      });
     const best = {manifest:await readFile(join(out,"package.json"),"utf8"),lock:await readFile(join(out,lockName),"utf8")};
     const changed = fingerprint(initial) !== fingerprint(best);
     let remaining = before;

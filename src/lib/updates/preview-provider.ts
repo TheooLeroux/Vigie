@@ -60,13 +60,16 @@ export async function confirmedSource(scope: PreviewScope, api: PreviewApi, stat
   if (archive) {
     const profile = await inspectArchive(api, projectId, productionId);
     if (profile.kind !== "vite" || profile.tree !== archive || !runtimeProfile) throw new ApiError("Les sources de la production Vercel ont changé.", 409);
-    return { name: project.name, staticFramework: undefined, repoId: undefined, archiveTree: archive, runtimeProfile, buildScript: script !== "build" ? script : undefined };
+    return { name: project.name, staticFramework: undefined, repoId: undefined, productionBranch: undefined, archiveTree: archive, runtimeProfile, buildScript: script !== "build" ? script : undefined };
   }
   const git = base.gitSource;
   if (base.id !== productionId || base.projectId !== projectId || base.target !== "production" || base.readyState !== "READY" ||
       git?.type !== "github" || !git.repoId || project.link?.type !== "github" || String(git.repoId) !== String(project.link.repoId) ||
       git.sha !== commit || base.meta?.githubCommitSha !== commit) throw new ApiError("Le commit ou le dépôt de la production ne correspond plus au relevé.", 409);
-  return { name: project.name, repoId: git.repoId, ...(staticFramework && { staticFramework }), ...(runtimeProfile && { runtimeProfile }), ...(script !== "build" && { buildScript: script }) };
+  const branch = project.link.productionBranch;
+  const productionBranch = typeof branch === "string" && /^[\w][\w./-]{0,200}$/.test(branch) &&
+    base.meta.githubCommitRef === branch && (!git.ref || git.ref === branch) ? branch : undefined;
+  return { name: project.name, repoId: git.repoId, ...(productionBranch && { productionBranch }), ...(staticFramework && { staticFramework }), ...(runtimeProfile && { runtimeProfile }), ...(script !== "build" && { buildScript: script }) };
 }
 
 export function productionPnpmVersion(events: unknown) {
@@ -83,7 +86,7 @@ export function productionPnpmVersion(events: unknown) {
 export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string; productionPnpm?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false) {
   if (plan && (plan.commit !== scope.commit || plan.productionId !== scope.productionId)) throw new ApiError("La production a changé depuis la proposition.", 409);
   const deployment = await api("/v13/deployments?forceNew=1", "POST", {
-    target: "production", project: scope.projectId, name: source.name, ...(source.archiveTree ? { deploymentId: scope.productionId } : { gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit } }),
+    target: "production", project: scope.projectId, name: source.name, ...(source.archiveTree ? { deploymentId: scope.productionId } : { gitSource: { type: "github", repoId: source.repoId, ref: source.productionBranch ?? scope.commit, sha: scope.commit } }),
     projectSettings: {
       ...(source.staticFramework && { outputDirectory: source.staticFramework === "create-react-app" ? "build" : "dist" }),
       installCommand: 'test "$VERCEL_ENV" = production && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs',

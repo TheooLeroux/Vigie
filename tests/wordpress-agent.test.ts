@@ -1,7 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { agentDirectory, agentRequestId, assertAgentRunStopped, openAgentPayload, signAgentPayload, type AgentFiles, type LocalAgentSettings } from "../src/lib/updates/wordpress-agent";
+import { accountWordPressBackup, agentDirectory, agentRequestId, assertAgentRunStopped, openAgentPayload, signAgentPayload, type AgentFiles, type LocalAgentSettings } from "../src/lib/updates/wordpress-agent";
+
+test("Une sauvegarde attend le compte et libère le verrou seulement après un arrêt confirmé", async () => {
+  for (const outcome of ["success", "failed", "unknown"]) {
+    const events: string[] = [];
+    let claims = 0;
+    const run = accountWordPressBackup("account", async () => {
+      events.push("backup");
+      if (outcome !== "success") throw Error("interruption");
+    }, async () => {
+      events.push("receipt");
+      if (outcome === "unknown") throw Error("en cours");
+    }, async () => ++claims === 1 ? null : async () => { events.push("released"); },
+    async () => { events.push("wait"); });
+    if (outcome === "success") await run;
+    else await assert.rejects(run, /interruption/);
+    assert.deepEqual(events, ["wait", "backup", ...(outcome !== "success" ? ["receipt"] : []), ...(outcome !== "unknown" ? ["released"] : [])]);
+  }
+});
 
 const root = "/home/fixture/site";
 const settings: LocalAgentSettings = { protocol: "vigie-local-v1", directory: agentDirectory(root, "fixture"), secret: randomBytes(32).toString("hex"), phpBinary: "/opt/alt/php83/usr/bin/php", wpBinary: "/usr/local/bin/wp", environment: "staging", ready: true };
