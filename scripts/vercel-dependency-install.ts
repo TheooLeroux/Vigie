@@ -13,7 +13,7 @@ import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
 import { pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
 import { buildSuspect, compilerBranchAfterError, generatesPrismaClient, hasMultipleTypeFailures, needsTailwind3 } from "./vercel-dependency-diagnostic";
-import { checkHostedLockSources, npm, selectLock, strict, verifyInstalledTree } from "./vercel-dependency-lock";
+import { checkHostedLockSources, freshLock, npm, selectLock, strict, verifyInstalledTree } from "./vercel-dependency-lock";
 import { improveSecurity } from "./vercel-dependency-security";
 import { collectInstalledBuildLog } from "./collect-installed-build-log.mjs";
 
@@ -74,7 +74,9 @@ async function prepare(state: State) {
     const content = JSON.stringify(plan.manifest, null, 2) + "\n";
     writeFileSync("package.json", content);
     const result = selectLock(state.file, state.originalLock, plan.versions);
-    if (!result.winner) {
+    let regenerated: string | undefined;
+    if (!result.winner) regenerated = freshLock(state.file, state.originalManifest, state.originalLock, plan.versions);
+    if (!result.winner && !regenerated) {
       peers = await verifiedPeerConflicts(result.conflicts, plan.versions);
       if (!peers.length) {
         const recovery = await previousConsumerLines(result.conflicts, plan.versions, locked);
@@ -92,7 +94,8 @@ async function prepare(state: State) {
       continue;
     }
     let installed: string | undefined;
-    for (const choice of [result.winner, ...result.alternatives]) {
+    let treeError: unknown;
+    for (const choice of result.winner ? [result.winner, ...result.alternatives] : []) {
       writeFileSync(state.file, choice.lock);
       npm(["ci", "--no-audit", ...strict]);
       try {
@@ -100,11 +103,19 @@ async function prepare(state: State) {
         installed = choice.lock;
         break;
       } catch (error) {
-        if (choice === result.alternatives.at(-1) || !result.alternatives.length) throw error;
+        treeError = error;
         console.warn("Arbre installé refusé pour la stratégie", choice.strategy);
       }
     }
-    if (!installed) throw new Error("Aucun arbre npm installé valide.");
+    if (!installed) {
+      regenerated ??= freshLock(state.file, state.originalManifest, state.originalLock, plan.versions);
+      if (!regenerated) throw treeError || new Error("Aucun arbre npm installé valide.");
+      writeFileSync(state.file, regenerated);
+      npm(["ci", "--no-audit", ...strict]);
+      verifyInstalledTree();
+      installed = regenerated;
+      console.log("Verrou npm recalculé et arbre installé vérifié.");
+    }
     const candidate = { versions: plan.versions, manifestHash: digest(content), lockHash: digest(installed) };
     verifyFiles(state.file, candidate);
     for (const warning of plan.warnings) console.log(warning);
@@ -132,7 +143,10 @@ function applicationBuild(manifest: State["manifest"], cwd: string) {
   );
   for (const [command, ...args] of commands) {
     const env = args[0] === "run" && args[1] === "test" ? hostedTestEnvironment(process.env) : process.env;
-    const r = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 300_000, maxBuffer: 16_000_000 });
+    const typecheck = args[0] === "run" && args[1] === "typecheck";
+    const r = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: typecheck ? 600_000 : 300_000, maxBuffer: 16_000_000 });
+    if (typecheck && (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
+      throw new Error("Le contrôle TypeScript a dépassé le délai de dix minutes.");
     if (r.error || r.signal || r.status === null) throw r.error || new Error("Construction interrompue.");
     const output = r.stdout + "\n" + r.stderr;
     console.log(output);

@@ -1,3 +1,4 @@
+import { sourceBuildFailure } from "./dependency-build-error";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { database, requireProject, list, transaction, log } from "../db";
@@ -14,7 +15,7 @@ import { qualifiedDependencies } from "./qualified-dependencies";
 import { inspectArchive, recordArchive } from "./vercel-archive-source";
 import { DatabaseCheckError } from "./database-check";
 import { staticPreflight } from "./vercel-static";
-import { previewTargets, type PreviewRun } from "./preview-targets";
+import { sourceBlock, previewTargets, type PreviewRun } from "./preview-targets";
 
 const schema = `CREATE TABLE IF NOT EXISTS vercel_preview_runs (
   connection_id TEXT NOT NULL REFERENCES vercel_connections(id) ON DELETE CASCADE,
@@ -69,12 +70,16 @@ async function save(key: Key, before: PreviewRun, after: PreviewRun) {
       const receipt = receiptKey(key, after.requestId);
       await store.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO NOTHING")
         .run(receipt, JSON.stringify(after), "9999-12-31T00:00:00.000Z");
+      if (after.sourceIncompatible && !before.sourceIncompatible) {
+        await store.prepare("UPDATE wordpress_catalog SET data=? WHERE cache_key=? AND data=?")
+          .run(JSON.stringify(after), receipt, JSON.stringify(before));
+      }
       const incident = "vercel:incident:" + scope;
       if (after.state === "failed") {
         const opened = await store.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO NOTHING")
           .run(incident, after.requestId, "9999-12-31T00:00:00.000Z");
-        if (opened.changes) {
-          await log("live", after.environment === "production" ? "updates.vercel.failed" : "vercel.preview.failed", after.message, key.projectId);
+        if (opened.changes || (after.sourceIncompatible && !before.sourceIncompatible)) {
+          await log("live", after.sourceIncompatible ? "updates.source.failed" : after.environment === "production" ? "updates.vercel.failed" : "vercel.preview.failed", after.message, key.projectId);
           await queueWatchAlert("vercel", scope, key.projectId);
         }
       } else {
@@ -86,6 +91,24 @@ async function save(key: Key, before: PreviewRun, after: PreviewRun) {
     return after;
   };
   return terminal ? transaction(write) : write();
+}
+
+// Upgrade an existing failure from its original provider log, without starting
+// a build or running the promotion path. The conditional save deduplicates alerts.
+export async function qualifySavedSourceFailure(key: Key) {
+  const run = await current(key);
+  if (run?.state !== "failed" || run.environment !== "production" || !run.deploymentId || run.sourceIncompatible ||
+      run.message !== "Échec du build sans régression attribuable à une seule dépendance directe.") return run;
+  const id = run.deploymentId;
+  return withVercelCredentials(key.connectionId, async (token, team) => {
+    const api = vercelPreviewApi(token, team);
+    const d = await api("/v13/deployments/" + id);
+    if (d.id !== id || d.projectId !== key.remoteId || d.readyState !== "ERROR" || d.target !== "production" ||
+        d.gitSource?.sha !== run.commit || d.meta?.vigieRequest !== run.requestId || d.meta?.vigieBaseline !== run.productionId) return run;
+    const events = await api("/v3/deployments/" + id + "/events?limit=1000&direction=backward");
+    const message = Array.isArray(events) && sourceBuildFailure(events.flatMap(e => String(e?.text ?? e?.payload?.text ?? "").split(/\r?\n/)));
+    return message ? save(key, run, { ...run, sourceIncompatible: true, message }) : run;
+  });
 }
 
 export async function previewStatus(key: Key) {
@@ -167,6 +190,8 @@ export async function hostedDependencyPreflight(key: Key) {
     .find(t => t.connectionId === key.connectionId && t.remoteId === key.remoteId);
   if (!target || target.reason) throw new ApiError(target?.reason || "Ce service ne propose pas de mise à jour Node.", 409);
   const remote = observation!.detail.vercel!.find(p => p.id === key.remoteId && p.connectionId === key.connectionId)!;
+  const blocked = sourceBlock(await current(key), remote.production?.commit);
+  if (blocked) throw new ApiError(blocked, 409);
   const service = observation!.updates!.targets.find(t => t.connectionId === key.connectionId && t.remoteId === key.remoteId)!;
   const control = (await readAutomaticControls([service.id])).get(service.id);
   const archive = service.vercelArchive?.kind === "vite" ? service.vercelArchive : undefined;

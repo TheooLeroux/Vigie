@@ -246,11 +246,12 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [projectUpdateState, setProjectUpdateState] = useState<{ projectId: string; state: UpdateState | null; unavailable: boolean } | null>(null);
   const onProjectUpdateState = useCallback((projectId: string, state: UpdateState | null) => setProjectUpdateState(previous => ({ projectId, state: state || (previous?.projectId === projectId ? previous.state : null), unavailable: state === null })), []);
-  function notify(message: string) {
+  const previousActivity = useRef<Set<string> | null>(null);
+  const notify = useCallback((message: string) => {
     setToast(message);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(""), 4500);
-  }
+  }, []);
   useEffect(() => {
     const restoreLocation = () => {
       const params = new URLSearchParams(window.location.search);
@@ -310,10 +311,14 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
     const revision = ++workspaceRead.current;
     const next: WorkspaceData = await api("workspace", "GET", undefined, { signal });
     if (!signal?.aborted && revision === workspaceRead.current) {
+      const seen = previousActivity.current;
+      const blocked = seen && next.activity.filter(a => a.action === "updates.source.failed" && !seen.has(a.id));
+      previousActivity.current = new Set(next.activity.map(a => a.id));
+      if (blocked?.length) notify(blocked.map(a => a.projectName + " · " + a.detail).join(" "));
       setData(next);
       setSelected(current => current && !next.projects.some(project => project.id === current) ? null : current);
     }
-  }, [api]);
+  }, [api, notify]);
   const readDetail = useCallback(async (id: string, signal?: AbortSignal) => {
     const revision = ++detailRead.current;
     const next = await api(`projects/${id}`, "GET", undefined, { signal });

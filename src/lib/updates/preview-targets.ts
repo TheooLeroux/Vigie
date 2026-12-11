@@ -16,6 +16,7 @@ export type PreviewRun = {
   url?: string;
   lockDigest?: string;
   previousLockDigest?: string;
+  sourceIncompatible?: boolean;
   databaseChecks?: import("./types").UpdateCheck[];
   manager?: "npm" | "pnpm";
   nodeVersion?: string;
@@ -32,6 +33,22 @@ export type PreviewRun = {
 export type PreviewTarget = {
   remoteId: string; connectionId: string; name: string; reason: string; run?: PreviewRun;
 };
+
+export function sourceBlock(run: PreviewRun | undefined, commit?: string | null) {
+  return run?.environment === "production" && run.state === "failed" && run.sourceIncompatible &&
+    (!commit || commit === run.commit) ? run.message : undefined;
+}
+
+export function applySourceBlocks(targets: UpdateState["targets"], remotes: readonly VercelProjectView[], saved: { connection_id: string; remote_id: string; data: string }[]) {
+  for (const target of targets) {
+    if (target.provider !== "vercel") continue;
+    const row = saved.find(s => s.connection_id === target.connectionId && s.remote_id === target.remoteId);
+    if (!row) continue;
+    const remote = remotes.find(r => r.connectionId === target.connectionId && r.id === target.remoteId);
+    const reason = sourceBlock(JSON.parse(row.data), remote?.production?.commit);
+    if (reason) { target.sourceBlock = reason; target.unavailable = reason; }
+  }
+}
 
 function reason(project: Project, remote: VercelProjectView, staticFramework?: string, archive = false) {
   if (project.lifecycle !== "active") return "Projet archivé.";
@@ -54,5 +71,5 @@ export function previewTargets(project: Project, detail: ProjectObservationDetai
     t.remoteId === remote.id && t.connectionId === remote.connectionId && t.provider === "vercel" &&
     !t.sharedLock && t.capability?.family === "node" && (t.capability.workload === "web" || staticTarget(remote.id, remote.connectionId))))
     .map(remote => ({ remoteId: remote.id, connectionId: remote.connectionId, name: remote.name,
-      reason: detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote, staticTarget(remote.id, remote.connectionId), updates?.targets.some(t => t.connectionId === remote.connectionId && t.remoteId === remote.id && t.vercelArchive?.kind === "vite")) }));
+      reason: updates?.targets.find(t => t.provider === "vercel" && t.remoteId === remote.id && t.connectionId === remote.connectionId)?.sourceBlock || (detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote, staticTarget(remote.id, remote.connectionId), updates?.targets.some(t => t.connectionId === remote.connectionId && t.remoteId === remote.id && t.vercelArchive?.kind === "vite"))) }));
 }

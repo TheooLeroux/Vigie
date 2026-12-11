@@ -39,6 +39,7 @@ const activityTitles: Record<string, string> = {
   "updates.failed": "Mise à jour arrêtée",
   "updates.vercel.ready": "Déploiement Vercel publié",
   "updates.vercel.built": "Build Vercel terminé",
+  "updates.source.failed": "Mise à jour bloquée dans les sources",
   "updates.vercel.failed": "Mise à jour Vercel interrompue",
   "vercel.preview.failed": "Essai Vercel interrompu",
   "vercel.preview.ready": "Essai Vercel terminé",

@@ -5,7 +5,9 @@ import { hostedCraRoutes } from "../src/lib/updates/hosted-cra-output";
 import { pnpmVersion } from "../scripts/pnpm-dependency-build";
 import { productionPnpmVersion } from "../src/lib/updates/preview-provider";
 import { checkHostedLockSources } from "../scripts/vercel-dependency-lock";
-import { railwayPnpmError } from "../src/lib/updates/dependency-build-error";
+import { sourceBlock, type PreviewRun } from "../src/lib/updates/preview-targets";
+import { projectUpdateActions } from "../src/lib/updates/project-actions";
+import { sourceBuildFailure, railwayPnpmError } from "../src/lib/updates/dependency-build-error";
 import { observedPnpmNode } from "../src/lib/updates/railway-pnpm";
 
 test("Railpack reprend la version Node attestée par tous les processus et réplicas", () => {
@@ -68,4 +70,25 @@ test("Le parcours CRA distingue la route générée par Vercel d’une fonction 
   assert.equal(hostedCraRoutes(deployment([{ path: "__fn_" + name + "__", functionName: name }])), 1);
   assert.equal(hostedCraRoutes(deployment([{ path: "api/report", functionName: name }])), undefined);
   assert.equal(hostedCraRoutes({ ...deployment([]), crons: [{}] }), undefined);
+});
+
+test("Une erreur source confirmée bloque uniquement le code refusé et ne divulgue pas les logs", () => {
+  const end = "Échec du build sans régression attribuable à une seule dépendance directe.";
+  const ts = "components/contact-content.tsx(45,14): error TS2769: private-value";
+  const zod = "Object literal may only specify known properties, and 'errorMap' does not exist in type ZodLiteral";
+  const message = sourceBuildFailure([end, zod, ts, "Running TypeScript ..."]);
+  assert.match(message!, /ligne 45 \(TS2769\).*Zod 4/);
+  assert.ok(!message!.includes("private-value"));
+  assert.equal(sourceBuildFailure([end, "Running TypeScript ...", ts]), undefined);
+  assert.equal(sourceBuildFailure([end, "../../secrets.ts(2,1): error TS2345: text"]), undefined);
+  assert.equal(sourceBuildFailure([ts]), undefined);
+  const run = { state: "failed", environment: "production", commit: "a", sourceIncompatible: true, message } as PreviewRun;
+  assert.equal(sourceBlock(run, "a"), message);
+  assert.equal(sourceBlock(run, "b"), undefined);
+  assert.equal(sourceBlock({ ...run, environment: "preview" }, "a"), undefined);
+  const target = { id: "v", provider: "vercel", connectionId: "c", remoteId: "r", sourceBlock: message } as UpdateTarget;
+  const actions = projectUpdateActions({ enabled: true, targets: [target], runs: [],
+    previews: [{ connectionId: "c", remoteId: "r", name: "site", reason: "" }] });
+  assert.equal(actions.hosted.length + actions.regular.length, 0);
+  assert.equal(actions.reasons.get("v"), message);
 });

@@ -8,8 +8,8 @@ import { backupSiteOptions } from "./manual-backup";
 import { readProjectObservationBatch } from "./project-observation-batch";
 import type { Project } from "./types";
 import { allowsAutomaticMaintenance } from "./updates/capabilities";
-import { previewTargets } from "./updates/preview-targets";
-import { startProductionUpdate } from "./updates/preview-service";
+import { applySourceBlocks, previewTargets } from "./updates/preview-targets";
+import { savedPreviews, startProductionUpdate } from "./updates/preview-service";
 import { startProjectUpdate } from "./updates/service";
 import { updateRunner } from "./updates/github";
 import { activeUpdateStages } from "./updates/types";
@@ -20,6 +20,7 @@ export async function dailyTargets(projectId?: string) {
   const active = projects.filter(p => p.lifecycle === "active" && (!projectId || p.id === projectId));
   const [inventory, options] = await Promise.all([readProjectObservationBatch(active, projects), backupSiteOptions()]);
   const profiles = { nes: nesRailway, bilan: bilanRailway, francofil: francofilRailway };
+  const saved = await savedPreviews(active.filter(p => inventory.get(p.id)?.detail.vercel?.length).map(p => p.id));
   return active.map(p => {
     const row = inventory.get(p.id);
     const backups: Backup[] = options.filter(option => option.projectId === p.id).map(option => {
@@ -31,6 +32,7 @@ export async function dailyTargets(projectId?: string) {
         backups.push({ scope, site: "" });
     }
     const updates = row?.updates;
+    if (updates) applySourceBlocks(updates.targets, row?.detail.vercel ?? [], saved.filter(r => r.project_id === p.id));
     const hosted = previewTargets(p, row?.detail ?? null, updates ?? null).filter(t => !t.reason);
     const regular = updates?.enabled ? updates.targets.filter(t => allowsAutomaticMaintenance(t) &&
       !hosted.some(h => t.provider === "vercel" && h.remoteId === t.remoteId && h.connectionId === t.connectionId)).map(t => t.id) : [];

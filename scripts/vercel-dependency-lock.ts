@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { npmPeerConflicts, type PeerConflict } from "../src/lib/updates/process";
 
 type NpmSource = { resolved?: string; link?: boolean; inBundle?: boolean; integrity?: string };
@@ -66,7 +66,7 @@ export function verifyInstalledTree() {
 
 export type Counts = { critical: number; high: number; moderate: number; low: number; info: number };
 const severities = ["critical", "high", "moderate", "low", "info"] as const;
-export type Finding = { nodes: string[]; via: (string | { dependency: string; range: string; severity: string })[] };
+export type Finding = { nodes: string[]; via: (string | { source?: number; dependency: string; range: string; severity: string })[] };
 export function audit(args: string[]) {
   const result = capture(["audit", ...args, "--json", "--include=dev"]);
   if (result.status > 1) throw new Error("Échec du contrôle npm audit.");
@@ -95,6 +95,36 @@ export function compareLocks(a: Pick<Candidate, "counts" | "changes">, b: Pick<C
   for (const severity of severities)
     if (a.counts[severity] !== b.counts[severity]) return a.counts[severity] - b.counts[severity];
   return a.changes - b.changes;
+}
+
+// npm can preserve a stale transitive placement across both install and update.
+// Rebuild only as a last resort and compare advisory identities with production.
+export function freshLock(file: string, originalManifest: string, originalLock: string, versions: Record<string, string>) {
+  const candidateManifest = readFileSync("package.json", "utf8");
+  const previousLock = readFileSync(file, "utf8");
+  try {
+    writeFileSync("package.json", originalManifest);
+    writeFileSync(file, originalLock);
+    const baseline = audit(["--package-lock-only"]);
+    writeFileSync("package.json", candidateManifest);
+    unlinkSync(file);
+    const result = capture(["install", "--package-lock-only", "--ignore-scripts", "--no-audit", ...strict]);
+    if (result.status !== 0) return;
+    const lock = readFileSync(file, "utf8");
+    const packages = JSON.parse(lock).packages;
+    checkHostedLockSources(packages);
+    if (Object.entries(versions).some(([name, version]) => packages["node_modules/" + name]?.version !== version)) return;
+    const candidate = audit(["--package-lock-only"]);
+    const ids = (findings: Record<string, Finding>) => new Set(Object.values(findings).flatMap(f =>
+      f.via.flatMap(v => typeof v === "string" ? [] : [JSON.stringify([v.dependency, v.range, v.severity, v.source])])));
+    const originalIds = ids(baseline.findings);
+    if (severities.some(s => candidate.counts[s] > baseline.counts[s]) ||
+        [...ids(candidate.findings)].some(id => !originalIds.has(id))) return;
+    return lock;
+  } finally {
+    writeFileSync("package.json", candidateManifest);
+    writeFileSync(file, previousLock);
+  }
 }
 
 export function selectLock(file: string, original: string, versions: Record<string, string>) {

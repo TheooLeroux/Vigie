@@ -59,6 +59,28 @@ function auditIds(version: string) {
   return ids;
 }
 
+type PreparedBuild = { sha: string; version: string; manifestHash: string; lockHash: string; originalLockHash: string; starting: Versions; versions: Versions };
+
+function finishBuild(prepared: PreparedBuild, sha: string, version: string) {
+  const { manifestHash, lockHash, starting, versions } = prepared;
+  function verify() {
+    if (prepared.sha !== sha || prepared.version !== version || digest(read("package.json")) !== manifestHash || digest(read(lock)) !== lockHash)
+      throw new Error("Sources pnpm modifiées pendant les contrôles.");
+  }
+  verify();
+  const manifest = JSON.parse(read("package.json"));
+  const actual = inventory(version, manifest);
+  for (const [name, expected] of Object.entries(versions)) if (actual[name] !== expected) throw new Error("Version installée différente pour " + name);
+  if (!manifest.scripts?.build) throw new Error("Script de build absent.");
+  for (const script of ["typecheck", "test", "build", "test:integration", "test:e2e"])
+    if (manifest.scripts[script]) pnpm(version, ["run", script]);
+  verify();
+  for (const [name, next] of Object.entries(versions)) console.log(`Vigie npm · ${name} · ${starting[name]} → ${next}`);
+  console.log("VIGIE_BASE_LOCK " + prepared.originalLockHash);
+  console.log("VIGIE_NPM_LOCK " + lockHash);
+  console.log("VIGIE_NPM_OK");
+}
+
 async function main() {
   const sha = process.env.VIGIE_SOURCE_SHA;
   if (!sha || !/^[a-f0-9]{40}$/.test(sha) || (process.env.VIGIE_BUILD_PROVIDER !== "railway" && (process.env.VERCEL_ENV !== "production" || sha !== process.env.VERCEL_GIT_COMMIT_SHA)))
@@ -70,7 +92,14 @@ async function main() {
     throw new Error("Version de pnpm utilisée en production non confirmée pour cette configuration.");
   const version = pnpmVersion(manifest, raw, process.env.VIGIE_PRODUCTION_PNPM);
   const frozen = () => pnpm(version, ["install", "--prod=false", "--frozen-lockfile", "--strict-peer-dependencies"]);
-  if (process.argv[2] !== "build") { frozen(); return; }
+  const hosted = process.env.VIGIE_BUILD_PROVIDER !== "railway";
+  const buildPhase = process.argv[2] === "build";
+  const receipt = "/tmp/vigie-pnpm-prepared.json";
+  if (hosted && buildPhase) return finishBuild(JSON.parse(read(receipt)), sha, version);
+  if (!buildPhase) {
+    frozen();
+    if (!hosted) return;
+  }
   const starting = inventory(version, manifest);
   let baselineAlerts = auditIds(version);
   const baseline = process.env.VIGIE_NPM_BASELINE ? JSON.parse(process.env.VIGIE_NPM_BASELINE) : undefined;
@@ -126,16 +155,9 @@ async function main() {
   const manifestHash = digest(read("package.json"));
   const lockHash = digest(candidateLock);
   frozen();
-  const actual = inventory(version, manifest);
-  for (const [name, expected] of Object.entries(versions)) if (actual[name] !== expected) throw new Error("Version installée différente pour " + name);
   if ([...auditIds(version)].some(id => !baselineAlerts.has(id))) throw new Error("Nouvelle alerte sur le verrou pnpm candidat.");
-  if (!manifest.scripts?.build) throw new Error("Script de build absent.");
-  for (const script of ["typecheck", "test", "build", "test:integration", "test:e2e"])
-    if (manifest.scripts[script]) pnpm(version, ["run", script]);
-  if (digest(read("package.json")) !== manifestHash || digest(read(lock)) !== lockHash) throw new Error("Sources pnpm modifiées pendant les contrôles.");
-  for (const [name, next] of Object.entries(versions)) console.log(`Vigie npm · ${name} · ${starting[name]} → ${next}`);
-  console.log("VIGIE_BASE_LOCK " + digest(raw));
-  console.log("VIGIE_NPM_LOCK " + lockHash);
-  console.log("VIGIE_NPM_OK");
+  const prepared = { sha, version, manifestHash, lockHash, originalLockHash: digest(raw), starting, versions };
+  if (hosted) writeFileSync(receipt, JSON.stringify(prepared), { mode: 0o600 });
+  else finishBuild(prepared, sha, version);
 }
 if (require.main === module) withPlanningSession(main).catch(error => { console.error(error.message); process.exitCode = 1; });
