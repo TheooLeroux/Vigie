@@ -11,7 +11,7 @@ import { checkPackageVersions, packageAdvisories } from "../src/lib/updates/advi
 import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
 import { pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
-import { buildSuspect, generatesPrismaClient, needsTailwind3 } from "./vercel-dependency-diagnostic";
+import { buildSuspect, compilerBranchAfterError, generatesPrismaClient, needsTailwind3 } from "./vercel-dependency-diagnostic";
 import { checkHostedLockSources, npm, selectLock, strict } from "./vercel-dependency-lock";
 import { improveSecurity } from "./vercel-dependency-security";
 import { collectInstalledBuildLog } from "./collect-installed-build-log.mjs";
@@ -177,6 +177,12 @@ async function build(state: State) {
       }
     }
     if (state.pinned) throw new Error("La combinaison sélectionnée échoue au build du dépôt.");
+    const compilerBranch = compilerBranchAfterError(failure.output, candidate.versions.typescript, state.locked.typescript);
+    if (!suspect && compilerBranch) {
+      (state.limits.typescript ??= []).push(compilerBranch);
+      candidate = await prepare(state);
+      continue;
+    }
     if (!suspect && needsTailwind3(failure.output, candidate.versions.tailwindcss, state.locked.tailwindcss)) {
       (state.limits.tailwindcss ??= []).push("<4");
       console.log("La configuration PostCSS utilise le plugin Tailwind 3. Nouvel essai sur cette branche.");

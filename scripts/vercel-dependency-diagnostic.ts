@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
+import { major, valid } from "semver";
 
 type Ast = { type: string; start: number; end: number; [key: string]: any };
 type Parse = (code: string, options: object) => { program: Ast };
@@ -65,6 +66,11 @@ export function buildSuspect(output: string, versions: Record<string, string>, l
 }
 export function generatesPrismaClient(build: unknown) {
   return typeof build === "string" && /^\s*\(*\s*prisma\s+generate\s*&&/.test(build);
+}
+
+export function compilerBranchAfterError(output: string, candidate?: string, locked?: string) {
+  if (locked && candidate && valid(locked) && valid(candidate) && major(candidate) > major(locked) &&
+      /(?:^|\n)\s*(?:[\w./-]*tsconfig[\w.-]*\.json\(\d+,\d+\):\s*)?error TS510[127]:/m.test(output)) return "^" + locked;
 }
 
 export function needsTailwind3(output: string, candidate: string | undefined, locked: string | undefined) {

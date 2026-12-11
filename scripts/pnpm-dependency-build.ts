@@ -73,7 +73,12 @@ async function main() {
   const baseline = process.env.VIGIE_NPM_BASELINE ? JSON.parse(process.env.VIGIE_NPM_BASELINE) : undefined;
   if (baseline && baseline.commit !== sha) throw new Error("Reçu pnpm d’une autre révision.");
   const floor = baseline?.versions ?? starting;
-  const plan = await compatibleVersions(manifest, process.versions.node, fetch, {}, {}, {
+  const limits: Record<string, string> = {};
+  if (process.env.VIGIE_BUILD_PROVIDER === "railway" && process.env.VIGIE_KEEP_TYPESCRIPT_BRANCH === "1") {
+    if (!valid(floor.typescript)) throw new Error("Version TypeScript initiale non confirmée.");
+    limits.typescript = "^" + floor.typescript;
+  }
+  const plan = await compatibleVersions(manifest, process.versions.node, fetch, {}, limits, {
     migrateNode: false, lockedVersions: floor, screen: items => checkPackageVersions(items),
     retainLockedDeprecated: new Set(Object.keys(floor)), recoverPrereleaseTag: true,
     platform: { os: process.platform, cpu: process.arch, libc: "glibc" },
