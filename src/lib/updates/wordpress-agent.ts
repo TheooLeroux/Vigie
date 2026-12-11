@@ -90,6 +90,16 @@ export function agentRequestId(runId: string, operation: AgentOperation) {
   bytes[6] = (bytes[6] & 0x0f) | 0x40; bytes[8] = (bytes[8] & 0x3f) | 0x80;
   return bytes.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
 }
+// Read a signed terminal backup receipt without submitting or repeating a job.
+export async function timedOutBackup(files: AgentFiles, settings: LocalAgentSettings, root: string, runId: string) {
+  const id = agentRequestId(runId, "backup");
+  const raw = await files.read("results/" + id + ".json");
+  if (!raw) return false;
+  const value = resultSchema.parse(openAgentPayload(JSON.parse(raw), settings.secret));
+  return value.id === id && value.runId === runId && value.root === root && value.operation === "backup" &&
+    value.stage === "failed" && value.error === "process_limit" && !!value.finishedAt &&
+    value.finishedAt - value.startedAt >= 300 && !value.result?.manifest;
+}
 // The same hosting account also runs the scheduled full backups.
 export async function accountWordPressBackup(accountId: string, backup: () => Promise<unknown>,
   stopped: () => Promise<void>, claim = async (id: string) => (await import("../backups")).claimBackupAccount(id),

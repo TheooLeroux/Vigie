@@ -11,6 +11,8 @@ import { checkHostedLockSources } from "../scripts/vercel-dependency-lock";
 import { sourceBlock, type PreviewRun } from "../src/lib/updates/preview-targets";
 import { projectUpdateActions } from "../src/lib/updates/project-actions";
 import { sourceBuildFailure, railwayPnpmError } from "../src/lib/updates/dependency-build-error";
+import { coversTestScript, invokesPlaywright } from "../scripts/hosted-test-environment";
+import { timedOutBackup, signAgentPayload, agentRequestId, type LocalAgentSettings } from "../src/lib/updates/wordpress-agent";
 import { observedPnpmNode } from "../src/lib/updates/railway-pnpm";
 
 test("le conflit pnpm doit concerner la version directe verrouillée et le dernier échec", () => {
@@ -138,4 +140,34 @@ test("Une erreur source confirmée bloque uniquement le code refusé et ne divul
     previews: [{ connectionId: "c", remoteId: "r", name: "site", reason: "" }] });
   assert.equal(actions.hosted.length + actions.regular.length, 0);
   assert.equal(actions.reasons.get("v"), message);
+});
+
+test("Le lint CRA doit provenir de la compilation CI terminale", () => {
+  const end = "Échec du build sans régression attribuable à une seule dépendance directe.";
+  const output = [end, "Line 6:17: private-value  @typescript-eslint/no-unused-vars", "src/pages/Results.tsx",
+    "[eslint]", "Failed to compile.", "Treating warnings as errors because process.env.CI = true."];
+  assert.match(sourceBuildFailure(output)!, /src\/pages\/Results.tsx, ligne 6/);
+  assert.ok(!sourceBuildFailure(output)!.includes("private-value"));
+  assert.equal(sourceBuildFailure(["Incident réseau", ...output]), undefined);
+  assert.equal(sourceBuildFailure(output.slice(0,-1)), undefined);
+  assert.equal(sourceBuildFailure(output.map(s => s.replace("src/pages", "src/.."))), undefined);
+});
+
+test("Les tests navigateur restent obligatoires pour les chaînes conditionnelles", () => {
+  assert.ok(coversTestScript("npm run test:unit && npm run test:e2e", "test:e2e"));
+  assert.ok(!coversTestScript("npm run test:unit || npm run test:e2e", "test:e2e"));
+  assert.ok(!coversTestScript("echo npm run test:e2e", "test:e2e"));
+  assert.ok(invokesPlaywright({"test:e2e":"npm run prep && playwright test --project=webkit"}));
+  assert.ok(!invokesPlaywright({build:"playwright test", test:"echo playwright test"}));
+});
+
+test("Un blocage de sauvegarde exige le reçu signé de la même opération et du même site", async () => {
+  const run = "8504218e-6da4-48ea-8db0-2b505c17c263", root = "/home/test/site";
+  const agent = { secret:"ab".repeat(32) } as LocalAgentSettings;
+  const receipt = {id: agentRequestId(run,"backup"), runId:run, operation:"backup",root,stage:"failed",
+    error:"process_limit",startedAt:100,finishedAt:401};
+  const check = (diff: Partial<typeof receipt>) => timedOutBackup({read: async () => JSON.stringify(signAgentPayload({...receipt,...diff},agent.secret))},agent,root,run);
+  assert.equal(await check({}),true);
+  for (const change of [{operation:"inspect"},{root:root+"s"},{stage:"running"},{error:"command_failed"},{finishedAt:399}])
+    assert.equal(await check(change),false);
 });

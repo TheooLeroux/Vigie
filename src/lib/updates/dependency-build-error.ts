@@ -9,6 +9,8 @@ const diagnostics = [
   /^La commande npm test a dépassé (?:cinq|dix) minutes\.(?: Le lanceur attend une modification des fichiers\.)?$/,
   /^La construction de l’application a dépassé cinq minutes\.$/,
   /^Le contrôle TypeScript a dépassé le délai de dix minutes\.$/,
+  /^Installation des navigateurs Playwright impossible sur le constructeur\.$/,
+  /^Le constructeur ne fournit pas les bibliothèques système requises par Playwright\.$/,
   /^Rapport d’audit pnpm incomplet\.$/,
   /^Conflit npm sans contrainte de pair vérifiable\.$/,
   new RegExp("^Conflit npm sans contrainte de pair directe vérifiable(?: : " + name + "@[0-9.]+ requiert " + name + "(?:, " + name + "@[0-9.]+ requiert " + name + "){0,3})?\\.$"),
@@ -35,9 +37,20 @@ export function sourceBuildFailure(lines: string[]) {
   if (finalError && finalError.length < 512 && projectFailures.some(rule => rule.test(finalError))) return finalError;
   const stop = clean.indexOf("Échec du build sans régression attribuable à une seule dépendance directe.");
   if (stop < 0) return;
-  const output = clean.slice(stop + 1, stop + 48);
+  if (finalError !== clean[stop]) return;
+  const output = clean.slice(stop + 1, stop + 96);
   const boundary = output.findIndex(line => /^(?:Running TypeScript|Vigie verrou|Vigie TypeScript|VIGIE_|> )/.test(line));
   const recent = boundary < 0 ? output : output.slice(0, boundary);
+  if (recent.includes("Failed to compile.") && recent.includes("[eslint]") &&
+      recent.includes("Treating warnings as errors because process.env.CI = true.")) {
+    for (let i = 0; i + 1 < recent.length; i++) {
+      const issue = /^Line ([1-9]\d{0,5}):\d{1,5}:\s+.{1,600}\s+(react-hooks\/exhaustive-deps|@typescript-eslint\/no-unused-vars)$/.exec(recent[i]);
+      const path = recent[i + 1];
+      if (issue && path.length <= 160 && /^src\/(?:[a-zA-Z0-9_-][\w.-]*\/)*[\w-][\w.-]*\.[jt]sx?$/.test(path)) {
+        return "Mise à jour bloquée. " + path + ", ligne " + issue[1] + ". Corrigez la règle ESLint " + issue[2] + " pour que la compilation CI réussisse.";
+      }
+    }
+  }
   for (const line of recent) {
     const location = /^(?:\.\/)?((?:[\w@()-][\w.@()-]*\/){0,16}[\w-][\w.-]*\.tsx?)\(([1-9]\d{0,5}),(?:[1-9]\d{0,4})\): error (TS\d{4,5}):/.exec(line);
     if (!location || location[1].length > 160 || location[1].split("/").includes("node_modules")) continue;

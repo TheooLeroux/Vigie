@@ -7,6 +7,7 @@ import { inspectSharedLock, lockNameFor } from "./shared-lock";
 import { scanNodeSources, sameScopedFinding, securityCheck, requireZeroFinalFindings } from "./security";
 import { runCommand } from "./process";
 import { finishAssessment } from "./assessment";
+import { recordProjectRepair } from "./project-repair";
 import { publishNpmProposal } from "./npm-publication";
 import { fingerprint, ProposalJournal } from "./npm-proposal";
 
@@ -39,6 +40,21 @@ export async function maintainSharedLock(target: UpdateTarget, result: UpdateRes
           const step = lines.map(line => /^VIGIE_WORKSPACE_STEP (npm|pnpm) (update|ci|install|run (?:typecheck|type-check|test|build|vercel-build))(?: (VERCEL_PROJECT_SETTINGS|GIT_METADATA|ENV_REQUIRED|ERESOLVE|EBADENGINE|ENOSPC|EACCES|EROFS|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ERR_PNPM_[A-Z_]{1,60}|TS\d{4,5}|P10[01]\d))?$/.exec(line)).find(Boolean);
           if (step) return "Échec du contrôle workspace " + step[1] + " " + step[2] + (step[3] ? " (" + step[3] + ")" : "") + ".";
         },
+      }).catch(async error => {
+        if (!assessment && target.provider === "vercel" && error instanceof Error &&
+            error.message === "Échec du contrôle workspace npm run vercel-build (GIT_METADATA).") {
+          const scripts = JSON.parse(initial.manifest).scripts;
+          const file = /^node (scripts\/[\w-]+\.(?:mjs|cjs|js))$/.exec(scripts?.["vercel-build"] || "")?.[1];
+          const path = file && [profile.member, file].filter(Boolean).join("/");
+          if (path && names.includes(path)) {
+            const code = await readFile(join(source, path), "utf8");
+            if (["git", "archive", "HEAD", "--show-toplevel"].every(word =>
+              code.includes("'" + word + "'") || code.includes('"' + word + '"'))) {
+              throw new Error(await recordProjectRepair(target, expected.commit, "archive"));
+            }
+          }
+        }
+        throw error;
       });
     const best = {manifest:await readFile(join(out,"package.json"),"utf8"),lock:await readFile(join(out,lockName),"utf8")};
     const changed = fingerprint(initial) !== fingerprint(best);

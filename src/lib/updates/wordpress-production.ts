@@ -6,7 +6,8 @@ import { productionTargetHeld } from "../production-observation";
 import { readProjectRouting } from "../production-routing";
 import { requireProject } from "../db";
 import { readUpdateSource } from "./storage";
-import { accountWordPressBackup, assertAgentRunStopped, agentDirectory, confirmedAgentOperation, cpanelAgentFiles } from "./wordpress-agent";
+import { backupRevision, recordProjectRepair } from "./project-repair";
+import { timedOutBackup, accountWordPressBackup, assertAgentRunStopped, agentDirectory, confirmedAgentOperation, cpanelAgentFiles } from "./wordpress-agent";
 import { checkWordPressRequirements, wordpressPlanSchema } from "./wordpress-security";
 import { freeWordPressScanner } from "./wordpress-free-security";
 import { wordpressMaintenanceCheck } from "./wordpress-maintenance";
@@ -40,6 +41,17 @@ export async function inspectProductionWordPress(target: UpdateTarget, runId: st
   });
 }
 
+export async function qualifyBackupFailure(target: UpdateTarget, runId: string) {
+  const agent = (await readUpdateSource(target.id))?.settings.localAgent;
+  const revision = backupRevision(agent);
+  if (!revision || !agent?.ready || agent.environment !== "production" || target.mode !== "wordpress") return;
+  return withHostingCredentials(target.connectionId, async connection => {
+    if (agent.directory !== agentDirectory(target.root, connection.username)) return;
+    if (await timedOutBackup(cpanelAgentFiles(connection, agent.directory), agent, target.root, runId))
+      return recordProjectRepair(target, revision, "backup");
+  });
+}
+
 export async function runProductionWordPress(target: UpdateTarget, result: UpdateResult, runId: string, assessment: boolean,
   progress: (stage: UpdateStage, message: string) => Promise<void>) {
   const { plan: observed, home, files, agent } = await inspectProductionWordPress(target, runId);
@@ -66,7 +78,13 @@ export async function runProductionWordPress(target: UpdateTarget, result: Updat
     if (process.env.VIGIE_WORDPRESS_AGENT_PRODUCTION_ENABLED !== "1") throw new Error("Publication WordPress désactivée sur le runner.");
     await progress("checking", "Sauvegarde des fichiers et de la base WordPress sur le compte d’hébergement.");
     await accountWordPressBackup(target.connectionId, () => confirmedAgentOperation(files, agent, target.root, runId, "backup", { webPhp: plan.php }),
-      () => assertAgentRunStopped(files, agent, target.root, runId));
+      () => assertAgentRunStopped(files, agent, target.root, runId)).catch(async error => {
+        if (error instanceof Error && error.message === "Échec du contrôle WordPress : process_limit") {
+          const reason = await qualifyBackupFailure(target, runId);
+          if (reason) throw new Error(reason);
+        }
+        throw error;
+      });
     result.stage = "publishing";
     await progress("publishing", "Application du plan WordPress sauvegardé.");
     await confirmedAgentOperation(files, agent, target.root, runId, "update", { webPhp: plan.php, plan });
