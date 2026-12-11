@@ -109,6 +109,20 @@ export async function verifiedPeerConflicts(conflicts: PeerConflict[], selected:
   return verified;
 }
 
+// A resolver can reject a shared transitive peer even when its individual
+// ranges accept our root selections. Try the compatible line of a direct
+// consumer only when its registry metadata confirms that exact reported edge.
+export async function previousConsumerLines(conflicts: PeerConflict[], selected: Record<string, string>, locked: Record<string, string>, transport: typeof fetch = fetch) {
+  const limits: Record<string, string> = Object.create(null);
+  for (const { consumer, version, peer, range } of conflicts) {
+    if (limits[consumer] || !Object.hasOwn(selected, consumer) || selected[consumer] !== version || !Object.hasOwn(locked, consumer) ||
+        !stableVersion(locked[consumer]) || satisfies(version, "^" + locked[consumer])) continue;
+    const entry = (await packageCatalog(consumer, transport)).find(item => item.version === version);
+    if (entry?.peerDependencies?.[peer] === range) limits[consumer] = "^" + locked[consumer];
+  }
+  return limits;
+}
+
 // A top-level npm peer is shared even when it is absent from dependencies.
 // Learn a rejection only for the consumer versions that cannot coexist.
 async function sharedPeerConflict(selected: Map<string, PackageVersion>, manifest: Record<string, any>, nodeVersion: string,
@@ -144,6 +158,7 @@ export type VersionSelectionOptions = {
   migrateNode?: boolean;
   recoverPrereleaseTag?: boolean;
   retainLockedDeprecated?: ReadonlySet<string>;
+  verifiedNodeTypesTarball?: boolean;
 };
 
 export async function compatibleVersions(manifest: Record<string, any>, nodeVersion: string, transport: typeof fetch = fetch, extra: Record<string, string> = {}, limits: Record<string, string | string[]> = {}, options: VersionSelectionOptions = {}) {
@@ -181,9 +196,10 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
   const types = "@types/node";
   const lockedTypes = options.lockedVersions?.[types];
   const retainTypes = !migrateNode && !!options.screen && stableVersion(lockedTypes) &&
-    Object.hasOwn(manifest.devDependencies || {}, types) &&
-    ![manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies, extra].some(section => Object.hasOwn(section || {}, types)) &&
-    satisfies(lockedTypes, manifest.devDependencies[types]);
+    ![manifest.optionalDependencies, manifest.peerDependencies, extra].some(section => Object.hasOwn(section || {}, types)) &&
+    (Object.hasOwn(manifest.devDependencies || {}, types) && !Object.hasOwn(manifest.dependencies || {}, types) ||
+      options.verifiedNodeTypesTarball && Object.hasOwn(manifest.dependencies || {}, types)) &&
+    (ranges.get(types) || []).every(range => satisfies(lockedTypes, range));
   const alignsTypes = (name: string, version: string) => name !== types ||
     version.split(".")[0] === nodeVersion.split(".")[0] || retainTypes && version === lockedTypes;
 const usable = (name: string, item: PackageVersion) => stableVersion(item.version) && (!item.deprecated || !!options.screen && options.retainLockedDeprecated?.has(name) && item.version === options.lockedVersions?.[name]) && compare(item.version, floors.get(name)!) >= 0 && (!Object.hasOwn(manifest.peerDependencies || {}, name) || acceptsPeer(item.version, manifest.peerDependencies[name])) && alignsTypes(name, item.version) && (!Object.hasOwn(limits, name) || [limits[name]].flat().every(range => satisfies(item.version, range))) && (!item.engines?.node || !!validRange(item.engines.node) && satisfies(nodeVersion, item.engines.node)) && (!options.platform || permits(item.os, options.platform.os) && permits(item.cpu, options.platform.cpu) && (!options.platform.libc || permits(item.libc, options.platform.libc)));

@@ -18,6 +18,7 @@ export type PreviewRun = {
   previousLockDigest?: string;
   databaseChecks?: import("./types").UpdateCheck[];
   manager?: "npm" | "pnpm";
+  nodeVersion?: string;
   autoPromote?: boolean;
   hostedRoutes?: number;
   runtimeProfile?: string;

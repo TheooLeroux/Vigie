@@ -31,7 +31,10 @@ function nodeFunctions(deployment: any) {
 }
 
 export async function confirmedSource(scope: PreviewScope, api: PreviewApi, staticFramework?: PreviewRun["staticFramework"],
-  web?: { framework: string; scripts: string[] }, archive?: string) {
+  web?: { framework: string; scripts: string[] }, archive?: string): Promise<{
+    name: string; repoId?: string | number; archiveTree?: string; nodeVersion?: string;
+    staticFramework?: PreviewRun["staticFramework"]; runtimeProfile?: string; buildScript?: string;
+  }> {
   const { teamId, projectId, productionId, commit } = scope;
   if (!/^team_[\w-]+$/.test(teamId) || !/^prj_[\w-]+$/.test(projectId) || !deploymentId.test(productionId) || !(archive ? /^[a-f0-9]{64}$/.test(commit) && archive === commit : /^[a-f0-9]{40}$/.test(commit)))
     throw new ApiError("Identité du déploiement incomplète.", 409);
@@ -42,6 +45,9 @@ export async function confirmedSource(scope: PreviewScope, api: PreviewApi, stat
     d.target === "production" && d.id !== productionId && ["QUEUED", "INITIALIZING", "BUILDING"].includes(d.readyState ?? "")))
     throw new ApiError("Vercel construit déjà un déploiement de production pour ce projet.", 409);
   const deployed = base.projectSettings ?? {};
+  const nodeVersion: string | undefined = deployed.nodeVersion ?? project.nodeVersion;
+  if (nodeVersion && (!/^\d{1,2}\.x$/.test(nodeVersion) || (project.nodeVersion && project.nodeVersion !== nodeVersion)))
+    throw new ApiError("La version Node configurée diffère de la production active.", 409);
   const framework = project.framework ?? deployed.framework;
   const mixed = web && ["vite", "create-react-app"].includes(web.framework);
   const output = framework === "vite" ? "dist" : framework === "create-react-app" ? "build" : undefined;
@@ -63,13 +69,13 @@ export async function confirmedSource(scope: PreviewScope, api: PreviewApi, stat
   if (archive) {
     const profile = await inspectArchive(api, projectId, productionId);
     if (profile.kind !== "vite" || profile.tree !== archive || !runtimeProfile) throw new ApiError("Les sources de la production Vercel ont changé.", 409);
-    return { name: project.name, staticFramework: undefined, repoId: undefined, archiveTree: archive, runtimeProfile, buildScript: script !== "build" ? script : undefined };
+    return { name: project.name, ...(nodeVersion && { nodeVersion }), staticFramework: undefined, repoId: undefined, archiveTree: archive, runtimeProfile, buildScript: script !== "build" ? script : undefined };
   }
   const git = base.gitSource;
   if (base.id !== productionId || base.projectId !== projectId || base.target !== "production" || base.readyState !== "READY" ||
       git?.type !== "github" || !git.repoId || project.link?.type !== "github" || String(git.repoId) !== String(project.link.repoId) ||
       git.sha !== commit || base.meta?.githubCommitSha !== commit) throw new ApiError("Le commit ou le dépôt de la production ne correspond plus au relevé.", 409);
-  return { name: project.name, repoId: git.repoId, ...(staticFramework && { staticFramework }), ...(runtimeProfile && { runtimeProfile }), ...(script !== "build" && { buildScript: script }) };
+  return { name: project.name, ...(nodeVersion && { nodeVersion }), repoId: git.repoId, ...(staticFramework && { staticFramework }), ...(runtimeProfile && { runtimeProfile }), ...(script !== "build" && { buildScript: script }) };
 }
 
 export function productionPnpmVersion(events: unknown) {
@@ -88,6 +94,7 @@ export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">,
   const deployment = await api("/v13/deployments?forceNew=1", "POST", {
     target: "production", project: scope.projectId, name: source.name, ...(source.archiveTree ? { deploymentId: scope.productionId } : { gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit } }),
     projectSettings: {
+      ...(source.nodeVersion && { nodeVersion: source.nodeVersion }),
       ...(source.staticFramework && { outputDirectory: source.staticFramework === "create-react-app" ? "build" : "dist" }),
       installCommand: 'test "$VERCEL_ENV" = production && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs',
       buildCommand: 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build',
@@ -125,6 +132,7 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
     return { ...next, state: "failed", message: message || `Construction Vercel arrêtée (${detail.readyState}).` };
   }
   if (detail.readyState !== "READY") return { ...next, state: "building", message: "Construction en cours sur Vercel." };
+  if (run.nodeVersion && detail.projectSettings?.nodeVersion !== run.nodeVersion) return failed("La version Node du candidat diffère de celle de production.");
   const [project, rows] = await Promise.all([api("/v9/projects/" + scope.projectId), api("/v3/deployments/" + id + "/events?limit=1000&direction=backward")]);
   if (project.id !== scope.projectId || project.accountId !== scope.teamId) return failed("Projet Vercel non confirmé.");
   if (!production && project.targets?.production?.id !== run.productionId)

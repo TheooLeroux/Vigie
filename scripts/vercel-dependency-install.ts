@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { satisfies, validRange } from "semver";
-import { CompatibilitySelectionError, compatibleVersions, verifiedPeerConflicts } from "../src/lib/updates/versions";
+import { CompatibilitySelectionError, compatibleVersions, previousConsumerLines, verifiedPeerConflicts } from "../src/lib/updates/versions";
 import type { PeerConflict } from "../src/lib/updates/process";
 import { withPlanningSession } from "../src/lib/updates/planning";
 import { hostedTestEnvironment } from "./hosted-test-environment";
@@ -29,6 +29,7 @@ type State = {
   locked: Record<string, string>;
   limits: Record<string, string[]>;
   held: string[];
+  verifiedNodeTypesTarball?: boolean;
   preferredRanges?: Record<string, string>;
   attempts: string[];
   pinned?: HostedNpmPlan;
@@ -49,7 +50,8 @@ async function prepare(state: State) {
         platform: { os: process.platform, cpu: process.arch, libc: "glibc" },
         screen: (items) => checkPackageVersions(items),
         recoverPrereleaseTag: true,
-        retainLockedDeprecated: new Set(state.held),
+        retainLockedDeprecated: new Set(state.preferredRanges ? Object.keys(locked) : state.held),
+        verifiedNodeTypesTarball: state.verifiedNodeTypesTarball,
       });
     } catch (error) {
       if (!(error instanceof CompatibilitySelectionError)) throw error;
@@ -75,6 +77,11 @@ async function prepare(state: State) {
     if (!result.winner) {
       peers = await verifiedPeerConflicts(result.conflicts, plan.versions);
       if (!peers.length) {
+        const recovery = await previousConsumerLines(result.conflicts, plan.versions, locked);
+        if (Object.keys(recovery).length) {
+          for (const [name, range] of Object.entries(recovery)) (limits[name] ??= []).push(range);
+          continue;
+        }
         const observed = result.conflicts.map(c => c.consumer + "@" + c.version + " requiert " + c.peer);
         throw new Error("Conflit npm sans contrainte de pair directe vérifiable" + (observed.length ? " : " + observed.slice(0, 4).join(", ") : "") + ".");
       }
@@ -317,7 +324,10 @@ async function run() {
       throw new Error("Déclaration ou version directe non qualifiée : " + name);
     lockedVersions[name] = version;
   }
+  const nodeTypes = lock.packages["node_modules/@types/node"];
   const state: State = {
+    verifiedNodeTypesTarball: !!nodeTypes && nodeTypes.resolved === "https://registry.npmjs.org/@types/node/-/node-" + nodeTypes.version + ".tgz" &&
+      /^sha512-[A-Za-z0-9+/]+=*$/.test(nodeTypes.integrity ?? "") && (!nodeTypes.name || nodeTypes.name === "@types/node"),
     sha: process.env.VIGIE_SOURCE_SHA!,
     manifest,
     originalManifest: readFileSync("package.json", "utf8"),
