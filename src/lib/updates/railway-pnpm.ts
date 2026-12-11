@@ -35,6 +35,9 @@ export async function railwayPnpmPreflight(target: UpdateTarget, control?: Autom
   if (!source || source.manager !== "pnpm") throw new Error("Verrou pnpm autonome absent de la production.");
   const data = await readRailwayInstance(target);
   const instance = data.serviceInstance, active = instance.activeDeployments;
+  const deployedBuilder = active?.[0]?.meta?.serviceManifest?.build?.builder;
+  if (deployedBuilder && deployedBuilder !== "RAILPACK")
+    throw new Error("Le déploiement actif a été construit avec un autre constructeur que Railpack. Une migration du constructeur doit d’abord être qualifiée.");
   const evidence = deploymentEvidence(active?.[0]?.meta);
   if (active?.length !== 1 || active[0].status !== "SUCCESS" || active[0].id !== source.deploymentId ||
       (!release && (evidence?.commit !== source.commit || evidence.branch !== target.branch)))
