@@ -91,8 +91,20 @@ export async function relayedWordPressSql(origin: string, projectId: string, ins
 async function signedWebRead(origin: string, input: WebCheck | z.infer<typeof wordpressSqlBody>) {
   const base = new URL(origin);
   if (base.protocol !== "https:" || base.username || base.password || (base.port && base.port !== "443")) throw new ApiError("Adresse du contrôle web Vigie invalide.");
-  const body = JSON.stringify(input), timestamp = String(Math.floor(Date.now() / 1000));
-  const response = await fetch(new URL("/api/maintenance/wordpress", base), { method: "POST", headers: { "Content-Type": "application/json", "X-Vigie-Time": timestamp, "X-Vigie-Signature": wordpressWebSignature(body, timestamp) }, body, redirect: "error", signal: AbortSignal.timeout(180_000) });
-  if (!response.ok) throw new ApiError("Le contrôle web depuis Vigie n’a pas pu être confirmé. Aucune nouvelle modification autorisée.", 502);
+  const body = JSON.stringify(input);
+  const request = () => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    return fetch(new URL("/api/maintenance/wordpress", base), { method: "POST", headers: { "Content-Type": "application/json", "X-Vigie-Time": timestamp, "X-Vigie-Signature": wordpressWebSignature(body, timestamp) }, body, redirect: "error", signal: AbortSignal.timeout(180_000) });
+  };
+  let response = await request();
+  if (input.action === "sql-version" && [502, 503, 504].includes(response.status)) {
+    await response.body?.cancel();
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    response = await request();
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new ApiError("Le contrôle web depuis Vigie a répondu HTTP " + response.status + ". Aucune nouvelle modification autorisée.", 502);
+  }
   return response.json();
 }
