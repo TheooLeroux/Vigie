@@ -16,6 +16,10 @@ export function vercelPreviewApi(token: string, teamId: string): PreviewApi {
     const response = await fetch(url, { method, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(20_000),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
     if (!response.ok) throw new ApiError(`L’API Vercel a répondu HTTP ${response.status}.`, response.status);
+    if (method === "POST" && /^\/v10\/projects\/[^/]+\/promote\/[^/]+$/.test(path)) {
+      await response.body?.cancel();
+      return;
+    }
     return response.json();
   };
 }
