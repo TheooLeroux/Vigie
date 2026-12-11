@@ -30,6 +30,19 @@ function api(detail: object = preview, settings: object = project, events = logs
     return events;
   };
 }
+test("Le candidat Vercel exige la branche Node effectivement déployée", async () => {
+  const withNode = (nodeVersion: string): PreviewApi => async path => path.startsWith("/v9/") ? { ...project, nodeVersion } :
+    { ...base, projectSettings: { nodeVersion: "24.x" } };
+  const source = await confirmedSource(scope, withNode("24.x"));
+  await assert.rejects(confirmedSource(scope, withNode("26.x")), /version Node configurée/);
+  await submitProductionBuild(scope, source, "bundle", run.requestId, async (_path, _method, payload: any) => {
+    assert.equal(payload.projectSettings.nodeVersion, "24.x");
+    return { id: "dpl_candidate" };
+  });
+  const drift = await inspectDependencyBuild(scope, { ...run, nodeVersion: "24.x" }, api({ ...preview, projectSettings: { nodeVersion: "26.x" } }));
+  assert.equal(drift.state, "failed");
+  assert.match(drift.message, /version Node/);
+});
 test("Lancement limité au commit et à la construction de production", async () => {
   const source = await confirmedSource(scope, api());
   await assert.rejects(confirmedSource(scope, api(preview, { ...project, buildCommand: "npm run build:vercel" }), undefined,
