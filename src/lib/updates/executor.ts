@@ -1,7 +1,7 @@
 import { updateRailwayPnpm } from "./railway-pnpm";
 import { activeNpmReleaseSource } from "./npm-release-source";
 import { readBrowserTestProof } from "./browser-test-storage";
-import { awaitProductionUpdate, browserCandidateBaseline, hostedDependencyPreflight, previewStatus, startProductionUpdate } from "./preview-service";
+import { awaitProductionUpdate, browserCandidateBaseline, hostedDependencyPreflight, observedBrowserInputs, previewStatus, startProductionUpdate } from "./preview-service";
 import { randomUUID } from "node:crypto";
 import { runProductionWordPress } from "./wordpress-production";
 import { DatabaseCheckError, projectDatabaseCheck } from "./database-check";
@@ -830,11 +830,13 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
               const { scope, manager } = await hostedDependencyPreflight(key);
               if (manager !== "npm" || scope.productionId !== target.browserValidation.deployment || scope.commit !== target.browserValidation.commit)
                 throw new ApiError("La production a changé avant le test navigateur.", 409);
-              if (!await readBrowserTestProof(target.id, scope.commit, scope.productionId)) {
+              const observed = await observedBrowserInputs(key,scope.commit,scope.productionId);
+              const proof = await readBrowserTestProof(target.id,scope.commit,scope.productionId);
+              if (!proof || observed && (proof.node !== observed.node || proof.manifest !== observed.manifest || proof.lock !== observed.lock)) {
                 await progress("checking", "Exécution des tests navigateur du projet en environnement isolé.");
                 const { checkBrowserCandidate } = await import("../../../scripts/check-browser-candidate");
                 const baseline = browserCandidateBaseline(await previewStatus(key) ?? undefined, scope);
-                await checkBrowserCandidate(target, scope.commit, scope.productionId, baseline);
+                await checkBrowserCandidate(target, scope.commit, scope.productionId, baseline, observed?.node);
               }
             }
             const started = await startProductionUpdate(key, run.id, undefined, target.browserValidation);

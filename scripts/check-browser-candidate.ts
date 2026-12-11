@@ -52,7 +52,7 @@ async function browserTests(args: string[]) {
   });
 }
 
-export async function checkBrowserCandidate(target: UpdateTarget, commit: string, production: string, baseline?: HostedNpmPlan) {
+export async function checkBrowserCandidate(target: UpdateTarget, commit: string, production: string, baseline?: HostedNpmPlan, observedNode?: string) {
   if (target.provider !== "vercel" || !target.configured || target.mode !== "git" || target.root || !target.repository ||
       (!repositoryAllowed(target.repository) && !(process.env.VIGIE_DEPENDENCY_READ_REPOSITORIES || "").split(/[,\s]+/).includes(target.repository)) ||
       !/^[a-f0-9]{40}$/.test(commit) || !/^dpl_[a-zA-Z0-9]+$/.test(production))
@@ -74,12 +74,20 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
     const baseArgs = ["run","--rm","--name",container,"--init","--read-only","--cap-drop=ALL","--security-opt=no-new-privileges",
       "--pids-limit=1024","--cpus=3","--memory=6g","--user",uid,"--tmpfs","/tmp:rw,exec,size=3g",
       "--shm-size=1g","-w","/work","-e","HOME=/tmp","-e","CI=true","-e","HUSKY=0"];
+    const runtime = observedNode ?? process.versions.node;
+    if (!/^\d{1,2}\.\d{1,3}\.\d{1,3}$/.test(runtime)) throw new Error("Runtime du navigateur non qualifié.");
+    const image = "node:"+runtime+"-bookworm";
+    const node = join(work,"node");
+    const runtimeContainer = container+"-node";
+    try {
+      await runCommand("docker",["create","--name",runtimeContainer,image,"node","--version"],{timeout:4*60_000});
+      await runCommand("docker",["cp",runtimeContainer+":/usr/local/bin/node",node],{timeout:60_000});
+    } finally { await runCommand("docker",["rm","-f",runtimeContainer],{timeout:20_000}).catch(() => undefined); }
     const digest = (s:string) => createHash("sha256").update(s).digest("hex");
     for (const phase of ["candidate","baseline"] as const) {
       const dir = join(work,phase);
       await cp(source,dir,{recursive:true});
       const args = [...baseArgs,"--mount","type=bind,source="+dir+",target=/work"];
-      const image = "node:"+process.versions.node+"-bookworm";
       const errors = [
         {pattern:/ENOSPC|no space left on device/i,message:"Espace disque insuffisant sur le runner navigateur."},
         {pattern:/EACCES|permission denied/i,message:"Répertoire de qualification navigateur inaccessible."},
@@ -104,17 +112,16 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
       const browserImage="mcr.microsoft.com/playwright:v"+version+"-noble";
       console.log("Contrôle Playwright", phase, "navigateurs", version);
       await runCommand("docker",["pull",browserImage],{timeout:4*60_000,errorPatterns:errors});
-      const node = process.execPath;
       console.log("Contrôle Playwright", phase, "tests");
       const result = await browserTests([...args,"--network=none","--mount","type=bind,readonly,source="+node+",target=/usr/local/bin/node",
         "-e","NODE_ENV=test","-e","PLAYWRIGHT_BROWSERS_PATH=/ms-playwright",browserImage,"sh","-ec",
-        scripts.map(k => "npm run "+k).join(" && ")]);
+        "test \"$(node --version)\" = v"+runtime+" && "+scripts.map(k => "npm run "+k).join(" && ")]);
       if (await readFileChecked(join(dir,"package.json"))!==manifest || await readFileChecked(join(dir,"package-lock.json"))!==locked)
         throw new Error("Les tests ont modifié le manifeste ou le verrou.");
-      console.log(JSON.stringify({phase,commit,node:process.versions.node,playwright:version,manifest:digest(manifest),lock:digest(locked),...result}));
+      console.log(JSON.stringify({phase,commit,node:runtime,playwright:version,manifest:digest(manifest),lock:digest(locked),...result}));
       if (phase==="candidate" && result.passed) {
         if (!result.details.counts.some(count => /^[1-9]\d* passed$/.test(count))) throw new Error("Aucun test navigateur réussi dans le résultat.");
-        await saveBrowserTestProof(target.id,{commit,production,node:process.versions.node,
+        await saveBrowserTestProof(target.id,{commit,production,node:runtime,
           manifest:digest(manifest),lock:digest(locked),checkedAt:Date.now()});
         return;
       }

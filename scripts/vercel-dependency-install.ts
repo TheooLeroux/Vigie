@@ -173,12 +173,12 @@ function verifyFiles(file: string, c: Candidate) {
 }
 
 function externallyTested(file: string, cwd: string) {
-  if (!process.env.VIGIE_BROWSER_TEST_PROOF) return false;
-  const proof: BrowserTestProof = JSON.parse(process.env.VIGIE_BROWSER_TEST_PROOF);
+  const proof: BrowserTestProof | undefined = process.env.VIGIE_BROWSER_TEST_PROOF ? JSON.parse(process.env.VIGIE_BROWSER_TEST_PROOF) : undefined;
+  if (!proof && !existsSync(join(cwd,"node_modules/playwright/cli.js"))) return false;
   const inputs = {commit:process.env.VERCEL_GIT_COMMIT_SHA || "",production:process.env.VIGIE_PRODUCTION_BASE || "",
     node:process.versions.node, manifest:digest(readFileSync(join(cwd,"package.json"),"utf8")), lock:digest(readFileSync(join(cwd,file),"utf8"))};
   const verified = matchesBrowserProof(proof, inputs);
-  console.log("VIGIE_BROWSER_INPUT", inputs.node, inputs.manifest, inputs.lock, verified ? "verified" : "different");
+  console.log("VIGIE_BROWSER_INPUT", inputs.node, inputs.manifest, inputs.lock, verified ? "verified" : proof ? "different" : "untested");
   return verified;
 }
 
