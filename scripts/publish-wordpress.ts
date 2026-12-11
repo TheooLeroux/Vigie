@@ -5,7 +5,7 @@ import { z } from "zod";
 import { withHostingCredentials } from "../src/lib/hosting-connections";
 import { hostingInstallation } from "../src/lib/hosting-discovery";
 import { readUpdateSource } from "../src/lib/updates/storage";
-import { agentDirectory, cpanelAgentFiles, confirmedAgentOperation } from "../src/lib/updates/wordpress-agent";
+import { accountWordPressBackup, assertAgentRunStopped, agentDirectory, cpanelAgentFiles, confirmedAgentOperation } from "../src/lib/updates/wordpress-agent";
 import {
   checkWordPressRequirements,
   wordpressPlanSchema,
@@ -86,7 +86,8 @@ async function main() {
       return;
     }
     checkWordPressRequirements(wordpressPlanSchema.parse(plan));
-    await confirmedAgentOperation(files, settings, site.documentRoot, run, "backup", { webPhp: result.php });
+    await accountWordPressBackup(site.connectionId, () => confirmedAgentOperation(files, settings, site.documentRoot, run, "backup", { webPhp: result.php }),
+      () => assertAgentRunStopped(files, settings, site.documentRoot, run));
     await confirmedAgentOperation(files, settings, site.documentRoot, run, "update", { webPhp: result.php, plan });
     const active = wordpressPlanSchema.parse(
       (await confirmedAgentOperation(files, settings, site.documentRoot, randomUUID(), "inspect")).plan

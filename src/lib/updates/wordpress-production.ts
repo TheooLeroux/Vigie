@@ -6,7 +6,7 @@ import { productionTargetHeld } from "../production-observation";
 import { readProjectRouting } from "../production-routing";
 import { requireProject } from "../db";
 import { readUpdateSource } from "./storage";
-import { agentDirectory, confirmedAgentOperation, cpanelAgentFiles } from "./wordpress-agent";
+import { accountWordPressBackup, assertAgentRunStopped, agentDirectory, confirmedAgentOperation, cpanelAgentFiles } from "./wordpress-agent";
 import { checkWordPressRequirements, wordpressPlanSchema } from "./wordpress-security";
 import { freeWordPressScanner } from "./wordpress-free-security";
 import { wordpressMaintenanceCheck } from "./wordpress-maintenance";
@@ -64,7 +64,9 @@ export async function runProductionWordPress(target: UpdateTarget, result: Updat
   if (assessment) { finishAssessment(result, changes); return; }
   if (changes.length) {
     if (process.env.VIGIE_WORDPRESS_AGENT_PRODUCTION_ENABLED !== "1") throw new Error("Publication WordPress désactivée sur le runner.");
-    await confirmedAgentOperation(files, agent, target.root, runId, "backup", { webPhp: plan.php });
+    await progress("checking", "Sauvegarde des fichiers et de la base WordPress sur le compte d’hébergement.");
+    await accountWordPressBackup(target.connectionId, () => confirmedAgentOperation(files, agent, target.root, runId, "backup", { webPhp: plan.php }),
+      () => assertAgentRunStopped(files, agent, target.root, runId));
     result.stage = "publishing";
     await progress("publishing", "Application du plan WordPress sauvegardé.");
     await confirmedAgentOperation(files, agent, target.root, runId, "update", { webPhp: plan.php, plan });
