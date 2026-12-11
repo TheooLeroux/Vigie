@@ -3,8 +3,13 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const {join,basename} = require("node:path");
 const {tmpdir} = require("node:os");
-const {main} = require("../scripts/shared-lock-candidate.cjs");
+const {main, orderedMembers} = require("../scripts/shared-lock-candidate.cjs");
 
+test("les bibliothèques du workspace sont construites avant leurs consommateurs", () => {
+  const members = ["apps/api","packages/shared"];
+  const manifests = new Map([[members[0],{name:"api",dependencies:{shared:"*"}}],[members[1],{name:"shared"}]]);
+  assert.deepEqual(orderedMembers(members, manifests), [members[1], members[0]]);
+});
 for (const manager of ["npm","pnpm"]) test("Reprise d’une combinaison incompatible avec " + manager,() => {
   const parent = fs.mkdtempSync(join(tmpdir(),"vigie-shared-test-"));
   const source = join(parent,"source"), output = join(parent,"out");
