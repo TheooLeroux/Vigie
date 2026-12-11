@@ -11,7 +11,7 @@ import { checkPackageVersions, packageAdvisories } from "../src/lib/updates/advi
 import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
 import { pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
-import { buildSuspect, compilerBranchAfterError, generatesPrismaClient, needsTailwind3 } from "./vercel-dependency-diagnostic";
+import { buildSuspect, compilerBranchAfterError, generatesPrismaClient, hasMultipleTypeFailures, needsTailwind3 } from "./vercel-dependency-diagnostic";
 import { checkHostedLockSources, npm, selectLock, strict } from "./vercel-dependency-lock";
 import { improveSecurity } from "./vercel-dependency-security";
 import { collectInstalledBuildLog } from "./collect-installed-build-log.mjs";
@@ -159,6 +159,7 @@ async function build(state: State) {
   if (!candidate || state.sha !== (process.env.VIGIE_ARCHIVE_TREE || process.env.VERCEL_GIT_COMMIT_SHA)) throw new Error("État du build invalide.");
   state.limits = Object.assign(Object.create(null), state.limits);
   let suspect: string | undefined;
+  let triedCompatibleBranches = false;
   for (;;) {
     verifyFiles(state.file, candidate);
     const diagnostic = suspect ? checkTypes(state, process.cwd()) : undefined;
@@ -190,6 +191,15 @@ async function build(state: State) {
       continue;
     }
     const name = buildSuspect(failure.output, candidate.versions, state.locked);
+    if (!name && !suspect && !triedCompatibleBranches && hasMultipleTypeFailures(failure.output) &&
+        Object.entries(state.locked).some(([pkg, from]) => !satisfies(candidate!.versions[pkg], "^" + from))) {
+      verifyBaseline(state);
+      triedCompatibleBranches = true;
+      for (const [pkg, from] of Object.entries(state.locked)) (state.limits[pkg] ??= []).push("^" + from);
+      console.log("Plusieurs erreurs TypeScript. Nouvel essai sur les branches compatibles avec le verrou de production.");
+      candidate = await prepare(state);
+      continue;
+    }
     if (!name || (suspect && suspect !== name))
       throw new Error("Échec du build sans régression attribuable à une seule dépendance directe.");
     if (!suspect) {

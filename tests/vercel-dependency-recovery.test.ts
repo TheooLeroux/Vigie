@@ -2,13 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { compilerBranchAfterError, generatesPrismaClient, jsxImportAt, needsTailwind3 } from "../scripts/vercel-dependency-diagnostic";
+import { compilerBranchAfterError, generatesPrismaClient, hasMultipleTypeFailures, jsxImportAt, needsTailwind3 } from "../scripts/vercel-dependency-diagnostic";
 import { changedEntries, compareLocks } from "../scripts/vercel-dependency-lock";
 import { affectedParents, priorityAlerts } from "../scripts/vercel-dependency-security";
 import { compatibleVersions, type PackageVersion } from "../src/lib/updates/versions";
 import { packageIdentity } from "../src/lib/updates/advisories";
 
 const parse = createRequire(resolve("package.json"))("next/dist/compiled/babel/parser").parse;
+
+test("L’essai sur les branches compatibles exige plusieurs fichiers TypeScript en échec", () => {
+  const chart = "components/chart.tsx(119,7): error TS2339: Property 'payload' does not exist";
+  assert.equal(hasMultipleTypeFailures(chart + "\n" + chart), false);
+  assert.equal(hasMultipleTypeFailures(chart + "\ncomponents/calendar.tsx(45,5): error TS2353: Unknown property"), true);
+  assert.equal(hasMultipleTypeFailures("Build failed"), false);
+});
 
 test("Une option tsconfig obsolète borne le nouvel essai à partir du compilateur en production", () => {
   const error = "tsconfig.json(3,15): error TS5107: Option 'target=ES5' is deprecated";
