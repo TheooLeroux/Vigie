@@ -11,7 +11,7 @@ import { checkPackageVersions, packageAdvisories } from "../src/lib/updates/advi
 import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
 import { pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
-import { buildSuspect } from "./vercel-dependency-diagnostic";
+import { buildSuspect, generatesPrismaClient, needsTailwind3 } from "./vercel-dependency-diagnostic";
 import { checkHostedLockSources, npm, selectLock, strict } from "./vercel-dependency-lock";
 import { improveSecurity } from "./vercel-dependency-security";
 import { collectInstalledBuildLog } from "./collect-installed-build-log.mjs";
@@ -116,7 +116,7 @@ function applicationBuild(manifest: State["manifest"], cwd: string) {
 
 function checkTypes(state: State, cwd: string) {
   // Reproduce the project's declared Prisma code generation before running its local compiler.
-  if (/^\s*prisma generate\s*&&/.test(state.manifest.scripts?.build || "")) {
+  if (generatesPrismaClient(state.manifest.scripts?.build)) {
     execFileSync(process.execPath, ["node_modules/prisma/build/index.js", "generate"], {
       cwd,
       stdio: "inherit",
@@ -177,6 +177,12 @@ async function build(state: State) {
       }
     }
     if (state.pinned) throw new Error("La combinaison sélectionnée échoue au build du dépôt.");
+    if (!suspect && needsTailwind3(failure.output, candidate.versions.tailwindcss, state.locked.tailwindcss)) {
+      (state.limits.tailwindcss ??= []).push("<4");
+      console.log("La configuration PostCSS utilise le plugin Tailwind 3. Nouvel essai sur cette branche.");
+      candidate = await prepare(state);
+      continue;
+    }
     const name = buildSuspect(failure.output, candidate.versions, state.locked);
     if (!name || (suspect && suspect !== name))
       throw new Error("Échec du build sans régression attribuable à une seule dépendance directe.");

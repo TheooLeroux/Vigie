@@ -7,6 +7,9 @@ const diagnostics = [
   new RegExp("^Aucun ensemble de versions stables compatible\\. (?:Aucune version admissible pour |Contraintes de pairs à vérifier pour )" + packages + "\\.(?: Les versions directes verrouillées servent de minimum\\. Une rétrogradation éventuelle demande un examen distinct\\.)?$"),
   /^Échec du contrôle pnpm (?:install|list|audit|run (?:typecheck|test|build|test:integration|test:e2e))$/,
   /^Rapport d’audit pnpm incomplet\.$/,
+  /^Conflit npm sans contrainte de pair vérifiable\.$/,
+  /^Le verrou d’origine échoue au contrôle TypeScript\. Reprise interrompue\.$/,
+  /^Échec du build sans régression attribuable à une seule dépendance directe\.$/,
   /^Nouvelle alerte sur le verrou pnpm candidat\.$/,
   /^Version de pnpm utilisée en production non confirmée pour cette configuration\.$/,
 ];
@@ -16,4 +19,15 @@ export function dependencyBuildError(lines: string[]) {
     const line = raw.trim();
     if (line.length <= 512 && diagnostics.some(pattern => pattern.test(line))) return line;
   }
+}
+
+export function railwayPnpmError(lines: string[], output: string) {
+  const message = dependencyBuildError(lines);
+  if (!message?.startsWith("Échec du contrôle pnpm ")) return message;
+  const marker = "VIGIE_PNPM_STEP " + message.slice("Échec du contrôle pnpm ".length);
+  const last = output.lastIndexOf(marker + "\n");
+  if (last < 0) return message;
+  const tail = output.slice(last + marker.length).slice(-16_384);
+  const code = /\b(ERR_PNPM_[A-Z_]{1,60}|TS\d{4,5})\b/.exec(tail)?.[1];
+  return code ? message + " (" + code + ")." : message;
 }

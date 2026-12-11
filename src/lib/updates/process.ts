@@ -43,7 +43,7 @@ export function yarnPeerWarning(diagnostics: string) {
   return /\bYN(?:0002|0059|0060)\b/.test(clean) || /\b(?:unmet|incorrect) peer dependency\b/i.test(clean);
 }
 
-export function runCommand(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number; signal?: AbortSignal; acceptedExitCodes?: number[]; errorMessages?: Record<string, string>; errorPatterns?: { pattern: RegExp; message: string }[]; diagnosticPackages?: string[]; diagnosticIndirectPackages?: string[]; diagnosticIndirectLocations?: Record<string, string>; peerResolution?: boolean; strictYarnPeers?: boolean; failureDiagnostic?: (lines: string[]) => string | undefined } = {}): Promise<string> {
+export function runCommand(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number; signal?: AbortSignal; acceptedExitCodes?: number[]; errorMessages?: Record<string, string>; errorPatterns?: { pattern: RegExp; message: string }[]; diagnosticPackages?: string[]; diagnosticIndirectPackages?: string[]; diagnosticIndirectLocations?: Record<string, string>; peerResolution?: boolean; strictYarnPeers?: boolean; failureDiagnostic?: (lines: string[], output: string) => string | undefined } = {}): Promise<string> {
   if (options.signal?.aborted) return Promise.reject(new ApiError("Validation interrompue après l’échec d’un service du même groupe. Aucune publication autorisée.", 499));
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: options.cwd, env: options.env || process.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
@@ -106,7 +106,7 @@ export function runCommand(command: string, args: string[], options: { cwd?: str
       if (invalidYarnPeers) { finish(new ApiError("Installation Yarn refusée : dépendances de pairs absentes, invalides ou incompatibles. Aucun avertissement de compatibilité ignoré.", 422)); return; }
       const reason = output.match(/^VIGIE_ERROR=([a-z_]+)$/m)?.[1];
       const known = options.errorPatterns?.find(item => item.pattern.test(output + "\n" + errorOutput));
-      const message = reason && options.errorMessages?.[reason] || known?.message || (code !== 0 && options.failureDiagnostic?.(stderrTail.split(/\r?\n/).reverse())) || `L’étape ${command} a échoué. Aucune publication supplémentaire n’a été lancée.`;
+      const message = reason && options.errorMessages?.[reason] || known?.message || (code !== 0 && options.failureDiagnostic?.(stderrTail.split(/\r?\n/).reverse(), output)) || `L’étape ${command} a échoué. Aucune publication supplémentaire n’a été lancée.`;
       const packages = [...new Set([...(options.diagnosticPackages ? affectedPackages(output + "\n" + errorOutput, options.diagnosticPackages) : []), ...directDiagnostics])];
       const indirects = [...indirectDiagnostics];
       const peers = options.peerResolution ? npmPeerConflicts(output + "\n" + errorOutput) : [];

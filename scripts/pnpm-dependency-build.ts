@@ -22,12 +22,14 @@ export function pnpmVersion(manifest: Record<string, any>, raw: string, observed
 }
 
 function pnpm(version: string, args: string[], json = false, audit = false) {
+  const step = args[0] === "run" ? args.slice(0, 2).join(" ") : args[0];
+  if (process.env.VIGIE_BUILD_PROVIDER === "railway") console.log("VIGIE_PNPM_STEP " + step);
   const result = spawnSync("npx", ["--yes", "--package=pnpm@" + version, "--", "pnpm", ...args], {
     stdio: json ? ["ignore", "pipe", "inherit"] : "inherit", encoding: "utf8", timeout: 420_000, maxBuffer: 25_000_000,
     env: { ...process.env, CI: "true", npm_config_engine_strict: "true", npm_config_manage_package_manager_versions: "false" },
   });
   if (result.error || result.signal || result.status !== 0 && !(audit && result.status === 1))
-    throw new Error("Échec du contrôle pnpm " + (args[0] === "run" ? args.slice(0, 2).join(" ") : args[0]));
+    throw new Error("Échec du contrôle pnpm " + step);
   return json ? JSON.parse(result.stdout) : undefined;
 }
 

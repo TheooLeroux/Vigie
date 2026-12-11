@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { confirmedSource, inspectDependencyBuild, submitProductionBuild, type PreviewApi } from "../src/lib/updates/preview-provider";
+import { confirmedSource, inspectDependencyBuild, submitProductionBuild, vercelPreviewApi, type PreviewApi } from "../src/lib/updates/preview-provider";
 import type { PreviewRun } from "../src/lib/updates/preview-targets";
 
 const scope = { teamId: "team_test", projectId: "prj_test", productionId: "dpl_base", commit: "a".repeat(40) };
@@ -10,6 +10,15 @@ const base = { id: scope.productionId, projectId: scope.projectId, target: "prod
 const run: PreviewRun = { requestId: "request", productionId: base.id, commit: scope.commit, startedAt: new Date().toISOString(), state: "starting", message: "" };
 const preview = { ...base, id: "dpl_preview", target: null, url: "preview-unit.vercel.app", meta: { vigieBaseline: base.id, vigieDependencyMode: "npm", vigieRequest: run.requestId } };
 const logs = ["VIGIE_NPM_LOCK " + "1".repeat(64), "VIGIE_NPM_OK", "Vigie npm · next · 1.0.0 → 1.0.1"].map(text => ({text}));
+test("Une promotion Vercel 201 sans corps est acceptée, une erreur HTTP reste bloquante", async t => {
+  let status = 201;
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status }));
+  const provider = vercelPreviewApi("fixture", scope.teamId);
+  const path = "/v10/projects/prj_test/promote/dpl_preview";
+  await provider(path, "POST", {});
+  status = 403;
+  await assert.rejects(provider(path, "POST", {}), /HTTP 403/);
+});
 function api(detail: object = preview, settings: object = project, events = logs): PreviewApi {
   return async (path, method) => {
     assert.ok(!method || method === "GET");
