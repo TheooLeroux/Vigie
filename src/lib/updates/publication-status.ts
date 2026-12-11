@@ -18,7 +18,7 @@ type Observation = { id: string; at: string };
 export function servicePublication(target: UpdateTarget, detail: ProjectObservationDetail, runs: UpdateRun[], preview?: PreviewRun): PublicationStatus | undefined {
   const regular = runs.find(r => !r.purpose && r.results.some(result => result.targetId === target.id));
   const result = regular?.results.find(r => r.targetId === target.id);
-  const hosted = preview?.environment === "production" && (!regular || preview.requestId === regular.id ||
+  const hosted = target.provider === "vercel" && preview?.environment === "production" && (!regular || preview.requestId === regular.id ||
     Date.parse(preview.startedAt) >= Date.parse(regular.createdAt)) ? preview : undefined;
   if (!hosted && !result) return;
   const lastCheck = hosted?.databaseChecks?.findLast(c => c.phase === "after");

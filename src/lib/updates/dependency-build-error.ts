@@ -30,6 +30,7 @@ const diagnostics = [
 export function sourceBuildFailure(lines: string[]) {
   const clean = lines.map(line => line.replace(/\u001b\[[0-9;]*m/g, "").trim());
   const projectFailures = [
+    /^Le verrou d’origine échoue au contrôle TypeScript\. Reprise interrompue\.$/,
     new RegExp("^Mise à jour bloquée\\. La plage [0-9xXvV.*^~<>=| +\\-]{1,100} de " + name + " ne propose aucune version stable sans alerte à partir du verrou\\. Alignez " + name + " pour migrer ce paquet\\.$"),
     new RegExp("^Mise à jour bloquée\\. Le verrou du projet fixe " + name + " \\d+\\.\\d+\\.\\d+, incompatible avec la contrainte [0-9xXvV.*^~<>=| +\\-]{1,150}\\.$"),
     new RegExp("^Mise à jour bloquée\\. Le verrou d’origine installe une version incompatible de " + name + "\\.$"),
@@ -63,7 +64,13 @@ export function sourceBuildFailure(lines: string[]) {
   }
 }
 
-export function dependencyBuildError(lines: string[]) {
+const stageMarker = /^VIGIE_STEP (?:installation|typecheck|tests|compilation|audit|verrou initial)$/;
+function terminalStage(lines: string[]) {
+  const end = lines.findIndex(line => stageMarker.test(line.trim()));
+  return end < 0 ? lines : lines.slice(0, end);
+}
+export function dependencyBuildError(events: string[]) {
+  const lines = terminalStage(events);
   if (lines.some(s => s.includes("Host system is missing dependencies to run browsers") || /error while loading shared libraries: lib[\\w.-]+\\.so/.test(s)) &&
       lines.some(s => /browserType\\.launch|ms-playwright/.test(s)))
     return "Le constructeur ne fournit pas les bibliothèques système requises par Playwright.";
@@ -98,8 +105,8 @@ export function buildStopDiagnostic(lines: string[], state: string, hasJournal: 
   const original = clean.includes("VIGIE_BASELINE installation passed") ? " Le verrou initial passe l’installation stricte." :
     clean.includes("VIGIE_BASELINE installation unknown") ? " L’installation du verrou initial reste à confirmer." :
     clean.includes("Vigie TypeScript du verrou initial confirmé") ? " Le verrou initial passe TypeScript." : "";
-  const marker = clean.find(s => /^VIGIE_STEP (?:installation|typecheck|tests|compilation|audit|verrou initial)$/.test(s));
-  const recent = marker ? clean.slice(0,clean.indexOf(marker)) : clean;
+  const marker = clean.find(s => stageMarker.test(s));
+  const recent = terminalStage(clean);
   const code = recent.map(line => /^(?:npm (?:error|ERR!) code |\s*)(ERESOLVE|EBADENGINE|EAI_AGAIN|ENETUNREACH|ETIMEDOUT|ENOSPC)\b/i.exec(line)?.[1]?.toUpperCase()).find(Boolean);
   const phase = marker?.slice(11) || (code ? "installation" : "construction");
   if (code && ["EAI_AGAIN","ENETUNREACH","ETIMEDOUT","ENOSPC"].includes(code))

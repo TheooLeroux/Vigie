@@ -28,8 +28,17 @@ test("Chaque ligne utilise l’observation du bon service, de la bonne connexion
 test("Un ancien échec ambigu reste à vérifier et un relevé avant tentative ne prouve pas un retour", () => {
   const detail=healthFixture(),target=healthUpdates().runs[0].targets[0];
   const run:PreviewRun={environment:"production",requestId:"req",productionId:"dpl_base",deploymentId:"dpl_candidate",state:"failed",message:"Échec",commit:"abc",startedAt:"2026-01-01T00:00:00Z"};
-  assert.equal(servicePublication(target,detail,[],run)?.status.includes("restaurée"),false);
-  assert.equal(servicePublication({...target,provider:"vercel"},detail,[],run)?.status,"Mise à jour arrêtée, publication à vérifier");
+  assert.equal(servicePublication(target,detail,[],run),undefined);
+  const vercel = {...target, provider:"vercel" as const};
+  assert.equal(servicePublication(vercel,detail,[],run)?.status,"Mise à jour arrêtée, publication à vérifier");
+  run.stopPhase = "after";
+  run.productionObservation = { id:"dpl_candidate", at:"2026-01-01T00:02:00Z" };
+  const tracked = { id:target.remoteId, connectionId:target.connectionId, configured:true,
+    production:{ id:"dpl_base", state:"READY", publication:"published" }, observedAt:"2026-01-01T00:01:00Z" };
+  const observed = {...detail, vercel:[tracked as NonNullable<typeof detail.vercel>[number]]};
+  assert.equal(servicePublication(vercel,observed,[],run)?.status,"Publié avec un contrôle en échec");
+  tracked.observedAt = "2026-01-01T00:03:00Z";
+  assert.equal(servicePublication(vercel,observed,[],run)?.status,"Version précédente restaurée");
 });
 
 test("Le diagnostic distingue étape, ressource hébergeur et preuve du verrou initial", () => {
@@ -37,6 +46,7 @@ test("Le diagnostic distingue étape, ressource hébergeur et preuve du verrou i
   assert.match(buildStopDiagnostic(["npm error code ENOSPC","VIGIE_STEP installation"],"ERROR",true),/Hébergement · installation \(ENOSPC\)/);
   assert.match(buildStopDiagnostic(["npm error code ERESOLVE","VIGIE_BASELINE installation passed","VIGIE_STEP installation"],"ERROR",true),/verrou initial passe/);
   const safe=buildStopDiagnostic(["secret=private","VIGIE_STEP tests","npm error code ENOSPC"],"ERROR",true);
+  assert.match(buildStopDiagnostic(["VIGIE_STEP tests","Ce candidat diffère de la version validée par les tests navigateur isolés."],"ERROR",true),/Étape tests/);
   assert.match(safe,/Étape tests/); assert.doesNotMatch(safe,/private|ENOSPC/);
 });
 
