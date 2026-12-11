@@ -13,7 +13,7 @@ import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
 import { pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
 import { buildSuspect, compilerBranchAfterError, generatesPrismaClient, hasMultipleTypeFailures, needsTailwind3 } from "./vercel-dependency-diagnostic";
-import { checkHostedLockSources, freshLock, npm, selectLock, strict, verifyInstalledTree } from "./vercel-dependency-lock";
+import { checkHostedLockSources, freshLock, npm, originalNpmProblem, selectLock, strict, verifyRecoveryAudit, verifyInstalledTree } from "./vercel-dependency-lock";
 import { improveSecurity } from "./vercel-dependency-security";
 import { collectInstalledBuildLog } from "./collect-installed-build-log.mjs";
 
@@ -96,6 +96,7 @@ async function prepare(state: State) {
     let installed: string | undefined;
     let treeError: unknown;
     for (const choice of result.winner ? [result.winner, ...result.alternatives] : []) {
+      checkHostedLockSources(JSON.parse(choice.lock).packages);
       writeFileSync(state.file, choice.lock);
       npm(["ci", "--no-audit", ...strict]);
       try {
@@ -145,14 +146,14 @@ function applicationBuild(manifest: State["manifest"], cwd: string) {
     const env = args[0] === "run" && args[1] === "test" ? hostedTestEnvironment(process.env) : process.env;
     const testing = args[0] === "run" && args[1] === "test";
     const typecheck = args[0] === "run" && args[1] === "typecheck";
-    const r = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: typecheck ? 600_000 : 300_000, maxBuffer: 16_000_000 });
+    const r = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: typecheck || testing ? 600_000 : 300_000, maxBuffer: 16_000_000 });
     if (typecheck && (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
       throw new Error("Le contrôle TypeScript a dépassé le délai de dix minutes.");
     if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
       const output = String(r.stdout ?? "") + "\n" + String(r.stderr ?? "");
       const waiting = /waiting for file changes|watch usage:|press .* to quit.*watch/i.test(output);
       throw new Error(testing
-        ? "La commande npm test a dépassé cinq minutes." + (waiting ? " Le lanceur attend une modification des fichiers." : "")
+        ? "La commande npm test a dépassé dix minutes." + (waiting ? " Le lanceur attend une modification des fichiers." : "")
         : "La construction de l’application a dépassé cinq minutes.");
     }
     if (r.error || r.signal || r.status === null) throw r.error || new Error("Construction interrompue.");
@@ -373,7 +374,27 @@ async function run() {
       if (JSON.stringify(result.proposed) === JSON.stringify(baseline.versions)) throw error;
       await installPlan(state, baseline);
     }
-  } else state.candidate = await prepare(state);
+  } else {
+    try { state.candidate = await prepare(state); }
+    catch (first) {
+      const recoverable = (error: unknown) => error instanceof CompatibilitySelectionError || error instanceof Error &&
+        /^(?:Conflit npm sans contrainte|Arbre npm installé invalide|Cette combinaison a déjà été essayée)/.test(error.message);
+      if (!recoverable(first)) throw first;
+      // A conflict learned on a new major is not a constraint on the previous line.
+      state.limits = Object.create(null);
+      state.preferredRanges = Object.fromEntries(Object.entries(lockedVersions).map(([name, v]) => [name, "^" + v]));
+      try {
+        state.candidate = await prepare(state);
+        verifyRecoveryAudit(state.file, state.originalManifest, state.originalLock);
+      }
+      catch (second) {
+        if (!recoverable(second)) throw second;
+        const reason = originalNpmProblem(state.file, state.originalManifest, state.originalLock);
+        if (reason) throw new Error("Mise à jour bloquée. " + reason);
+        throw second instanceof Error && second.message === "Cette combinaison a déjà été essayée." ? first : second;
+      }
+    }
+  }
   writeFileSync(saved, JSON.stringify(state), { mode: 0o600 });
 }
 withPlanningSession(run).catch((error) => {

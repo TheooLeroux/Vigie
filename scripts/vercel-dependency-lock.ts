@@ -52,6 +52,22 @@ function capture(args: string[]) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+// Check only a reproducible dependency error in the original manifest and lock.
+export function originalNpmProblem(file: string, manifest: string, lock: string) {
+  writeFileSync("package.json", manifest);
+  writeFileSync(file, lock);
+  const original = capture(["ci", "--ignore-scripts", "--no-audit", ...strict]);
+  if (original.status !== 0) {
+    const peer = npmPeerConflicts(original.stderr)[0];
+    if (peer) return "Le verrou d’origine échoue à l’installation stricte. " + peer.consumer + "@" + peer.version + " requiert " + peer.peer + " " + peer.range + ".";
+    return;
+  }
+  try { verifyInstalledTree(); } catch (error) {
+    const invalid = /^Arbre npm installé invalide : invalid ((?:@[\w.-]+\/)?[\w.-]+)/.exec(error instanceof Error ? error.message : "");
+    if (invalid) return "Le verrou d’origine installe une version incompatible de " + invalid[1] + ".";
+  }
+}
+
 export function verifyInstalledTree() {
   const result = capture(["ls", "--all", "--json"]);
   if (!result.status) return;
@@ -97,6 +113,27 @@ export function compareLocks(a: Pick<Candidate, "counts" | "changes">, b: Pick<C
   return a.changes - b.changes;
 }
 
+function noNewFindings(baseline: ReturnType<typeof audit>, candidate: ReturnType<typeof audit>) {
+  const ids = (findings: Record<string, Finding>) => new Set(Object.values(findings).flatMap(f =>
+    f.via.flatMap(v => typeof v === "string" ? [] : [JSON.stringify([v.dependency, v.range, v.severity, v.source])])));
+  const originalIds = ids(baseline.findings);
+  return severities.every(s => candidate.counts[s] <= baseline.counts[s]) && [...ids(candidate.findings)].every(id => originalIds.has(id));
+}
+
+export function verifyRecoveryAudit(file: string, originalManifest: string, originalLock: string) {
+  const manifest = readFileSync("package.json", "utf8"), lock = readFileSync(file, "utf8");
+  const candidate = audit(["--package-lock-only"]);
+  try {
+    writeFileSync("package.json", originalManifest);
+    writeFileSync(file, originalLock);
+    if (!noNewFindings(audit(["--package-lock-only"]), candidate))
+      throw new Error("Nouvelle alerte npm sur la combinaison de reprise.");
+  } finally {
+    writeFileSync("package.json", manifest);
+    writeFileSync(file, lock);
+  }
+}
+
 // npm can preserve a stale transitive placement across both install and update.
 // Rebuild only as a last resort and compare advisory identities with production.
 export function freshLock(file: string, originalManifest: string, originalLock: string, versions: Record<string, string>) {
@@ -115,11 +152,7 @@ export function freshLock(file: string, originalManifest: string, originalLock: 
     checkHostedLockSources(packages);
     if (Object.entries(versions).some(([name, version]) => packages["node_modules/" + name]?.version !== version)) return;
     const candidate = audit(["--package-lock-only"]);
-    const ids = (findings: Record<string, Finding>) => new Set(Object.values(findings).flatMap(f =>
-      f.via.flatMap(v => typeof v === "string" ? [] : [JSON.stringify([v.dependency, v.range, v.severity, v.source])])));
-    const originalIds = ids(baseline.findings);
-    if (severities.some(s => candidate.counts[s] > baseline.counts[s]) ||
-        [...ids(candidate.findings)].some(id => !originalIds.has(id))) return;
+    if (!noNewFindings(baseline, candidate)) return;
     return lock;
   } finally {
     writeFileSync("package.json", candidateManifest);

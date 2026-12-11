@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { valid } from "semver";
+import { satisfies, valid, validRange } from "semver";
 import { compatibleVersions } from "../src/lib/updates/versions";
 import { checkPackageVersions } from "../src/lib/updates/advisories";
 import { withPlanningSession } from "../src/lib/updates/planning";
@@ -22,15 +22,27 @@ export function pnpmVersion(manifest: Record<string, any>, raw: string, observed
   return version;
 }
 
-function pnpm(version: string, args: string[], json = false, audit = false) {
+export function lockedPeerFailure(output: string, locked: Versions) {
+  for (const match of output.matchAll(/unmet peer ((?:@[\w.-]+\/)?[\w.-]+)@"?([0-9xXvV.*^~<>=| +\-]{1,150})"?: found (\d+\.\d+\.\d+)\b/g)) {
+    const [, name, range, version] = match;
+    if (locked[name] === version && validRange(range) && !satisfies(version, range))
+      return "Mise à jour bloquée. Le verrou du projet fixe " + name + " " + version + ", incompatible avec la contrainte " + range + ".";
+  }
+}
+function pnpm(version: string, args: string[], json = false, audit = false, locked?: Versions) {
   const step = args[0] === "run" ? args.slice(0, 2).join(" ") : args[0];
   if (process.env.VIGIE_BUILD_PROVIDER === "railway") console.log("VIGIE_PNPM_STEP " + step);
   const env = args[0] === "run" && ["test", "test:e2e", "test:integration"].includes(args[1]) && process.env.VIGIE_BUILD_PROVIDER !== "railway"
     ? hostedTestEnvironment(process.env) : process.env;
   const result = spawnSync("npx", ["--yes", "--package=pnpm@" + version, "--", "pnpm", ...args], {
-    stdio: json ? ["ignore", "pipe", "inherit"] : "inherit", encoding: "utf8", timeout: 420_000, maxBuffer: 25_000_000,
+    stdio: locked ? ["ignore", "pipe", "pipe"] : json ? ["ignore", "pipe", "inherit"] : "inherit", encoding: "utf8", timeout: 420_000, maxBuffer: 25_000_000,
     env: { ...env, ...(args[0] === "run" && args[1] === "test" && { NODE_ENV: "test" }), CI: "true", npm_config_engine_strict: "true", npm_config_manage_package_manager_versions: "false" },
   });
+  if (locked && !result.error && !result.signal && result.status === 1) {
+    const output = (result.stdout + "\n" + result.stderr).replace(/\u001b\[[0-9;]*m/g, "");
+    const reason = output.includes("ERR_PNPM_PEER_DEP_ISSUES") && lockedPeerFailure(output, locked);
+    if (reason) throw new Error(reason);
+  }
   if (result.error || result.signal || result.status !== 0 && !(audit && result.status === 1))
     throw new Error("Échec du contrôle pnpm " + step);
   return json ? JSON.parse(result.stdout) : undefined;
@@ -134,12 +146,12 @@ async function main() {
     retainLockedDeprecated: new Set(Object.keys(floor)), recoverPrereleaseTag: true,
     platform: { os: process.platform, cpu: process.arch, libc: "glibc" },
   });
-  function resolve(selection: Versions) {
+  function resolve(selection: Versions, verifyFloor = false) {
     const candidate = JSON.parse(original);
     pinHostedManifest(candidate, { versions: selection, overrides: {}, allowances: [], commit: sha!, productionId: "" });
     writeFileSync("package.json", JSON.stringify(candidate, null, 2) + "\n");
     writeFileSync(lock, raw);
-    try { pnpm(version, ["install", "--prod=false", "--lockfile-only", "--ignore-scripts", "--strict-peer-dependencies"]); }
+    try { pnpm(version, ["install", "--prod=false", "--lockfile-only", "--ignore-scripts", "--strict-peer-dependencies"], false, false, verifyFloor ? selection : undefined); }
     finally { checkWorkspace(); }
     return read(lock);
   }
@@ -155,7 +167,7 @@ async function main() {
   try { candidateLock = resolve(versions); }
   catch {
     versions = { ...floor };
-    candidateLock = resolve(versions);
+    candidateLock = resolve(versions, sourceIsBaseline);
     for (const [name, next] of Object.entries(plan.versions)) {
       if (next === versions[name]) continue;
       const attempt = { ...versions, [name]: next };

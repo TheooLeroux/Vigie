@@ -70,6 +70,21 @@ async function main() {
       const workspaceHash = raw && !target.root && target.provider === "vercel" && standaloneWorkspace(raw, manifest, lock);
       if (workspaceHash) await recordStandalonePnpm(id, { commit, workspaceHash });
       const rootManifest = files.has("package.json") ? JSON.parse(await content("package.json")) : {};
+      const scripts = manifest.scripts || {};
+      const buildFile = /^(?:node )((?:scripts\/)[\w-]+\.(?:mjs|cjs|js))$/.exec(scripts["vercel-build"] || "")?.[1];
+      const buildCode = buildFile ? await content([target.root, buildFile].filter(Boolean).join("/")) : "";
+      const buildContext = {
+        revisionInputs: [...new Set([...buildCode.matchAll(/process\.env\.([A-Z_]*(?:SHA|COMMIT|REVISION)[A-Z_]*)\b/g)].map(m => m[1]))],
+        gitRevision: /rev-parse/.test(buildCode), nestedVercel: /vercel/.test(buildCode) && /--local-config|\.vercel\/|vercel.*build/.test(buildCode),
+        requiresVercel: /process\.env\.VERCEL\b/.test(buildCode)
+      };
+      const testChain = Object.fromEntries(Object.entries(scripts).filter(([k]) => k === "test" || k.startsWith("test:")).map(([k, v]) => {
+        const commands = typeof v === "string" ? v.split(/&&|\|\|/).map(command => {
+          const match = /^\s*(npm run (?:test:[\w-]+|build)|node (?:--test|scripts\/[\w.-]+)|vitest(?: run)?|playwright test|jest)\b/.exec(command);
+          return match?.[1] || "autre";
+        }) : [];
+        return [k, commands];
+      }));
       const workspaceDetails = [];
       const members = lock?.importers ? Object.keys(lock.importers).filter(n => n !== ".") : rootManifest.workspaces && target.root ? [target.root] : [];
       for (const member of members.slice(0, 12)) {
@@ -79,7 +94,7 @@ async function main() {
       }
       console.log(JSON.stringify({ project: detail.project.name, service: target.name, commit, root: target.root, scripts: Object.keys(manifest.scripts || {}),
         manager: manifest.packageManager, manifests: (await get(target.root)).filter((f: {name: string}) => ["pnpm-lock.yaml", "package-lock.json","Dockerfile","railpack.json"].includes(f.name)).map((f: {name:string}) => f.name),
-        workspaces: rootManifest.workspaces, workspaceKeys: Object.keys(workspace || {}), members: workspace?.packages, importers: lock && Object.keys(lock.importers || {}), workspaceDetails,
+        workspaces: rootManifest.workspaces, workspaceKeys: Object.keys(workspace || {}), members: workspace?.packages, buildContext, testChain, importers: lock && Object.keys(lock.importers || {}), workspaceDetails,
         projectFiles: [...files].filter(n => ["railway.toml", "railway.json", "railpack.json", ".railwayignore", "Dockerfile", ".npmrc", "vercel.json", "package-lock.json"].includes(n)), builder: target.builder }));
     } catch (e) { console.error(id, e instanceof Error ? e.message : "Sources non confirmées."); process.exitCode = 1; }
   }

@@ -36,7 +36,7 @@ export async function maintainSharedLock(target: UpdateTarget, result: UpdateRes
       "node:" + profile.node + "-bookworm","node","/worker.cjs"],{
         timeout:75*60_000,
         failureDiagnostic(lines) {
-          const step = lines.map(line => /^VIGIE_WORKSPACE_STEP (npm|pnpm) (update|ci|install|run (?:typecheck|type-check|test|build|vercel-build))(?: (ERESOLVE|EBADENGINE|ENOSPC|EACCES|EROFS|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ERR_PNPM_[A-Z_]{1,60}|TS\d{4,5}|P10[01]\d))?$/.exec(line)).find(Boolean);
+          const step = lines.map(line => /^VIGIE_WORKSPACE_STEP (npm|pnpm) (update|ci|install|run (?:typecheck|type-check|test|build|vercel-build))(?: (VERCEL_PROJECT_SETTINGS|GIT_METADATA|ENV_REQUIRED|ERESOLVE|EBADENGINE|ENOSPC|EACCES|EROFS|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ERR_PNPM_[A-Z_]{1,60}|TS\d{4,5}|P10[01]\d))?$/.exec(line)).find(Boolean);
           if (step) return "Échec du contrôle workspace " + step[1] + " " + step[2] + (step[3] ? " (" + step[3] + ")" : "") + ".";
         },
       });

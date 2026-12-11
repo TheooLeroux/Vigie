@@ -37,7 +37,7 @@ export type PreviewTarget = {
 
 export function sourceBlock(run: PreviewRun | undefined, commit?: string | null, deploymentId?: string | null) {
   return run?.environment === "production" && run.state === "failed" && run.sourceIncompatible &&
-    (!commit || commit === run.commit) && (!run.configurationIncompatible || !deploymentId || deploymentId === run.productionId) ? run.message : undefined;
+    (run.archiveTree ? !deploymentId || deploymentId === run.productionId : !commit || commit === run.commit) && (!run.configurationIncompatible || !deploymentId || deploymentId === run.productionId) ? run.message : undefined;
 }
 
 export function applySourceBlocks(targets: UpdateState["targets"], remotes: readonly VercelProjectView[], saved: { connection_id: string; remote_id: string; data: string }[]) {

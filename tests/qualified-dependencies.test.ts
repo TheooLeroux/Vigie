@@ -5,7 +5,7 @@ import { hostedCraRoutes } from "../src/lib/updates/hosted-cra-output";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pnpmVersion, preserveWorkspaceSettings } from "../scripts/pnpm-dependency-build";
+import { pnpmVersion, preserveWorkspaceSettings, lockedPeerFailure } from "../scripts/pnpm-dependency-build";
 import { configurationFailure, productionPnpmVersion } from "../src/lib/updates/preview-provider";
 import { checkHostedLockSources } from "../scripts/vercel-dependency-lock";
 import { sourceBlock, type PreviewRun } from "../src/lib/updates/preview-targets";
@@ -13,6 +13,15 @@ import { projectUpdateActions } from "../src/lib/updates/project-actions";
 import { sourceBuildFailure, railwayPnpmError } from "../src/lib/updates/dependency-build-error";
 import { observedPnpmNode } from "../src/lib/updates/railway-pnpm";
 
+test("le conflit pnpm doit concerner la version directe verrouillée et le dernier échec", () => {
+  const line = '└── ✕ unmet peer eslint@"^8 || ^9": found 10.3.0';
+  const reason = lockedPeerFailure(line, {eslint:"10.3.0"});
+  assert.match(reason!, /fixe eslint 10.3.0/);
+  assert.equal(lockedPeerFailure(line, {eslint:"10.4.0"}), undefined);
+  assert.equal(lockedPeerFailure(line.replace("^8 || ^9", ">=8"), {eslint:"10.3.0"}), undefined);
+  assert.equal(sourceBuildFailure(["Error: [BUILD_UTILS_SPAWN_1]", reason!]), reason);
+  assert.equal(sourceBuildFailure(["incident réseau", reason!]), undefined);
+});
 test("un conflit de configuration exige deux preuves et se libère après redéploiement", () => {
   const run = {environment: "production", state: "failed", autoPromote: true, nodeVersion: "24.x", commit: "a", productionId: "old"} as PreviewRun;
   const detail = {readyState: "ERROR", projectSettings: {nodeVersion: "26.x"}};
