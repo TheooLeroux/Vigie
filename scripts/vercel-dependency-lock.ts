@@ -52,6 +52,18 @@ function capture(args: string[]) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+export function verifyInstalledTree() {
+  const result = capture(["ls", "--all", "--json"]);
+  if (!result.status) return;
+  let problems: unknown;
+  try { problems = JSON.parse(result.stdout).problems; } catch { /* npm did not return a tree */ }
+  const labels = Array.isArray(problems) ? problems.flatMap(problem => {
+    const match = typeof problem === "string" && /^(invalid|missing|extraneous): ((?:@[\w.-]+\/)?[\w.-]+)(?=@|,|\s|$)/.exec(problem);
+    return match ? [match[1] + " " + match[2]] : [];
+  }) : [];
+  throw new Error("Arbre npm installé invalide" + (labels.length ? " : " + [...new Set(labels)].slice(0, 8).join(", ") : "") + ".");
+}
+
 export type Counts = { critical: number; high: number; moderate: number; low: number; info: number };
 const severities = ["critical", "high", "moderate", "low", "info"] as const;
 export type Finding = { nodes: string[]; via: (string | { dependency: string; range: string; severity: string })[] };

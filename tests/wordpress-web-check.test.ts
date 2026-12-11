@@ -6,7 +6,7 @@ import { createProject, transaction } from "../src/lib/db";
 import { createProjectSchema } from "../src/lib/validation";
 import { saveHostingConnection } from "../src/lib/hosting-connections";
 import { applyDiscoverySnapshot, hostingDiscovery } from "../src/lib/hosting-discovery";
-import { refreshWordPressWeb, wordpressWebSignature, verifyWordPressWebSignature, wordpressWebCheckBody } from "../src/lib/updates/wordpress-web-check";
+import { relayedWordPressSql, refreshWordPressWeb, wordpressWebSignature, verifyWordPressWebSignature, wordpressWebCheckBody } from "../src/lib/updates/wordpress-web-check";
 import { POST } from "../src/app/api/maintenance/wordpress/route";
 
 process.env.VIGIE_CONNECTOR_ENCRYPTION_KEY = randomBytes(32).toString("hex");
@@ -20,6 +20,21 @@ test("Contrôle web distant : signature liée au corps, fraîcheur et actions st
   assert.throws(() => wordpressWebCheckBody.parse({ installationId: randomUUID(), action: "update" }));
   assert.throws(() => wordpressWebCheckBody.parse({ installationId: randomUUID(), action: "inventory", url: "https://another-site.test" }));
 });
+test("Le contrôle SQL exige la réponse récente de la même installation et du même projet", async t => {
+  const installationId = randomUUID(), projectId = randomUUID(), origin = "https://vigie.example.test";
+  const receipt = { installationId, projectId, action: "sql-version", observedAt: new Date().toISOString(), version: "11.4.14" };
+  let reply = receipt;
+  t.mock.method(globalThis, "fetch", async (_input: unknown, options: RequestInit) => {
+    assert.deepEqual(JSON.parse(String(options.body)), { action: "sql-version", installationId, projectId });
+    return Response.json(reply);
+  });
+  assert.equal(await relayedWordPressSql(origin, projectId, installationId), receipt.version);
+  for (const change of [{ installationId: randomUUID() }, { projectId: randomUUID() }, { observedAt: new Date(0).toISOString() }, { version: "" }]) {
+    reply = { ...receipt, ...change };
+    await assert.rejects(relayedWordPressSql(origin, projectId, installationId));
+  }
+});
+
 test("Route de contrôle : refus des appels anonymes et des corps excessifs avant tout accès à un site", async () => {
   const r = await POST(new Request("https://vigie.example.test/api/maintenance/wordpress", { method: "POST", body: "{}" }));
   assert.equal(r.status, 401);

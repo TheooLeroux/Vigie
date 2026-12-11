@@ -12,7 +12,7 @@ import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
 import { pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
 import { buildSuspect, compilerBranchAfterError, generatesPrismaClient, hasMultipleTypeFailures, needsTailwind3 } from "./vercel-dependency-diagnostic";
-import { checkHostedLockSources, npm, selectLock, strict } from "./vercel-dependency-lock";
+import { checkHostedLockSources, npm, selectLock, strict, verifyInstalledTree } from "./vercel-dependency-lock";
 import { improveSecurity } from "./vercel-dependency-security";
 import { collectInstalledBuildLog } from "./collect-installed-build-log.mjs";
 
@@ -28,6 +28,7 @@ type State = {
   locked: Record<string, string>;
   limits: Record<string, string[]>;
   held: string[];
+  preferredRanges?: Record<string, string>;
   attempts: string[];
   pinned?: HostedNpmPlan;
   baseline?: HostedNpmPlan;
@@ -43,6 +44,7 @@ async function prepare(state: State) {
       plan = await compatibleVersions(manifest, process.versions.node, fetch, {}, limits, {
         migrateNode: false,
         lockedVersions: locked,
+        preferredRanges: state.preferredRanges,
         platform: { os: process.platform, cpu: process.arch, libc: "glibc" },
         screen: (items) => checkPackageVersions(items),
         recoverPrereleaseTag: true,
@@ -71,7 +73,10 @@ async function prepare(state: State) {
     const result = selectLock(state.file, state.originalLock, plan.versions);
     if (!result.winner) {
       peers = await verifiedPeerConflicts(result.conflicts, plan.versions);
-      if (!peers.length) throw new Error("Conflit npm sans contrainte de pair vérifiable.");
+      if (!peers.length) {
+        const observed = result.conflicts.map(c => c.consumer + "@" + c.version + " requiert " + c.peer);
+        throw new Error("Conflit npm sans contrainte de pair directe vérifiable" + (observed.length ? " : " + observed.slice(0, 4).join(", ") : "") + ".");
+      }
       for (const p of peers) {
         console.log("Vigie conflit confirmé", p.consumer, p.version, p.peer, p.range);
         (limits[p.peer] ??= []).push(p.range);
@@ -79,7 +84,7 @@ async function prepare(state: State) {
       continue;
     }
     npm(["ci", "--no-audit", ...strict]);
-    execFileSync("npm", ["ls", "--all", "--json"], { stdio: "ignore", timeout: 60_000 });
+    verifyInstalledTree();
     const candidate = { versions: plan.versions, manifestHash: digest(content), lockHash: digest(result.winner.lock) };
     verifyFiles(state.file, candidate);
     for (const warning of plan.warnings) console.log(warning);
@@ -106,7 +111,8 @@ function applicationBuild(manifest: State["manifest"], cwd: string) {
     manifest.scripts?.[process.env.VIGIE_BUILD_SCRIPT || "build"] ? ["npm", "run", process.env.VIGIE_BUILD_SCRIPT || "build"] : [process.execPath, "node_modules/next/dist/bin/next", "build"],
   );
   for (const [command, ...args] of commands) {
-    const r = spawnSync(command, args, { cwd, encoding: "utf8", timeout: 300_000, maxBuffer: 16_000_000 });
+    const env: NodeJS.ProcessEnv = args[0] === "run" && args[1] === "test" ? { ...process.env, NODE_ENV: "test" } : process.env;
+    const r = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 300_000, maxBuffer: 16_000_000 });
     if (r.error || r.signal || r.status === null) throw r.error || new Error("Construction interrompue.");
     const output = r.stdout + "\n" + r.stderr;
     console.log(output);
@@ -195,7 +201,7 @@ async function build(state: State) {
         Object.entries(state.locked).some(([pkg, from]) => !satisfies(candidate!.versions[pkg], "^" + from))) {
       verifyBaseline(state);
       triedCompatibleBranches = true;
-      for (const [pkg, from] of Object.entries(state.locked)) (state.limits[pkg] ??= []).push("^" + from);
+      state.preferredRanges = Object.fromEntries(Object.entries(state.locked).map(([pkg, from]) => [pkg, "^" + from]));
       console.log("Plusieurs erreurs TypeScript. Nouvel essai sur les branches compatibles avec le verrou de production.");
       candidate = await prepare(state);
       continue;
@@ -221,7 +227,7 @@ async function build(state: State) {
   verifyFiles(state.file, candidate);
   if (!state.pinned) await improveSecurity(state.file, candidate.versions, () => {
     npm(["ci", "--no-audit", ...strict]);
-    execFileSync("npm", ["ls", "--all", "--json"], { stdio: "ignore", timeout: 60_000 });
+    verifyInstalledTree();
     if (applicationBuild(state.manifest, process.cwd())) throw new Error("Échec du build ou des tests applicatifs.");
     integrationTests();
   });
@@ -257,7 +263,7 @@ async function installPlan(state: State, plan: HostedNpmPlan) {
     if (findings.some(f => !plan.allowances.some(a => a.name === f.name && a.id === f.id && a.severity === f.severity && (f.usage === "development" || a.usage === "production"))))
       throw new Error("L’audit du verrou Vercel dépasse les alertes de la proposition.");
     npm(["ci", "--no-audit", ...strict]);
-    execFileSync("npm", ["ls", "--all"], { stdio: "ignore", timeout: 60_000 });
+    verifyInstalledTree();
     state.candidate = { versions: plan.versions, manifestHash: digest(content), lockHash: digest(winner.lock) };
     verifyFiles(lockFile, state.candidate);
     state.pinned = plan;
@@ -285,8 +291,16 @@ async function run() {
   const direct = { ...manifest.dependencies, ...manifest.devDependencies, ...manifest.optionalDependencies };
   const lockedVersions: Record<string, string> = Object.create(null);
   for (const [name, range] of Object.entries(direct)) {
-    const version = lock.packages["node_modules/" + name]?.version;
-    if (typeof range !== "string" || !validRange(range) || !version)
+    const entry = lock.packages["node_modules/" + name];
+    const version = entry?.version;
+    if (range === "latest" && /^\d+\.\d+\.\d+$/.test(version ?? "") &&
+        (!entry.name || entry.name === name) && /^sha(?:256|384|512)-[A-Za-z0-9+/]+=*$/.test(entry.integrity ?? "")) {
+      for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
+        if (manifest[section]?.[name] !== "latest") continue;
+        if (lock.packages[""][section]?.[name] !== "latest") throw new Error("Tag npm absent du verrou pour " + name);
+        manifest[section][name] = version;
+      }
+    } else if (typeof range !== "string" || !validRange(range) || !version)
       throw new Error("Déclaration ou version directe non qualifiée : " + name);
     lockedVersions[name] = version;
   }
