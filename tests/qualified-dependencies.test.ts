@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { qualifiedDependencies } from "../src/lib/updates/qualified-dependencies";
 import { hostedCraRoutes } from "../src/lib/updates/hosted-cra-output";
 import { pnpmVersion } from "../scripts/pnpm-dependency-build";
+import { productionPnpmVersion } from "../src/lib/updates/preview-provider";
+import { checkHostedLockSources } from "../scripts/vercel-dependency-lock";
 import type { AutomaticControl } from "../src/lib/automatic-control-state";
 import type { UpdateTarget } from "../src/lib/updates/types";
 
@@ -23,8 +25,22 @@ test("Deux services d’un dépôt utilisent chacun le commit et le verrou de le
 test("Le worker respecte le gestionnaire déclaré et le format du verrou pnpm", () => {
   assert.equal(pnpmVersion({ packageManager: "pnpm@10.20.0+sha512.abc" }, "lockfileVersion: '9.0'"), "10.20.0");
   assert.equal(pnpmVersion({}, "lockfileVersion: '6.0'"), "8.15.9");
+  const observed = productionPnpmVersion([{ text: "Done in 1s using pnpm v10.28.0" }]);
+  assert.equal(pnpmVersion({}, "lockfileVersion: '9.0'", observed), "10.28.0");
+  assert.equal(pnpmVersion({ packageManager: "pnpm@9.15.9" }, "lockfileVersion: '9.0'", observed), "9.15.9");
+  assert.equal(productionPnpmVersion([{ text: "Done in 1s using pnpm v10.28.0" }, { text: "Done in 2s using pnpm v9.15.9" }]), undefined);
   assert.throws(() => pnpmVersion({ packageManager: "yarn@1.2.3" }, "lockfileVersion: '9.0'"));
   assert.throws(() => pnpmVersion({}, "lockfileVersion: '?'"));
+});
+
+test("Une entrée npm embarquée hérite uniquement de l’archive publique vérifiée de son parent", () => {
+  const parent = "node_modules/parent", child = parent + "/node_modules/child";
+  const source = { resolved: "https://registry.npmjs.org/parent/-/parent-1.0.0.tgz", integrity: "sha512-AAAA" };
+  checkHostedLockSources({ [parent]: source, [child]: { inBundle: true } });
+  assert.throws(() => checkHostedLockSources({ [parent]: source, [child]: {} }), /child.*origine absente/);
+  assert.throws(() => checkHostedLockSources({ [parent]: source, [child]: { inBundle: true, link: true } }), /child.*lien local/);
+  assert.throws(() => checkHostedLockSources({ [child]: { inBundle: true } }), /origine absente/);
+  assert.throws(() => checkHostedLockSources({ [child]: { inBundle: true }, [parent]: { ...source, resolved: "https://example.org/parent" } }), /origine non admise/);
 });
 
 test("Le parcours CRA distingue la route générée par Vercel d’une fonction applicative", () => {

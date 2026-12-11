@@ -18,6 +18,16 @@ function registry(packages: Record<string, PackageVersion[]>) {
   return { transport, requests };
 }
 
+test("Un pair mixte accepte uniquement les alternatives numériques prouvées", async () => {
+  const solve = (range: string, version: string) => compatibleVersions(
+    { dependencies: { plugin: "1.0.0", tailwindcss: version } }, "24.22.2",
+    registry({ plugin: [{ version: "1.0.0", peerDependencies: { tailwindcss: range } }], tailwindcss: [{ version }] }).transport,
+  );
+  assert.equal((await solve(">=3.0.0 || insiders", "3.4.17")).versions.tailwindcss, "3.4.17");
+  for (const range of [">=4 || insiders", "insiders", ">=4 broken || insiders"])
+    await assert.rejects(solve(range, "3.4.17"), /Aucun ensemble.*(?:plugin|tailwindcss)/);
+});
+
 test("Versions compatibles : un délai réseau est retenté sans accepter un catalogue absent", async () => {
   let requests = 0;
   const transport: typeof fetch = async () => {

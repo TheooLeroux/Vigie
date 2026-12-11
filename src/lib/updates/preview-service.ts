@@ -8,7 +8,7 @@ import { ApiError } from "../api-error";
 import { readProjectObservationBatch } from "../project-observation-batch";
 import type { Project } from "../types";
 import { vercelState, withVercelCredentials } from "../vercel";
-import { confirmedSource, inspectDependencyBuild, submitProductionBuild, vercelPreviewApi } from "./preview-provider";
+import { confirmedSource, inspectDependencyBuild, productionPnpmVersion, submitProductionBuild, vercelPreviewApi } from "./preview-provider";
 import { readAutomaticControls } from "../automatic-control-storage";
 import { qualifiedDependencies } from "./qualified-dependencies";
 import { inspectArchive, recordArchive } from "./vercel-archive-source";
@@ -207,6 +207,7 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
     const api = vercelPreviewApi(token, teamId);
     const bundle = await readFile(join(process.cwd(), "generated", manager === "pnpm" ? "vercel-pnpm-worker.b64" : "vercel-worker.b64"), "utf8");
+    const productionPnpm = manager === "pnpm" ? productionPnpmVersion(await api("/v3/deployments/" + scope.productionId + "/events?limit=1000&direction=backward").catch(() => undefined)) : undefined;
     if (!bundle.length || bundle.length > 60_000) throw new ApiError("Programme de qualification indisponible.", 503);
     let active = existing?.state === "ready" && existing.commit === scope.commit && existing.lockDigest ? existing : undefined;
     if (active && active.deploymentId !== scope.productionId) {
@@ -233,7 +234,7 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
     }
     await runtimeCache()?.delete(idleKey).catch(() => {});
     let id: string;
-    try { id = await submitProductionBuild(scope, source, bundle, requestId, api, undefined, plan, baseline, true); }
+    try { id = await submitProductionBuild(scope, { ...source, productionPnpm }, bundle, requestId, api, undefined, plan, baseline, true); }
     catch (error) {
       if (error instanceof ApiError && [400, 401, 403, 404, 422, 429].includes(error.status))
         return save(key, run, { ...run, state: "failed", message: error.message });

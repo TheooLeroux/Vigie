@@ -12,11 +12,11 @@ const read = (file: string) => readFileSync(file, "utf8");
 const digest = (content: string) => createHash("sha256").update(content).digest("hex");
 type Versions = Record<string, string>;
 
-export function pnpmVersion(manifest: Record<string, any>, raw: string) {
+export function pnpmVersion(manifest: Record<string, any>, raw: string, observed?: string) {
   const format = /^lockfileVersion:\s*['"]?([\d.]+)['"]?\s*$/m.exec(raw)?.[1];
   const declared = manifest.packageManager?.split("+")[0];
   const version = declared ? /^pnpm@(\d+\.\d+\.\d+)$/.exec(declared)?.[1] :
-    format === "9.0" ? "9.15.9" : format === "6.0" ? "8.15.9" : undefined;
+    observed ?? (format === "9.0" ? "9.15.9" : format === "6.0" ? "8.15.9" : undefined);
   if (!["6.0", "9.0"].includes(format ?? "") || !version || !valid(version) || manifest.workspaces) throw new Error("Gestionnaire pnpm ou verrou autonome à confirmer.");
   return version;
 }
@@ -27,7 +27,7 @@ function pnpm(version: string, args: string[], json = false, audit = false) {
     env: { ...process.env, CI: "true", npm_config_engine_strict: "true", npm_config_manage_package_manager_versions: "false" },
   });
   if (result.error || result.signal || result.status !== 0 && !(audit && result.status === 1))
-    throw new Error("Échec du contrôle pnpm " + args[0]);
+    throw new Error("Échec du contrôle pnpm " + (args[0] === "run" ? args.slice(0, 2).join(" ") : args[0]));
   return json ? JSON.parse(result.stdout) : undefined;
 }
 
@@ -61,7 +61,9 @@ async function main() {
   if ((existsSync("pnpm-workspace.yaml") && digest(read("pnpm-workspace.yaml")) !== process.env.VIGIE_PNPM_WORKSPACE_HASH) || ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lock", "bun.lockb"].some(existsSync))
     throw new Error("Verrou pnpm autonome requis.");
   const original = read("package.json"), raw = read(lock), manifest = JSON.parse(original);
-  const version = pnpmVersion(manifest, raw);
+  if (!manifest.packageManager && existsSync("pnpm-workspace.yaml") && !process.env.VIGIE_PRODUCTION_PNPM)
+    throw new Error("Version de pnpm utilisée en production non confirmée pour cette configuration.");
+  const version = pnpmVersion(manifest, raw, process.env.VIGIE_PRODUCTION_PNPM);
   const frozen = () => pnpm(version, ["install", "--prod=false", "--frozen-lockfile", "--strict-peer-dependencies"]);
   if (process.argv[2] !== "build") { frozen(); return; }
   const starting = inventory(version, manifest);
@@ -71,6 +73,7 @@ async function main() {
   const floor = baseline?.versions ?? starting;
   const plan = await compatibleVersions(manifest, process.versions.node, fetch, {}, {}, {
     migrateNode: false, lockedVersions: floor, screen: items => checkPackageVersions(items),
+    retainLockedDeprecated: new Set(Object.keys(floor)), recoverPrereleaseTag: true,
     platform: { os: process.platform, cpu: process.arch, libc: "glibc" },
   });
   function resolve(selection: Versions) {

@@ -3,6 +3,7 @@ import { archiveTree, inspectArchive } from "./vercel-archive-source";
 import { ApiError } from "../api-error";
 import type { PreviewRun } from "./preview-targets";
 import { projectDatabaseCheck } from "./database-check";
+import { dependencyBuildError } from "./dependency-build-error";
 
 export type PreviewApi = (path: string, method?: "GET" | "POST", body?: unknown) => Promise<any>;
 export type PreviewScope = { teamId: string; projectId: string; productionId: string; commit: string; vigieProjectId?: string };
@@ -64,7 +65,18 @@ export async function confirmedSource(scope: PreviewScope, api: PreviewApi, stat
   return { name: project.name, repoId: git.repoId, ...(staticFramework && { staticFramework }), ...(runtimeProfile && { runtimeProfile }), ...(script !== "build" && { buildScript: script }) };
 }
 
-export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false) {
+export function productionPnpmVersion(events: unknown) {
+  if (!Array.isArray(events)) return;
+  const versions = new Set<string>();
+  for (const event of events) {
+    const line = String(event?.text ?? event?.payload?.text ?? "").trim();
+    const match = /^Done in [\d.]+(?:ms|s|m)(?: \d+s)? using pnpm v(\d+\.\d+\.\d+)$/.exec(line);
+    if (match) versions.add(match[1]);
+  }
+  return versions.size === 1 ? [...versions][0] : undefined;
+}
+
+export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string; productionPnpm?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false) {
   if (plan && (plan.commit !== scope.commit || plan.productionId !== scope.productionId)) throw new ApiError("La production a changé depuis la proposition.", 409);
   const deployment = await api("/v13/deployments?forceNew=1", "POST", {
     target: "production", project: scope.projectId, name: source.name, ...(source.archiveTree ? { deploymentId: scope.productionId } : { gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit } }),
@@ -74,7 +86,7 @@ export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">,
       buildCommand: 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build',
     },
     ...(expectedLock || autoPromote ? { autoAssignCustomDomains: false } : {}),
-    build: { env: { ...(source.archiveTree && { VIGIE_ARCHIVE_TREE: source.archiveTree }), ...(source.workspaceHash && { VIGIE_PNPM_WORKSPACE_HASH: source.workspaceHash }), VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit, ...(source.buildScript && { VIGIE_BUILD_SCRIPT: source.buildScript }),
+    build: { env: { ...(source.archiveTree && { VIGIE_ARCHIVE_TREE: source.archiveTree }), ...(source.workspaceHash && { VIGIE_PNPM_WORKSPACE_HASH: source.workspaceHash }), ...(source.productionPnpm && { VIGIE_PRODUCTION_PNPM: source.productionPnpm }), VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit, ...(source.buildScript && { VIGIE_BUILD_SCRIPT: source.buildScript }),
       ...(expectedLock ? { VIGIE_EXPECTED_NPM_LOCK: expectedLock } : {}),
       ...(baseline ? { VIGIE_NPM_BASELINE: JSON.stringify(baseline) } : {}),
       ...(plan ? { VIGIE_NPM_PLAN: JSON.stringify(plan) } : {}) } },
@@ -100,7 +112,11 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
       (run.archiveTree ? detail.gitSource || detail.meta?.vigieArchiveTree !== run.archiveTree : detail.gitSource?.sha !== run.commit) || detail.meta?.vigieBaseline !== run.productionId || detail.meta?.vigieRequest !== run.requestId ||
       detail.meta?.vigieDependencyMode !== "npm") return failed("Vercel ne confirme pas l’identité de ce déploiement.");
   const next = production ? { ...run, deploymentId: id } : { ...run, previewId: id };
-  if (["CANCELED", "ERROR", "DELETED", "BLOCKED"].includes(detail.readyState)) return { ...next, state: "failed", message: `Construction Vercel arrêtée (${detail.readyState}).` };
+  if (["CANCELED", "ERROR", "DELETED", "BLOCKED"].includes(detail.readyState)) {
+    const events = detail.readyState === "ERROR" ? await api("/v3/deployments/" + id + "/events?limit=1000&direction=backward").catch(() => undefined) : undefined;
+    const message = Array.isArray(events) && dependencyBuildError(events.flatMap(e => String(e?.text ?? e?.payload?.text ?? "").split(/\r?\n/)));
+    return { ...next, state: "failed", message: message || `Construction Vercel arrêtée (${detail.readyState}).` };
+  }
   if (detail.readyState !== "READY") return { ...next, state: "building", message: "Construction en cours sur Vercel." };
   const [project, rows] = await Promise.all([api("/v9/projects/" + scope.projectId), api("/v3/deployments/" + id + "/events?limit=1000&direction=backward")]);
   if (project.id !== scope.projectId || project.accountId !== scope.teamId) return failed("Projet Vercel non confirmé.");
@@ -148,7 +164,12 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
           return failed("La sortie candidate contient des éléments non statiques.");
         const page = await http(url, { redirect: "manual", signal: AbortSignal.timeout(15_000) });
         await page.body?.cancel();
-        if (!page.ok) return failed("Le déploiement statique candidat ne sert pas sa page d’accueil.");
+        if (!page.ok) {
+          const location = page.headers.get("location");
+          if (page.status >= 300 && page.status < 400 && location && /^https:\/\/vercel\.com\/sso-api(?:[?#]|$)/.test(location))
+            return failed("Vercel protège le candidat par authentification. La page d’accueil reste à vérifier avant publication.");
+          return failed(`Le déploiement statique candidat ne sert pas sa page d’accueil (HTTP ${page.status}).`);
+        }
       }
       const before = run.databaseChecks?.find(c => c.phase === "before" && c.scope === currentId)
         ?? (scope.vigieProjectId && await projectDatabaseCheck(scope.vigieProjectId, "before", currentId, http));
