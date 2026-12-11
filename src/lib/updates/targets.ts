@@ -1,3 +1,4 @@
+import { readBrowserHosts } from "./browser-test-storage";
 import { backupRevision, readProjectRepairs } from "./project-repair";
 import { recordedNpmDeployments } from "./npm-release-source";
 import { readStandalonePnpm } from "./standalone-pnpm";
@@ -14,7 +15,7 @@ import { ApiError } from "../http";
 import { githubUpdateToken, repositoryAllowed } from "./github";
 import { readConfiguredUpdateTargets, readUpdateSource } from "./storage";
 import type { UpdateTarget } from "./types";
-import { maintenanceCapability } from "./capabilities";
+import { maintenanceCapability, vercelNodeSuspended } from "./capabilities";
 import { readAutomaticControls } from "../automatic-control-storage";
 import { readProjectRouting } from "../production-routing";
 import type { AutomaticControl } from "../automatic-control-state";
@@ -82,6 +83,7 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
     if (service?.activeDeployments.length === 1 && service.activeDeployments[0].id === deployment &&
       service.activeDeployments[0].status === "SUCCESS") target.npmDeploymentId = deployment;
   }
+  const browserHosts = await readBrowserHosts(vercel.flatMap(v => !v.excluded && v.configured && v.repository && !v.rootDirectory && v.production?.commit ? [{ id: "vercel:"+v.connectionId+":"+v.id, commit:v.production.commit }] : []));
   const standalone = await readStandalonePnpm(vercel.filter(v => !v.excluded && !v.rootDirectory).map(v => ({ id: `vercel:${v.connectionId}:${v.id}`, commit: v.production?.commit })));
   const archives = await archivedSources(vercel.flatMap(v => !v.excluded && v.production && !v.production.commit ? [{ id: `vercel:${v.connectionId}:${v.id}`, deploy: v.production.id }] : []));
   const shared = await sharedLocks([
@@ -120,17 +122,25 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
         ? { member: priorWorkspace.member, manager: priorWorkspace.manager, deployment, commit: q.commit } : undefined;
       const exact = shared.exact.get(target.id);
       const workspace = exact && exact.repository === target.repository && exact.serviceRoot === target.root ? exact : refreshWorkspace;
-      const capability = workspace ? {
+      const observedCapability = workspace ? {
         family: "node" as const, workload: "web" as const, adapter: "node-web" as const, status: "automatic" as const,
         label: "Application en workspace", reason: "Verrou commun et membres qualifiés sur la production active.",
       } : fromNpmArchive && target.url ? {
         family: "node" as const, workload: "web" as const, adapter: "node-web" as const, status: "automatic" as const,
         label: "Application Node", reason: "Dépendances identifiées par le reçu du déploiement Railway actif.",
       } : target.capability || maintenanceCapability(target, target.mode === "wordpress" ? { installation: "wordpress" } : v ? { framework: v.production?.framework || v.framework, runtimes: v.production?.analysis?.status === "observed" && !v.production.analysis.truncated && !v.production.analysis.refreshFailed ? v.production.analysis.runtimes.map(item => item.name) : undefined, commit: v.production?.commit, source: independent ? { ...q, sharedLock: false } : q } : { framework: evidence?.framework, staticSite: evidence?.staticSite, image: r?.image, cron: r?.cronSchedule, commit: evidence?.commit, source: cached?.sourceQualification });
-      const sibling = !workspace && capability.status === "automatic" && suspendedVercelSibling(target, fleet);
+
       const displaced = productionTargetHeld({ routing }, target.provider, target.remoteId);
       const repair = repairs.get(target.id);
-      return { ...target, ...(repair && { sourceBlock: repair }), ...(workspace && { sharedLock: workspace }), ...(archive && { vercelArchive: archive }), ...(independent && { standalonePnpm: independent }), capability, unavailable: project.lifecycle !== "active" ? "Projet archivé." : displaced ? "Ce service ne correspond plus à la destination publique confirmée." : repair ? repair : archiveReason ? archiveReason : capability.status !== "automatic" ? capability.reason : sibling ? `Publication suspendue. La branche déploie aussi ${sibling.name} sur Vercel.` : target.unavailable || (!target.url && capability.adapter !== "node-worker" && capability.adapter !== "railway-image" ? "Renseignez une URL pour vérifier le site après publication." : !target.configured ? "Configurez l’accès de mise à jour une première fois." : target.mode === "git" ? !target.branch && !fromNpmArchive && !workspace ? "Synchronisez l’hébergement pour identifier la branche de production." : !(target.provider === "vercel" && capability.adapter === "node-static") && (!repositoryAllowed(target.repository!) || !githubUpdateToken(target.repository!)) ? "Autorisez ce dépôt dans les accès de mise à jour GitHub." : null : target.mode === "archive" && !configured.has(target.id) ? "Ajoutez les sources du projet une première fois." : null) };
+      const browserValidation = browserHosts.has(target.id) && v?.production?.commit && !archive && !workspace && !independent &&
+        (observedCapability.status === "automatic" || observedCapability.reason === vercelNodeSuspended) &&
+        observedCapability.family === "node" ? { commit:v.production.commit, deployment:v.production.id } : undefined;
+      const capability = browserValidation && observedCapability.reason === vercelNodeSuspended ? {
+        ...observedCapability, adapter:"node-web" as const, status:"automatic" as const,
+        reason:"Les tests navigateur s’exécutent en environnement isolé avant la publication des dépendances sur Vercel.",
+      } : observedCapability;
+      const sibling = !workspace && capability.status === "automatic" && suspendedVercelSibling(target, fleet);
+      return { ...target, ...(browserValidation && { browserValidation }), ...(repair && { sourceBlock: repair }), ...(workspace && { sharedLock: workspace }), ...(archive && { vercelArchive: archive }), ...(independent && { standalonePnpm: independent }), capability, unavailable: project.lifecycle !== "active" ? "Projet archivé." : displaced ? "Ce service ne correspond plus à la destination publique confirmée." : repair ? repair : archiveReason ? archiveReason : capability.status !== "automatic" ? capability.reason : sibling ? `Publication suspendue. La branche déploie aussi ${sibling.name} sur Vercel.` : target.unavailable || (!target.url && capability.adapter !== "node-worker" && capability.adapter !== "railway-image" ? "Renseignez une URL pour vérifier le site après publication." : !target.configured ? "Configurez l’accès de mise à jour une première fois." : target.mode === "git" ? !target.branch && !fromNpmArchive && !workspace ? "Synchronisez l’hébergement pour identifier la branche de production." : !browserValidation && !(target.provider === "vercel" && capability.adapter === "node-static") && (!repositoryAllowed(target.repository!) || !githubUpdateToken(target.repository!)) ? "Autorisez ce dépôt dans les accès de mise à jour GitHub." : null : target.mode === "archive" && !configured.has(target.id) ? "Ajoutez les sources du projet une première fois." : null) };
     });
   }
   return { ids: targets.map(target => target.id), targets, qualify };
