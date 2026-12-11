@@ -10,6 +10,7 @@ const diagnostics = [
   /^La construction de l’application a dépassé cinq minutes\.$/,
   /^Le contrôle TypeScript a dépassé le délai de dix minutes\.$/,
   /^Installation des navigateurs Playwright impossible sur le constructeur\.$/,
+  /^Ce candidat diffère de la version validée par les tests navigateur isolés\.$/,
   /^Le constructeur ne fournit pas les bibliothèques système requises par Playwright\.$/,
   /^Rapport d’audit pnpm incomplet\.$/,
   /^Conflit npm sans contrainte de pair vérifiable\.$/,

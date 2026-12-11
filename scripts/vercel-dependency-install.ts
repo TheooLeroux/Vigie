@@ -184,6 +184,8 @@ function externallyTested(file: string, cwd: string) {
 
 function applicationBuild(manifest: State["manifest"], cwd: string, file: string) {
   const alreadyTested = externallyTested(file,cwd);
+  if (!alreadyTested && process.env.VIGIE_BROWSER_TEST_PROOF && invokesPlaywright(manifest.scripts || {}))
+    throw new Error("Ce candidat diffère de la version validée par les tests navigateur isolés.");
   if (process.env.VIGIE_BUILD_SCRIPT && !manifest.scripts?.[process.env.VIGIE_BUILD_SCRIPT]) throw new Error("Script de production absent du manifeste.");
   if (!alreadyTested && invokesPlaywright(manifest.scripts || {}) && existsSync(join(cwd, "node_modules/playwright/cli.js"))) {
     const install = spawnSync(process.execPath, ["node_modules/playwright/cli.js", "install"], {
