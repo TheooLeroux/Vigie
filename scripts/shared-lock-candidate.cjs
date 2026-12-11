@@ -19,7 +19,11 @@ function main(profile, {source = "/source", output = "/out", spawn = spawnSync} 
     const pnpm = manager === "pnpm";
     const run = spawn(pnpm ? "npx" : "npm", pnpm ? ["--yes","--package=pnpm@" + profile.pnpm,"--","pnpm",...args] : args,
       { cwd, stdio: "inherit", timeout: 420000, env: { ...process.env, CI: "true", HUSKY: "0", npm_config_engine_strict: "true" } });
-    if (run.error || run.status !== 0) throw new Error("Échec du contrôle " + manager + " " + args[0]);
+    if (run.error || run.status !== 0) {
+      const step = args[0] === "run" ? args.slice(0, 2).join(" ") : args[0] === "--filter" ? "update" : args[0];
+      console.warn("VIGIE_WORKSPACE_STEP " + manager + " " + step);
+      throw new Error("Échec du contrôle " + manager + " " + step);
+    }
   }
   const lockfile = value => JSON.stringify([value.manifest,value.lock]);
   function attempt(base, selected) {
