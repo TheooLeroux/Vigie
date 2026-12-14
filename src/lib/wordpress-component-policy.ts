@@ -1,4 +1,5 @@
 export type WordPressUpdateOrigin = "wordpress.org" | "external" | "unknown";
+export const unconfirmedThemeOffer = "Aucune mise à jour officielle confirmée pour ce thème.";
 
 // A directory name alone never establishes the identity of a private package.
 export function wordPressUpdateOrigin(uri: string | null | undefined, slug: string, kind: "plugin" | "theme"): WordPressUpdateOrigin {
