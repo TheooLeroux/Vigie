@@ -13,7 +13,8 @@ export type DeprecatedPackage = { name: string; version: string; kind: "direct" 
 export type SecurityCoverageDetails = {
   deprecatedPackages?: DeprecatedPackage[];
   reproducedLock?: { digest: string; entries: number; publicationAudit?: import("./vercel-npm-audit").VercelNpmAudit };
-  vercelBuild?: { manager: "npm" | "pnpm"; node: string; instances: number; publicationAudit?: import("./vercel-npm-audit").VercelNpmAudit };
+  vercelBuild?: { manager: "npm" | "pnpm"; node: string; instances: number; lockDigest?: string; publicationAudit?: import("./vercel-npm-audit").VercelNpmAudit };
+  directVersions?: Record<string, string>;
   functionAudit?: { versions: number; sharedOnly: number };
   functionPackages?: import("./updates/vercel-function-packages").FunctionPackages[];
   scope: "dependencies" | "wordpress" | "image" | "sources";

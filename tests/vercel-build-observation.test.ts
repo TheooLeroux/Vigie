@@ -28,6 +28,7 @@ test("Inventaire Vercel lié au dernier build validé, sans fragments issus des 
     return [];
   });
   assert.equal(report?.securityCoverage?.vercelBuild?.instances, 2);
+  assert.equal(report?.securityCoverage?.vercelBuild?.lockDigest, lock);
   assert.equal(report?.checks[0].status, "passed");
   assert.equal(await observeInstalledBuild(log, expected, "c".repeat(64), ""), undefined);
   assert.throws(() => readInstalledBuildLog([...early, ...final], expected, "production"));

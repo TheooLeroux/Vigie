@@ -66,6 +66,7 @@ export type WordPressManualUpdate = { package: string; version: string; target?:
 export type ManagedNode = { provider: "vercel"; version: string; latestLts: string; branchLatest?: string; migrationAvailable?: boolean; updatePending: boolean; securityUpdate: boolean | null; checkedAt: string };
 export type UpdateResult = {
   preflightOnly?: true;
+  catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number };
   stopPhase?: "before" | "after";
   assessment?: { changes: string[]; limitation?: string; sourceCommit?: string };
   targetId: string;

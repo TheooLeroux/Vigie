@@ -199,7 +199,7 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
       if (!lock.changes) throw new ApiError("Une mise à jour utilise déjà ces sources. Son suivi reste disponible sur le projet concerné.", 409);
     }
     if (!options.assessment) await log("live", "updates.started", "Mise à jour du projet demandée.", input.projectId);
-    else if (options.requestId) await log("live", "updates.assessment_started", "Bilan demandé sans installation pour " + targets.map(t => t.name).join(", ") + ".", input.projectId);
+    else if (options.requestId && targets.length) await log("live", "updates.assessment_started", "Bilan demandé sans installation pour " + targets.map(t => t.name).join(", ") + ".", input.projectId);
     return { run: candidate, created: true };
   });
   if (created && run.stage === "queued") {

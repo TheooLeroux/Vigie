@@ -256,7 +256,9 @@ export async function hostedDependencyPreflight(key: Key, assessment = false) {
       ? (await readStandalonePnpm([{ id: service.id, commit: scope.commit }])).get(service.id) : undefined);
     const source = { ...await confirmedSource(scope, api, staticFramework, web, archive?.tree), workspaceHash: standaloneBuildHash(standalone, scope.commit, manager) };
     if (renewedMixed && source.runtimeProfile !== previous.runtimeProfile) throw new ApiError("Les fonctions Vercel ont changé depuis le reçu de production.", 409);
-    return { scope, source, framework: staticFramework || framework, manager, staticFramework, hostedRoutes: staticSite?.hostedRoutes, ...(previous && { published: previous }) };
+    const release = remote.production?.nodeRelease?.latestVersion;
+    const catalogNode = release && /^\d+\.\d+\.\d+$/.test(release) && remote.production?.nodeBranch === release.split(".")[0] + ".x" ? release : undefined;
+    return { scope, source, framework: staticFramework || framework, manager, staticFramework, hostedRoutes: staticSite?.hostedRoutes, ...(catalogNode && { catalogNode }), ...(previous && { published: previous }) };
   });
 }
 

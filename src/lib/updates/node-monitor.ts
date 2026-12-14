@@ -2,7 +2,9 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { sharedWorkspaceFinding } from "../vercel-security-scope";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gt, valid } from "semver";
+import { gt, valid, validRange, satisfies } from "semver";
+import { parse } from "yaml";
+import { pnpmImporterCovers } from "./workspace-monitor";
 import { ApiError } from "../http";
 import { githubRequest, githubUpdateToken, GitHubAccessError } from "./github";
 import { scanNodeSources, securityCheck } from "./security";
@@ -18,6 +20,31 @@ import type { SecurityCoverageDetails } from "../automatic-control-state";
 import { npmLockReport } from "./npm-maintenance";
 
 const locks = ["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"];
+// A transitive package with the same name is not evidence of the direct
+// version. Keep the mapping only when the entire root can be reconstructed.
+export function directInventory(manifest: Record<string, any>, lock: string, raw: string,
+  npm: Record<string, string>, inventory: {name: string; version: string}[]) {
+  const sections = ["dependencies", "devDependencies", "optionalDependencies"];
+  const versions: Record<string, string> = Object.create(null);
+  const pairs = new Set(inventory.map(p => p.name + "@" + p.version));
+  try {
+    const pnpm = lock === "pnpm-lock.yaml";
+    if (!pnpm && !["npm-shrinkwrap.json", "package-lock.json"].includes(lock)) return;
+    const root = pnpm ? parse(raw, { maxAliasCount: 50, uniqueKeys: true })?.importers?.["."] : JSON.parse(raw)?.packages?.[""];
+    if (!root || pnpm && !pnpmImporterCovers(root, manifest)) return;
+    for (const section of sections) for (const [name, range] of Object.entries(manifest[section] || {})) {
+      if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name) || Object.hasOwn(Object.prototype, name) ||
+          typeof range !== "string" || !validRange(range)) return;
+      const entry = root[section]?.[name];
+      if (!pnpm && entry !== range) return;
+      const version = pnpm ? (entry?.version ?? entry)?.split("(")[0] : npm[name];
+      if (typeof version !== "string" || !valid(version) || !satisfies(version, range) || !pairs.has(name + "@" + version) ||
+          versions[name] && versions[name] !== version) return;
+      versions[name] = version;
+    }
+    if (Object.keys(versions).length) return versions;
+  } catch { /* An unsupported lock still has a separate full inventory. */ }
+}
 export async function scanCurrentNode(target: UpdateTarget, commit: string | null, dependencies = { github: githubRequest, scan: scanNodeSources, latest: latestPackageVersion }, observeNpmLock?: (lock: string) => void) {
   if (target.mode !== "git" || !target.repository) throw new CoverageLimit(target.unavailable?.startsWith("Image externe") ? "Image externe : l’analyse des dépendances npm ne couvre pas ce service. Un contrôle de l’image est nécessaire." : "Les sources de ce service ne sont pas reliées à un dépôt GitHub identifiable. L’analyse complète des dépendances est indisponible.");
   // Provider-bound read-only monitoring is independent of permission to publish
@@ -114,18 +141,19 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
     const names = [...new Set(["dependencies", "devDependencies", "optionalDependencies"].flatMap(section => Object.keys(manifest[section] || {})))];
     if (names.length > 250) throw new ApiError("Trop de dépendances directes pour ce contrôle.");
     const { direct, deprecated } = npmLockReport(manifest, npmLock, lockVersions);
+    const directVersions = directInventory(manifest, lock, lockBytes.toString("utf8"), direct, lockVersions);
     const deadline = AbortSignal.timeout(60_000);
     const transport: typeof fetch = (input, options) => fetch(input, { ...options, signal: AbortSignal.any([deadline, ...(options?.signal ? [options.signal] : [])]) });
     const updates = await withPlanningSession(() => mapConcurrent(names, 6, async name => {
       const installed = [...new Set(packages.filter(item => item.name === name && valid(item.version) &&
-        (!direct[name] || item.version === direct[name])).map(item => item.version!))];
+        (!(directVersions ?? direct)[name] || item.version === (directVersions ?? direct)[name])).map(item => item.version!))];
       if (!installed.length) { warnings.push(`${name} : version installée non identifiée.`); return []; }
       try {
         const latest = await dependencies.latest(name, transport);
         return installed.filter(version => gt(latest, version)).map(version => `${target.name} · ${name} ${version} → ${latest} : version stable disponible, compatibilité à valider.`);
       } catch (error) {
         if (error instanceof DeprecatedLatest && !deprecated.some(item => item.name === name && item.version === error.version && item.kind === "direct")) {
-          deprecated.push({ name, version: error.version, kind: direct[name] === error.version ? "direct" : "latest" });
+          deprecated.push({ name, version: error.version, kind: (directVersions ?? direct)[name] === error.version ? "direct" : "latest" });
         }
         warnings.push(error instanceof DeprecatedLatest
           ? `${name} · Dernière version npm ${error.version} déclarée obsolète. Vérifier le remplacement du paquet.`
@@ -134,6 +162,7 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
       }
     }));
     const securityCoverage: SecurityCoverageDetails = { scope: "dependencies", packages: packages.length, limitations: [], lockVersions };
+    if (directVersions) securityCoverage.directVersions = directVersions;
     if (deprecated.length) securityCoverage.deprecatedPackages = deprecated.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
     return { sourceQualification, checks: [securityCheck("OSV", "before", target.root || "racine", findings.map(finding => ({ ...finding, scope: target.root, usage: npmDependencyUsage(npmLock, finding.package, finding.version) })))], updates: updates.flat(), warnings, securityCoverage };
   } finally { await rm(folder, { recursive: true, force: true }); }
