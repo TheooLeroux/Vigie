@@ -95,22 +95,34 @@ export function assessmentCounts(runs: Evidence[], since?: string) {
 
 function guidance(item: Activity) {
   const reason = item.detail;
+  if (/HTTP 503/i.test(reason) && /WordPress|wp-cli|agent PHP/i.test(reason))
+    return ["Disponibilité WordPress", "Vérifier le dernier signal de l’agent et les ressources PHP. Respecter le délai de reprise indiqué par l’hébergeur."];
+  if (/process_limit/i.test(reason))
+    return ["Agent WordPress", "Vérifier la limite de processus PHP et les tâches qui se chevauchent avant de relancer."];
+  if (/GitHub Actions|aucun résultat actuel confirmé/i.test(reason))
+    return ["Exécuteur de bilan", "Vérifier le démarrage du workflow GitHub Actions, puis la dernière étape terminée avant de relancer."];
   if (/HTTP (?:429|50[234])|limite temporairement/.test(reason))
     return ["Service externe", "Vérifier la prochaine collecte et le délai demandé par le serveur."];
   if (/command_failed|process_limit|agent WordPress|sauvegarde WordPress/i.test(reason))
     return ["Agent WordPress", "Contrôler la tâche PHP, les ressources et les journaux de l’agent avant une nouvelle installation."];
   if (/Tailscale · (connexion|état|instance|version du client|identité|le service)/i.test(reason))
     return ["Sonde Railway", "Vérifier la connexion et la version du client Tailscale sur le déploiement actif avant de réessayer."];
-  if (/aucun parent stable compatible|aucune version parente|aucune version admissible|aucun ensemble de versions stables/i.test(reason))
+  if (/pnpm|types Node|Runtime Node|contrainte.*Node|Vercel construit le candidat avec Node/i.test(reason))
+    return ["Environnement Node", "Comparer Node et le gestionnaire de paquets du constructeur avec les versions requises dans le dépôt."];
+  if (/préparation interrompue|préparation arrêtée|aucun parent stable compatible|aucune version parente|aucune version admissible|aucun ensemble de versions stables/i.test(reason))
     return ["Dépendances", "Examiner la dépendance parente et les contraintes de version avant un nouvel essai."];
+  if (/étape docker|test Docker/i.test(reason))
+    return ["Exécuteur de bilan", "Contrôler le démarrage de Docker et la première commande en échec dans GitHub Actions."];
   if (/Tailscale|registre|Docker|Image · HTTP 403/i.test(reason))
     return ["Accès externe", "Vérifier l’étape refusée depuis le serveur de bilan. Conserver la version active."];
   if (/déploiement a changé|périmé|a expiré|observation .*expirée/i.test(reason))
     return ["Collecte Vigie", "Actualiser le relevé de production avant de relancer."];
-  if (/constructeur|configuration|NIXPACKS|Vercel construit|commande de construction/i.test(reason))
+  if (/constructeur|configuration|routage|commande de build|production statique|NIXPACKS|Vercel construit|commande de construction/i.test(reason))
     return ["Configuration", "Comparer la configuration effective et celle du prochain déploiement."];
   if (item.action === "updates.source.failed")
     return ["Sources du site", "Vérifier la correction sur la révision concernée avant publication."];
+  if (item.action === "updates.vercel.failed" || /Construction Vercel arrêtée/.test(reason))
+    return ["Publication Vercel", "Retrouver la première erreur dans le journal du candidat et vérifier la production active avant une nouvelle publication."];
   if (item.action.startsWith("hosting."))
     return ["Surveillance", "Vérifier le dernier relevé du service et l’accès à l’hébergeur."];
   return ["À diagnostiquer", "Consulter les contrôles du service dans sa fiche avant toute relance."];
@@ -130,8 +142,38 @@ function recoveredRead(failed: Evidence, history: Evidence[]) {
   if (next) return { at: next.updatedAt, checkpoint: failure.checkpoint };
 }
 
-type IncidentRow = { data: string; detail: string; recovery: string | null };
-export function incidentGroups(rows: IncidentRow[], runs: Evidence[], now: number) {
+export type IncidentRow = { legacyTarget?: string; publicationAt?: string; data: string; detail: string; recovery: string | null };
+type Occurrence = { failure: number; recovery?: number };
+function periodMetrics(timelines: Map<string, Occurrence[]>, now: number, deferrals: string[], days: number) {
+  const start = now - days * 86_400_000;
+  const within = (t: number) => t >= start && t <= now;
+  let groups = 0, repeated = 0, recovered = 0, relapsed = 0, elapsed = 0, recoveries = 0;
+  for (const history of timelines.values()) {
+    const events = history.filter(e => within(e.failure));
+    if (!events.length) continue;
+    groups++;
+    if (events.length > 1) repeated++;
+    // Newest first. Count only the last failure before each recovery.
+    let relapse = false, resolved = false;
+    for (const [i, event] of events.entries()) {
+      if (!event.recovery || event.recovery < event.failure || event.recovery > now) continue;
+      if (i && event.recovery >= events[i-1].failure) continue;
+      if (i) relapse = true;
+      resolved = true;
+      recoveries++;
+      elapsed += event.recovery - event.failure;
+    }
+    if (resolved) recovered++;
+    if (relapse) relapsed++;
+  }
+  return { days, groups, repeated, recovered, relapsed, recoveries,
+    meanMinutes: recoveries ? Math.round(elapsed / recoveries / 60000) : null,
+    deferred: deferrals.filter(t => within(Date.parse(t))).length };
+}
+export type IncidentPeriod = ReturnType<typeof periodMetrics>;
+
+export function incidentReport(rows: IncidentRow[], runs: Evidence[], now: number, deferrals?: string[]) {
+  const timelines = new Map<string, Occurrence[]>();
   const groups = new Map<string, Activity>();
   const byProject = new Map<string, Evidence[]>();
   for (const run of runs) {
@@ -149,16 +191,11 @@ export function incidentGroups(rows: IncidentRow[], runs: Evidence[], now: numbe
     const failed = (assessment || item.action === "updates.failed") && history.find(r =>
       r.projectId === item.projectId && (r.purpose === "assessment") === assessment &&
       r.stage !== "completed" && r.createdAt <= item.createdAt && r.updatedAt >= item.createdAt && r.message === raw.detail);
-    const scope = failed ? failed.targets.slice().sort() : [item.targetId];
+    const scope = failed ? failed.targets.slice().sort() : [item.targetId || row.legacyTarget];
     // Do not collapse different causes behind the same sanitized fallback.
     const cause = raw.detail.replace(/ après \d+ s\./g, ".").replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, "…");
     const key = JSON.stringify([item.projectId, item.action, scope, cause]);
     const prior = groups.get(key)?.incident;
-    if (prior) {
-      prior.count++;
-      prior.firstAt = item.createdAt;
-      continue;
-    }
     const retry = failed && history.find(r => r.projectId === item.projectId && r.stage === "completed" &&
       (r.purpose === "assessment") === assessment && r.createdAt > failed.updatedAt && hasResults(r) &&
       r.targets.length === failed.targets.length && r.targets.every(id => failed.targets.includes(id)) &&
@@ -167,11 +204,24 @@ export function incidentGroups(rows: IncidentRow[], runs: Evidence[], now: numbe
       r.projectId === item.projectId && r.purpose !== "assessment" && r.createdAt > item.createdAt &&
       r.results.some(result => result.id === item.targetId && result.stage === "completed" && result.published));
     const read = failed && assessment ? recoveredRead(failed, history) : undefined;
-    const recoveredAt = row.recovery || read?.at || (retry && retry.updatedAt) || (sourceRetry && sourceRetry.updatedAt) || undefined;
+    const recoveredAt = row.publicationAt || row.recovery || read?.at || (retry && retry.updatedAt) || (sourceRetry && sourceRetry.updatedAt) || undefined;
+    if (deferrals) {
+      const timeline = timelines.get(key) || [];
+      timeline.push({ failure: Date.parse(item.createdAt), recovery: recoveredAt ? Date.parse(recoveredAt) : undefined });
+      timelines.set(key, timeline);
+    }
+    if (prior) {
+      prior.count++;
+      prior.firstAt = item.createdAt;
+      continue;
+    }
     const [origin, advice] = guidance(item);
     const delayed = monitoring && !recoveredAt && now - Date.parse(item.createdAt) >= 60 * 60_000;
-    const state = recoveredAt ? "recovered" : monitoring || failed || item.targetId ? "open" : "unverified";
-    groups.set(key, { ...item, incident: { origin, advice, state, firstAt: item.createdAt, count: 1, recoveredAt, recoveredRead: read?.checkpoint, delayed } });
+    const state = recoveredAt ? "recovered" : monitoring || failed || item.targetId || row.legacyTarget ? "open" : "unverified";
+    groups.set(key, { ...item, incident: { origin, advice, state, firstAt: item.createdAt, count: 1, recoveredAt, verifiedPublication: row.publicationAt ? true : undefined, recoveredRead: read?.checkpoint, delayed } });
   }
-  return [...groups.values()].sort((a,b) => Number(a.incident!.state === "recovered") - Number(b.incident!.state === "recovered"));
+  return {
+    groups: [...groups.values()].sort((a,b) => Number(a.incident!.state === "recovered") - Number(b.incident!.state === "recovered")),
+    periods: deferrals && [7, 30].map(days => periodMetrics(timelines, now, deferrals, days)),
+  };
 }

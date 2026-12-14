@@ -172,6 +172,35 @@ test("Bilan durable : un résultat sans preuve de candidate ne devient pas une m
   assert.equal((await (await updateStorage()).prepare("SELECT scope FROM update_locks WHERE run_id=?").all(run.id)).length, 0);
 });
 
+test("Deux lancements du planificateur comptent un seul report et une relance forcée reste possible", async () => {
+  const { project } = await fixture();
+  const sha = process.env.GITHUB_SHA;
+  process.env.GITHUB_SHA = "e".repeat(40);
+  try {
+    const plan = (retryAssessment = false) => startProjectUpdate({projectId:project.id},noRefresh,{assessment:true,retryAssessment});
+    const seed = await plan();
+    const db = await updateStorage();
+    await db.prepare("DELETE FROM update_locks WHERE run_id=?").run(seed.id);
+    await db.prepare("DELETE FROM update_runs WHERE id=?").run(seed.id);
+    const latest = randomUUID();
+    for (const [hours,id] of [[24,latest],[48,randomUUID()]] as const) {
+      const time = new Date(Date.now() - hours * 3600000).toISOString();
+      const run = {...seed,id,createdAt:time,updatedAt:time,stage:"failed",
+        results:seed.targets.map(t=>({targetId:t.id,stage:"failed",message:"ERR_PNPM_UNSUPPORTED_ENGINE"}))};
+      await db.prepare("INSERT INTO update_runs(id,project_id,stage,data) VALUES(?,?,?,?)").run(id,project.id,run.stage,JSON.stringify(run));
+    }
+    assert.equal((await plan()).id,latest);
+    assert.equal((await plan()).id,latest);
+    const page = await activityPage({projectId:project.id,view:"incidents"},"live");
+    assert.deepEqual(page.periods?.map(x=>x.deferred),[1,1]);
+    assert.equal((await activityPage({projectId:project.id,kind:"Bilans automatiques"},"live")).total,0);
+    assert.equal((await plan(true)).stage,"queued");
+  } finally {
+    if (sha === undefined) delete process.env.GITHUB_SHA;
+    else process.env.GITHUB_SHA = sha;
+  }
+});
+
 test("Journal des bilans : seules les nouvelles propositions produisent une entrée", async () => {
   const { project } = await fixture();
   const db = await updateStorage();

@@ -1,4 +1,5 @@
-import { incidentGroups, incidentEvidence, assessmentCounts } from "./incident-history";
+import { incidentReport, incidentEvidence, assessmentCounts } from "./incident-history";
+import { recoverLegacyIncidents } from "./incident-receipts";
 import { ApiError } from "./http";
 import { z } from "zod";
 import { activityDetail, database, readActivity, requireProject, visibleActivity } from "./db";
@@ -158,13 +159,21 @@ export async function activityPage(raw: unknown, workspace: Workspace) {
              WHERE ok.workspace=activity.workspace AND ok.project_id=activity.project_id
                AND json_extract(ok.data,'$.targetId')=json_extract(activity.data,'$.targetId')
                AND json_extract(ok.data,'$.createdAt')>json_extract(activity.data,'$.createdAt')
+               AND json_extract(ok.data,'$.detail') <> 'Verrou identique à la production. Aucune publication nécessaire.'
                AND json_extract(ok.data,'$.action')=CASE WHEN json_extract(activity.data,'$.action')='vercel.preview.failed'
                  THEN 'vercel.preview.ready' ELSE 'updates.vercel.ready' END)
         END AS recovery FROM activity WHERE ${clause} ORDER BY ${createdAt} DESC,id DESC`)
-        .all(...args) as Promise<Parameters<typeof incidentGroups>[0]>,
+        .all(...args) as Promise<Parameters<typeof incidentReport>[0]>,
       incidentEvidence(workspace, filters.projectId),
     ]);
-    const groups = incidentGroups(rows, runs, Date.parse(seenAt));
+    if (workspace === "live") await recoverLegacyIncidents(rows, filters.projectId);
+    const showPeriods = workspace === "live" && !filters.since && !filters.query && !filters.kind && !filters.incidentState;
+    const deferrals = showPeriods ? await database().prepare(`SELECT json_extract(data,'$.createdAt') AS created_at FROM activity
+      WHERE workspace='live' AND json_extract(data,'$.action')='updates.assessment_deferred'
+      AND json_extract(data,'$.createdAt')>=? ${filters.projectId ? "AND project_id=?" : ""}`).all(
+        new Date(Date.parse(seenAt) - 30 * 86_400_000).toISOString(), ...(filters.projectId ? [filters.projectId] : []),
+      ) as {created_at:string}[] : undefined;
+    const { groups, periods } = incidentReport(rows, runs, Date.parse(seenAt), deferrals?.map(row => row.created_at));
     const selected = !filters.incidentState ? groups : groups.filter(({ incident }) =>
       filters.incidentState === "delayed" ? incident?.delayed : incident?.state === filters.incidentState);
     const total = selected.length;
@@ -176,7 +185,7 @@ export async function activityPage(raw: unknown, workspace: Workspace) {
     }
     const assessments = workspace === "live" && !filters.query && !filters.kind && !filters.incidentState
       ? assessmentCounts(runs, filters.since ? args.at(-1) : undefined) : undefined;
-    return { items: selected.slice(page * pageSize, (page + 1) * pageSize), total, page, pageSize, seenAt, counts, assessments };
+    return { items: selected.slice(page * pageSize, (page + 1) * pageSize), total, page, pageSize, seenAt, counts, assessments, periods };
   }
   const entryKey = filters.view === "focus" ? incidentEntryKey() : filters.view === "complete" ? collectionKey : null;
   const db = database();

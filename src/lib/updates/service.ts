@@ -27,7 +27,7 @@ import { railpackImageIdentity } from "./railpack-image-report";
 import { projectRailpackReports } from "./railpack-image-control";
 import { assessmentHasNoTarget, noAssessmentTargetMessage, failedWordPressInspections } from "./assessment";
 import type { ProjectObservationDetail } from "../types";
-import { deferRepeatedAssessment, assessmentInputsChanged } from "./assessment-retry";
+import { changedBlockedSource, deferRepeatedAssessment, assessmentInputsChanged } from "./assessment-retry";
 import { reviewKind } from "./review-eligibility";
 
 function eligibleForAssessment(detail: ProjectObservationDetail, targets: UpdateState["targets"]) {
@@ -132,7 +132,7 @@ export async function startFullProjectUpdate(raw: unknown) {
 }
 
 const startSchema = z.object({ projectId: z.string().uuid(), targetIds: z.array(z.string().max(300)).min(1).max(30).optional() });
-export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate, options: { assessment?: boolean; retryAssessment?: boolean; requestId?: string } = {}) {
+export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate, options: { assessment?: boolean; retryAssessment?: boolean; requestId?: string; replacement?: { runId: string; identity: string } } = {}) {
   const input = startSchema.parse(raw);
   if (!options.assessment && !updatesEnabled()) throw new ApiError("Le service de mise à jour n’est pas encore activé.", 503);
   await refreshProjectHosting(input.projectId);
@@ -162,7 +162,7 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
     if (/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA ?? "")) candidate.assessmentEngine = process.env.GITHUB_SHA;
     const reviewOnlyIds = targets.filter(t => reviews.some(review => review.id === t.id)).map(t => t.id);
     if (reviewOnlyIds.length) candidate.reviewOnlyIds = reviewOnlyIds;
-    if (options.requestId) candidate.assessmentOrigin = "manual";
+    if (options.requestId && !options.replacement) candidate.assessmentOrigin = "manual";
     else candidate.actor = { name: "Bilan quotidien Vigie", email: "" };
     candidate.message = options.requestId ? "Bilan demandé, sans installation." : "Recherche quotidienne de versions stables, sans installation.";
     if (targets.length) {
@@ -175,10 +175,14 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
       candidate.stage = "completed";
       candidate.message = noAssessmentTargetMessage;
     }
+    if (options.replacement && (targets.length !== 1 || reviewOnlyIds.length ||
+        candidate.assessmentSources?.[targets[0].id] !== options.replacement.identity))
+      throw new ApiError("Le relevé Vercel a encore changé.", 409);
   }
   const { run, created } = await transaction(async () => {
     if (isPostgres()) await db.prepare("SELECT id FROM projects WHERE id=? FOR UPDATE").get(input.projectId);
-    if ((await requireProject(input.projectId, "live")).lifecycle !== "active") throw new ApiError("Projet archivé.", 409);
+    const project = await requireProject(input.projectId, "live");
+    if (project.lifecycle !== "active") throw new ApiError("Projet archivé.", 409);
     const rows = await db.prepare("SELECT data FROM update_runs WHERE project_id=?").all(input.projectId) as { data: string }[];
     const recorded = rows.map(row => JSON.parse(row.data) as UpdateRun);
     const replay = options.requestId && recorded.find(run => run.requestId === options.requestId);
@@ -186,7 +190,13 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
       throw new ApiError("Cette demande correspond à un autre type d’opération.", 409);
     if (replay && !options.assessment && (replay.targets.length !== targets.length || targets.some(t => !replay.targets.some(old => old.id === t.id))))
       throw new ApiError("Cette demande correspond à une autre sélection.", 409);
+    if (replay && options.replacement) throw new ApiError("Ce bilan a déjà été repris.", 409);
     if (replay) return { run: replay, created: false };
+    if (options.replacement) {
+      const latest = recorded.slice().sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
+      if (!options.assessment || latest?.id !== options.replacement.runId || latest.purpose !== "assessment" || latest.stage !== "failed")
+        throw new ApiError("Un autre traitement a remplacé le bilan interrompu.", 409);
+    }
     const existing = recorded.find(run => activeUpdateStages.includes(run.stage));
     if (existing && options.requestId && existing.requestId !== options.requestId)
       throw new ApiError(existing.purpose ? "Un bilan préalable est en cours." : "Une mise à jour est déjà en cours.", 409);
@@ -195,11 +205,18 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
     if (options.assessment && !options.requestId) {
       const history = recorded.filter(run => run.purpose === "assessment" && run.assessmentOrigin !== "maintenance")
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-      if (!options.retryAssessment && deferRepeatedAssessment(candidate, history)) return { run: history[0], created: false };
       const today = history.find(run => run.createdAt.slice(0, 10) === now.slice(0, 10));
+      if (!today && !options.retryAssessment && deferRepeatedAssessment(candidate, history)) {
+        // A replay of today's planner must not inflate the number of skipped builds.
+        const id = "assessment-deferred:" + project.id + ":" + now.slice(0,10);
+        await db.prepare("INSERT INTO activity(id,workspace,project_id,data) VALUES(?,'live',?,?) ON CONFLICT(id) DO NOTHING")
+          .run(id, project.id, JSON.stringify({ id, projectId: project.id, projectName: project.name, createdAt: now,
+            action: "updates.assessment_deferred", detail: "Bilan reporté après deux échecs identiques sur les mêmes sources." }));
+        return { run: history[0], created: false };
+      }
       if (today) {
         const canRetry = today.stage === "failed" || (assessmentHasNoTarget(today) && targets.length > 0);
-        const changed = canRetry && assessmentInputsChanged(today, candidate);
+        const changed = (canRetry && assessmentInputsChanged(today, candidate)) || changedBlockedSource(today, candidate);
         if (!changed && (!options.retryAssessment || !canRetry)) return { run: today, created: false };
       }
     }
