@@ -122,9 +122,9 @@ export async function startFullProjectUpdate(raw: unknown) {
   const results = await Promise.allSettled(launches);
   const names = hosted.map(t => t.name);
   if (regular.length) names.push(state.targets.filter(t => regular.includes(t.id)).map(t => t.name).join(", "));
-  return { accepted: names.filter((_,i) => results[i].status === "fulfilled"),
+  return { ...(targetIds && { accepted: names.filter((_,i) => results[i].status === "fulfilled") }),
     errors: results.flatMap((result,i) => result.status === "rejected" ?
-      [names[i] + " · " + (result.reason instanceof ApiError ? result.reason.message : "Le lancement reste à vérifier.")] : []) };
+      [(targetIds ? names[i] + " · " : "") + (result.reason instanceof ApiError ? result.reason.message : "Le lancement d’un service reste à vérifier.")] : []) };
 }
 
 const startSchema = z.object({ projectId: z.string().uuid(), targetIds: z.array(z.string().max(300)).min(1).max(30).optional() });

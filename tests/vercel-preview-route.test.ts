@@ -49,6 +49,8 @@ test("Le tableau lance une seule mise à jour en production et retrouve le résu
     assert.equal(launched.status, 202);
     assert.deepEqual(await launched.json(), {errors: []});
     assert.deepEqual(await (await call(["updates", "project"], {projectId, requestId})).json(), {errors: []});
+    assert.deepEqual(await (await call(["updates", "project"], {projectId, requestId, targetIds:["vercel:" + c.id + ":" + remoteId]})).json(),
+      {errors: [], accepted: [remote.name]});
     assert.equal((await (await call(route, {requestId: randomUUID()})).json()).state, "building");
     currentId = "dpl_Preview";
     await reconcileDependencyBuilds();
