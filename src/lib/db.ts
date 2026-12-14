@@ -201,6 +201,7 @@ export async function log(
   detail: string,
   projectId: string | null = null,
   collectionId?: string,
+  targetId?: string,
 ) {
   const project = projectId
     ? (await get<Project>("projects", projectId, workspace))
@@ -217,6 +218,7 @@ export async function log(
       actorName: auditActor()?.name,
       actorEmail: auditActor()?.email,
       collectionId,
+      targetId,
       id: randomUUID(),
       projectId,
       projectName: project?.name || "Espace de travail",
@@ -289,6 +291,16 @@ export const visibleActivity = "COALESCE(json_extract(data,'$.action'),'') NOT I
 // Never expose raw runner output from failed assessments. Classify known
 // failures with fixed, searchable guidance, including historical records.
 export const activityDetail = `CASE WHEN json_extract(data,'$.action')='updates.assessment_failed' THEN CASE
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · versions GitHub ·%Quota GitHub épuisé.%' THEN 'Tailscale · quota GitHub épuisé sur le serveur de bilan. Attendez son renouvellement.'
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · versions GitHub · HTTP 403.%' THEN 'Tailscale · HTTP 403 sur les versions GitHub. Vérifiez le quota et les droits de lecture du serveur.'
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · authentification Docker · HTTP 403.%' THEN 'Tailscale · HTTP 403 sur le service d’authentification Docker.'
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · manifeste Docker · HTTP 403.%' THEN 'Tailscale · HTTP 403 sur la lecture du manifeste Docker.'
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · versions GitHub ·%' THEN 'Tailscale · lecture des versions GitHub impossible. Vérifiez le quota et les droits de lecture du serveur.'
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · authentification Docker ·%' THEN 'Tailscale · authentification Docker refusée ou interrompue. Vérifiez l’accès au service de jetons.'
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · manifeste Docker ·%' THEN 'Tailscale · lecture du manifeste Docker impossible. Vérifiez la disponibilité du registre.'
+  WHEN json_extract(data,'$.detail') LIKE '%registre officiel refuse la lecture de l’image (403)%' THEN 'Image · HTTP 403. Ancien diagnostic sans précision sur le service ayant refusé la lecture.'
+  WHEN json_extract(data,'$.detail') LIKE '%contrôle WordPress%command_failed%' THEN 'Échec de l’inspection WordPress (command_failed). Vérifiez PHP et WP-CLI dans le journal local.'
+  WHEN json_extract(data,'$.detail') LIKE '%production Vercel a changé%' OR json_extract(data,'$.detail') LIKE '%ne décrit plus la production Vercel%' THEN 'Vercel · le déploiement a changé. Attendez son nouvel inventaire avant de relancer le bilan.'
   WHEN json_extract(data,'$.detail') LIKE '%Réponse de l’agent WordPress en attente%' OR json_extract(data,'$.detail') LIKE '%Agent WordPress sans signal%' THEN 'Agent WordPress sans réponse. Vérifiez le dernier signal signé, la tâche cron PHP et les opérations en cours.'
   WHEN json_extract(data,'$.detail') LIKE '%Le contrôle Railway a expiré.%' THEN 'Observation Railway expirée. Actualisez les services du projet puis relancez le bilan.'
   WHEN json_extract(data,'$.detail') LIKE '%Aucune version admissible pour @types/node.%' THEN 'Vérifiez les types Node verrouillés et la version de Node du constructeur.'

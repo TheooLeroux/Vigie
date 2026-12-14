@@ -228,6 +228,16 @@ export type Inventory = {
   componentCount: number;
 };
 export type Activity = {
+  targetId?: string;
+  incident?: {
+    origin: string;
+    state: "open" | "recovered" | "unverified";
+    count: number;
+    firstAt: string;
+    recoveredAt?: string;
+    delayed: boolean;
+    advice: string;
+  };
   focusClearedAt?: string;
   collectionId?: string;
   actorName?: string;

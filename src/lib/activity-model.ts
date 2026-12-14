@@ -4,7 +4,7 @@ export const inventoryActivity = "hosting.inventory";
 export const assessmentChangeActivity = "updates.assessment_changed";
 export const automaticControlActivity = "hosting.automatic_control";
 export const repeatableActivityFailures = ["hosting.inventory_failed", "hosting.agent_failed", "updates.assessment_failed", "updates.failed", "updates.vercel.failed"] as const;
-export const activityViews = ["focus", "complete"] as const;
+export const activityViews = ["focus", "incidents", "complete"] as const;
 export type ActivityView = (typeof activityViews)[number];
 const parisDay = new Intl.DateTimeFormat("fr-CA", {
   timeZone: "Europe/Paris",

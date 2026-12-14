@@ -49,6 +49,10 @@ test("PostgreSQL isolé : historique complet filtré et catalogue des sauvegarde
     assert.deepEqual(await clearActivityFocus({ projectId: p.id, seenAt: repeated.seenAt }, "live"), { cleared: 2 });
     assert.equal((await activityPage({ projectId: p.id, view: "focus" }, "live")).total, 0);
     assert.equal((await activityPage({ projectId: p.id, query: "PG collection", view: "complete" }, "live")).total, 3);
+    const incidents = await activityPage({ projectId: p.id, view: "incidents" }, "live");
+    assert.equal(incidents.total, 1);
+    assert.equal(incidents.items[0].incident?.count, 2);
+    assert.equal(incidents.counts?.open, 1);
     const writeFixture = (_folder: string, zip: string) => writeFile(zip, "fixture");
     assert.equal(await runBackup(p.id, writeFixture), true);
     assert.equal(await runBackup(p.id, writeFixture), false);
