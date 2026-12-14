@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       project:
-        description: Identifiant Vigie du projet dont le bilan doit être repris
+        description: Identifiants des projets à reprendre, séparés par des espaces
         type: string
   schedule:
     - cron: '17 3 * * *'

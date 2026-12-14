@@ -11,6 +11,8 @@ export { reviewKind } from "./review-eligibility";
 import type { UpdateResult, UpdateRun, UpdateTarget } from "./types";
 import { readVercelSources } from "./vercel-source-monitor";
 import { runProductionWordPress } from "./wordpress-production";
+import { isolatedReviews } from "./isolated-review";
+import { recoveryReview } from "./recovery-review";
 
 const readers = { postgres: readRailwayPostgresBranch, active: readRailwayPostgresImage, files: readVercelSources,
   wordpress: runProductionWordPress, catalog: assessCatalog };
@@ -87,6 +89,20 @@ export async function reviewBlockedService(run: UpdateRun, target: UpdateTarget,
       offers.push(...control.updates);
       result.message = `${Object.keys(direct).length} dépendances directes identifiées, ${offers.length} écart(s) de catalogue. Environnement de construction à confirmer avant de sélectionner une combinaison.`;
     } else throw new ApiError("Versions directes du verrou non confirmées. La sélection est suspendue.", 409);
+  }
+  if (process.env.VIGIE_ISOLATED_REVIEWS === "1" && process.env.VIGIE_UPDATE_EXPECT_PURPOSE === "assessment") {
+    if (kind === "wordpress" || kind === "postgres") {
+      const active = detail.railway?.find(p=>p.connectionId===target.connectionId)?.services
+        .find(s=>s.id===target.remoteId && s.environmentId===target.environmentId)?.activeDeployments;
+      result.review.trials = await recoveryReview(target, source.image, active?.length === 1 ? active[0].id : undefined);
+    } else if (source.commit && source.deploymentId) {
+      const branch = detail.vercel?.find(v => v.id === target.remoteId && v.connectionId === target.connectionId)?.production?.nodeBranch;
+      const trials = await isolatedReviews(target, source.commit, branch ?? undefined, result.catalogSelection?.changes ?? []);
+      if (trials.length) {
+        result.review.trials = trials;
+        result.message = result.message.replace(" Aucune compilation lancée.", "").replace(" Sélection isolée non vérifiée.", "");
+      }
+    }
   }
   result.preflightOnly = true;
   result.stage = "completed";

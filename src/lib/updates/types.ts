@@ -67,7 +67,8 @@ export type WordPressManualUpdate = { package: string; version: string; target?:
 export type ManagedNode = { provider: "vercel"; version: string; latestLts: string; branchLatest?: string; migrationAvailable?: boolean; updatePending: boolean; securityUpdate: boolean | null; checkedAt: string };
 export type UpdateResult = {
   preflightOnly?: true;
-  review?: { kind: "catalog" | "sources" | "postgres" | "wordpress"; blocker: string; offers: string[] };
+  review?: { kind: "catalog" | "sources" | "postgres" | "wordpress"; blocker: string; offers: string[];
+    trials?: { scope: string; status: "passed" | "blocked" | "incomplete"; message: string }[] };
   catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number };
   stopPhase?: "before" | "after";
   assessment?: { changes: string[]; limitation?: string; sourceCommit?: string };
