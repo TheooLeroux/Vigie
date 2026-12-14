@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { comparePlan, vercelProfile } from "../src/lib/updates/trial-host";
+import { comparePlan, prepareRailpack, vercelProfile } from "../src/lib/updates/trial-host";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+test("Le constructeur Railpack génère un plan inspectable sans lancer la commande de démarrage",
+  {skip:process.env.VIGIE_TEST_DOCKER!=="1"},async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"plan-test-"));
+  try {
+    const build={builder:"NIXPACKS",buildCommand:"pnpm install && pnpm build"};
+    const deploy={startCommand:"npx serve dist -s -l $PORT"};
+    const reports=await prepareRailpack(dir,{build,deploy},JSON.stringify({packageManager:"pnpm@10.15.0",engines:{node:"24"}}),
+      "lockfileVersion: '9.0'\nimporters:\n  .: {}\n");
+    const plan=JSON.parse(await readFile(join(dir,"plan/railpack-plan.json"),"utf8"));
+    // This fixture contains no client inputs.
+    const details=JSON.stringify([plan.steps.map((s:{name:string})=>s.name),plan.steps.find((s:{name:string})=>s.name==="build")?.commands,plan.deploy.startCommand]);
+    assert.equal(reports.at(-1)?.status,"passed",details);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
 
 test("Le manifeste, la production et les réglages Vercel doivent concorder",()=>{
   const base={nodeVersion:"24.x",buildCommand:"npm run build"};
@@ -14,6 +32,10 @@ test("Le plan Railpack doit reprendre la construction et le démarrage sans l’
   const deploy={startCommand:"npx serve dist -s -l $PORT"};
   const plan={steps:[{name:"build",commands:[{cmd:build.buildCommand}]}],deploy};
   assert.equal(comparePlan(plan,{build,deploy}).status,"passed");
+  const wrapped=(cmd:string)=>({...plan,steps:[{name:"build",commands:[{cmd}]}]});
+  assert.equal(comparePlan(wrapped("sh -c '"+build.buildCommand+"'"),{build,deploy}).status,"passed");
+  assert.equal(comparePlan(wrapped(build.buildCommand+" && other"),{build,deploy}).status,"blocked");
+  assert.equal(comparePlan({...plan,steps:[{name:"build",commands:[{cmd:build.buildCommand},{cmd:"other"}]}]},{build,deploy}).status,"blocked");
   assert.equal(comparePlan({...plan,steps:[]},{build,deploy}).status,"blocked");
   assert.equal(comparePlan({...plan,deploy:{startCommand:"other"}},{build,deploy}).status,"blocked");
   assert.throws(()=>comparePlan(plan,{build,deploy:{startCommand:"other"}}));
