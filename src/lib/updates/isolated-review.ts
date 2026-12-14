@@ -286,9 +286,9 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
       const outcome=await attempt(group);
       trials.push(outcome);
       return outcome;
-    },change=>{
+    },(change,selected)=>{
       const name=change.split(" · ")[0];
-      return intermediate(change,pkg.dependencies?.[name] ?? pkg.devDependencies?.[name],runtime);
+      return intermediate(change,pkg.dependencies?.[name] ?? pkg.devDependencies?.[name],runtime,selected);
     },14,Date.now()+600000,peerGroups);
     return trials;
   } catch {

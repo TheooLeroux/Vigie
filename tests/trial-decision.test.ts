@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chooseTrials, exactLock, peerGroups, reuseTrial, trialKey } from "../src/lib/updates/trial-decision";
+import { chooseTrials, exactLock, intermediate, peerGroups, reuseTrial, trialKey } from "../src/lib/updates/trial-decision";
+test("Cherche une version intermédiaire entre deux majeures et identifie la contrainte du consommateur",async()=>{
+  const choice=await intermediate("compiler · 5.9.3 → 7.0.2","~5.9.3","24.0.0",["lint · 1.0.0 → 2.0.0"],
+    async name=>name==="lint"?[{version:"2.0.0",peerDependencies:{compiler:">=4.8.4 <6.1.0"}}]:
+      ["7.0.2","7.0.1","6.1.0","6.0.4","6.0.3","5.9.4","5.9.3"].map(version=>({version})),
+    async (_,items)=>items.filter(i=>i.version!=="6.0.4"));
+  assert.deepEqual(choice.options,["compiler · 5.9.3 → 6.0.3","compiler · 5.9.3 → 5.9.4"]);
+  assert.match(choice.reasons[0],/lint@2.0.0 exige compiler >=4.8.4 <6.1.0/);
+});
 test("Conserve ensemble un plugin et la version de son moteur devenue obligatoire",async()=>{
   const changes=["plugin","other","compiler","engine"].map(n=>n+" · 1.0.0 → 2.0.0");
   const groups=await peerGroups(changes,async name=>[{version:"2.0.0",peerDependencies:name==="plugin"?{engine:"^2"}:undefined}]);
@@ -16,7 +24,7 @@ test("Retient uniquement une combinaison réellement exécutée avec une version
   const selected=await chooseTrials(changes,changes,["a","b"],async group=>{
     calls.push(group);
     return result(!group.includes("c"));
-  },async name=>name==="c"?"c2":undefined);
+  },async name=>name==="c"?{options:["c2"],reasons:[]}:undefined);
   assert.deepEqual(selected.selected,["a","b","c2","d"]);
   assert.deepEqual(calls.at(-1),selected.selected);
   assert.match(selected.deferred[0].reason,/Ajout isolé.*TypeScript/);
