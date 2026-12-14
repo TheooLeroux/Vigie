@@ -4,14 +4,16 @@ import type { SoftwareRelease } from "./railway-types";
 import type { ProjectObservationDetail, SiteInventory } from "./types";
 import { activeUpdateStages, type SecurityFinding, type UpdateCheck, type UpdateState } from "./updates/types";
 import { wordpressSecurityVersions } from "./updates/wordpress-security-key";
-import { controlMatches, automaticControlFresh } from "./automatic-control-state";
+import { controlMatches, automaticControlFresh, controlInterval } from "./automatic-control-state";
 import { imageObservationPending } from "./updates/image-observation";
 import { currentAssessmentResults } from "./updates/assessment";
 import { activeRailpackImageReport } from "./updates/railpack-image-report";
 import { deploymentObservationIsUsable, productionTargetHeld, railwayProductionServices, vercelProductionPublished } from "./production-observation";
 import { wordpressInventoryIsFresh, wordpressUpdateIsFresh } from "./observation-freshness";
+import { maintenanceReport, type MaintenanceNotice } from "./updates/maintenance-notices";
 
 export type ProjectHealth = {
+  maintenanceNotices?: MaintenanceNotice[];
   securityEvidence: { targetId: string; name: string; tool: UpdateCheck["tool"]; checkedAt: string; finding: SecurityFinding; railpackImage?: boolean; minimalStaticImage?: boolean }[];
   securityOtherAlerts: string[];
   security: string[];
@@ -43,6 +45,10 @@ const isWordPressSecurityCheck = (check: UpdateCheck) => check.tool === "WPScan"
 // Read existing observations only. A rejected candidate never describes the
 // deployed site; accepted Node scans must match its active image identity.
 export function projectHealth(detail: ProjectObservationDetail, state?: UpdateState | null): ProjectHealth {
+  const report = maintenanceReport();
+  for (const target of state?.targets || []) {
+    if (!productionTargetHeld(detail, target.provider, target.remoteId)) report.source(target.id, target.sourceBlock);
+  }
   const security = new Map<string, string>(), updates = new Map<string, string>();
   const updateOrigins = new Map<string, string>();
   const setUpdate = (key: string, label: string, targetId?: string) => { updates.set(key, label); if (targetId) updateOrigins.set(key, targetId); };
@@ -61,6 +67,7 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
     else incomplete = true;
     if (release.securityUpdate) security.set(id + ":security", `${name} ${version} : correctif de sécurité manquant.`);
     if (release.supported === false) security.set(id + ":support", `${name} ${version} : version en fin de support.`);
+    if (origin && release.supported === false) report.add(origin, "runtime", name + " " + version);
     const lts = name.includes("Node") && release.latestLts && ((valid(version) && valid(release.latestLts) && gt(release.latestLts, version)) || (/^\d+\.x$/.test(version) && Number(release.latestLts.split(".")[0]) > Number(version.split(".")[0])));
     if (release.state === "available" || release.supported === false || lts) {
       const next = lts ? release.latestLts : release.latestVersion;
@@ -125,6 +132,14 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
     const manualItems = observation?.manualUpdates ?? result?.manualUpdates ?? [];
     const oldInventory = result?.stage === "completed" && installed && inventory.observedAt && Date.parse(inventory.observedAt) < Date.parse(installed.checkedAt);
     if (oldInventory) incomplete = true;
+    const serviceId = targetId("o2switch", installation.connectionId, installation.id);
+    const catalogAge = Date.now() - Date.parse(observation?.check?.checkedAt || "");
+    if (serviceId && !oldInventory && catalogAge >= 0 && catalogAge < controlInterval) {
+      for (const slug of observation?.closedPlugins || []) {
+        const plugin = inventory.plugins.find(p => p.slug === slug && !p.mustUse);
+        if (plugin) report.add(serviceId, "closed", slug + (plugin.version ? " " + plugin.version : "") + (plugin.active === true ? " · active" : plugin.active === false ? " · inactive" : ""));
+      }
+    }
     const components = oldInventory ? [] : [
       ...(inventory.wordpress ? [{ id: "wordpress", name: "WordPress", ...inventory.wordpress }] : []),
       ...inventory.plugins.map(item => ({ ...item, id: "plugin:" + item.file })),
@@ -161,6 +176,7 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
       const release = php.release;
       if (release.upstreamSupported === false || release.updateAvailable === false || (release.updateAvailable && release.securityRelease)) securityKnown = true;
       if (release.upstreamSupported === false) security.set(`${installation.id}:php-support`, `PHP ${php.version} : version en fin de support amont.`);
+      if (serviceId && !oldInventory && release.upstreamSupported === false) report.add(serviceId, "php", "PHP " + php.version);
       if (release.updateAvailable !== null) versionsKnown = true;
       if (release.updateAvailable || release.upstreamSupported === false) {
         const key = `${installation.id}:php`, label = `PHP : ${php.version} → ${release.latestVersion}.`;
@@ -187,6 +203,7 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
     if (!matches) { incomplete = true; return []; }
     if (productionTargetHeld(detail, target.provider, target.remoteId)) return [];
     const fresh = automaticControlFresh(control);
+    if (fresh && control.identity !== "unavailable") report.packages(target.id, control.securityCoverage?.deprecatedPackages || []);
     if (!fresh) incomplete = true;
     if (control.warnings.length) incomplete = true;
     if (fresh) for (const [index, update] of control.updates.entries()) setUpdate(`automatic:${target.id}:${index}`, update, target.id);
@@ -268,5 +285,5 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
   if (assessments.length) versionsKnown = true;
   const securitySearchIncomplete = !!latest && ["failed", "attention"].includes(latest.stage) && latest.results.some(result => result.checks?.some(check => check.status === "blocked" && ["OSV", "Trivy", "WPScan", "WPVulnerability"].includes(check.tool)));
   const fixLabel = (fix: { label: string; versions: Set<string>; manual?: boolean }) => `${fix.label} : correctifs référencés ${[...fix.versions].join(", ")} ; ${fix.manual ? "Composant conservé. Mise à jour à effectuer depuis WordPress ou le compte de l’éditeur, avec le développeur si nécessaire, après validation de compatibilité" : "compatibilité à valider"}.`;
-  return { securityEvidence, securityOtherAlerts, security: [...security.values()], updates: [...updates.values()], manualUpdates: [...manualUpdates.values()], securityKnown, versionsKnown, incomplete, securityFromScan, securityFixes: [...fixes.values()].map(fixLabel), manualSecurityFixes: [...fixes.values()].filter(fix => fix.manual).map(fixLabel), securitySearchIncomplete, assessedServices: assessments.length, unvalidatedUpdates, validatedUpdateServices: assessments.filter(result => result.assessment!.changes.length > 0).length, running: !!latest && activeUpdateStages.includes(latest.stage), attention: latest?.stage === "attention" };
+  return { maintenanceNotices: report.items(), securityEvidence, securityOtherAlerts, security: [...security.values()], updates: [...updates.values()], manualUpdates: [...manualUpdates.values()], securityKnown, versionsKnown, incomplete, securityFromScan, securityFixes: [...fixes.values()].map(fixLabel), manualSecurityFixes: [...fixes.values()].filter(fix => fix.manual).map(fixLabel), securitySearchIncomplete, assessedServices: assessments.length, unvalidatedUpdates, validatedUpdateServices: assessments.filter(result => result.assessment!.changes.length > 0).length, running: !!latest && activeUpdateStages.includes(latest.stage), attention: latest?.stage === "attention" };
 }

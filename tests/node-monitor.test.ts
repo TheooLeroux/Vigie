@@ -46,6 +46,7 @@ test("Sonde Node : analyse en lecture seule du commit déployé, sans exécuter 
     latest: name => latestPackageVersion(name, async () => Response.json({name,version:"2.0.0",deprecated:"obsolete"})) });
   assert.deepEqual(deprecated.updates, []);
   assert.match(deprecated.warnings.at(-1)!, /2\.0\.0 déclarée obsolète/);
+  assert.deepEqual(deprecated.securityCoverage.deprecatedPackages, [{ name: "library", version: "2.0.0", kind: "latest" }]);
   assert.equal(result.checks[0].findings[0].scope, "backend");
   assert.match(result.updates[0], /1.0.0 → 2.0.0/);
   await assert.rejects(access(folder), "les sources temporaires sont supprimées");

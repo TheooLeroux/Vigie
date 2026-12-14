@@ -79,7 +79,7 @@ export async function proposeObservedNpm(
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
     db.prepare("DELETE FROM observed_npm_plans WHERE created<=?").run(cutoff);
     const verifiedNodeTypesTarball = !!verifiedNodeTypesVersion && before["@types/node"] === verifiedNodeTypesVersion;
-    const key = hash(JSON.stringify([context, runtime, before, failureEvidence, verifiedNodeTypesTarball]));
+    const key = hash(JSON.stringify(["maintained-first-v1", context, runtime, before, failureEvidence, verifiedNodeTypesTarball]));
     return await withPlanningSession(async () => {
       const seen = new Map<string, Checked[number]>();
       async function screen(items: PackageIdentity[]) {

@@ -63,7 +63,10 @@ export function sourceBuildFailure(lines: string[]) {
     const location = /^(?:\.\/)?((?:[\w@()-][\w.@()-]*\/){0,16}[\w-][\w.-]*\.tsx?)\(([1-9]\d{0,5}),(?:[1-9]\d{0,4})\): error (TS\d{4,5}):/.exec(line);
     if (!location || location[1].length > 160 || location[1].split("/").includes("node_modules")) continue;
     const zod = recent.some(text => text.includes("'errorMap' does not exist") && text.includes("Zod"));
-    const cause = zod ? "Zod 4 refuse l’option errorMap. Adaptez le schéma du formulaire." : "Corrigez l’incompatibilité TypeScript dans les sources.";
+    const cause = zod ? "Zod 4 refuse l’option errorMap. Adaptez le schéma du formulaire." :
+      ["TS2305", "TS2724", "TS2614"].includes(location[3]) ? "Export introuvable. Vérifiez les imports et l’API de la version candidate." :
+      ["TS2339", "TS2551"].includes(location[3]) ? "Propriété introuvable. Vérifiez les types et les changements d’API de la version candidate." :
+      "Corrigez l’incompatibilité TypeScript dans les sources.";
     return `Mise à jour bloquée. ${location[1]}, ligne ${location[2]} (${location[3]}). ${cause}`;
   }
 }

@@ -9,7 +9,9 @@ import { controlInterval, observationIsFresh, wordpressObservationLifetime } fro
 
 export { controlInterval };
 export const controlRenewalInterval = controlInterval - 10 * 60_000;
+export type DeprecatedPackage = { name: string; version: string; kind: "direct" | "indirect" | "latest" | "build" };
 export type SecurityCoverageDetails = {
+  deprecatedPackages?: DeprecatedPackage[];
   reproducedLock?: { digest: string; entries: number; publicationAudit?: import("./vercel-npm-audit").VercelNpmAudit };
   vercelBuild?: { manager: "npm" | "pnpm"; node: string; instances: number; publicationAudit?: import("./vercel-npm-audit").VercelNpmAudit };
   functionAudit?: { versions: number; sharedOnly: number };

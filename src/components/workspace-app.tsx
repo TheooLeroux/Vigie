@@ -520,7 +520,16 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
   function renderProjects(rows: Project[]) {
     return <ProjectSummaries ids={rows.map(row => row.id)} request={api}>{summaries => {
       const ordered = sort === "severity" ? rows.toSorted((a, b) => compareProjectSeverity(summaries[a.id], summaries[b.id])) : rows;
-      return renderProjectsContent(ordered);
+      const flagged = ordered.filter(p => p.lifecycle === "active" && summaries[p.id]?.maintenanceAlerts?.length);
+      return <>
+        {!!flagged.length && <details className="fleet-maintenance">
+          <summary>Mises à jour · {flagged.length === 1 ? "1 projet à vérifier" : flagged.length + " projets à vérifier"}</summary>
+          {flagged.map(p => <button key={p.id} type="button" onClick={() => openProject(p.id, "updates")}>
+            <strong>{p.name}</strong><span>{summaries[p.id].maintenanceAlerts.join(" · ")}</span><ChevronRight size={15} aria-hidden />
+          </button>)}
+        </details>}
+        {renderProjectsContent(ordered)}
+      </>;
     }}</ProjectSummaries>;
   }
   function renderProjectsContent(rows: Project[]) {

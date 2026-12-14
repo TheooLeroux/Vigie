@@ -312,13 +312,21 @@ const usable = (name: string, item: PackageVersion) => stableVersion(item.versio
       conflicts.add(name); conflicts.add(other);
       return false;
     }
-    type Score = [number, number, number];
-    const costs = new Map([...domains].map(([name, items]) => [name, new Map(items.map(item => [item.version, [Number(!!options.preferredRanges?.[name] && !satisfies(item.version, options.preferredRanges[name])), Number(item.version !== latest.get(name)!.version), ranks.get(name)!.get(item.version)!] as Score]))]));
+    // A held deprecated release is a last resort, even if keeping it lets
+    // more of its peers reach their respective latest versions.
+    type Score = [recoveryMisses: number, deprecated: number, behindLatest: number, distance: number];
+    const costs = new Map([...domains].map(([name, items]) => [name, new Map(items.map(item => [item.version, [
+      Number(!!options.preferredRanges?.[name] && !satisfies(item.version, options.preferredRanges[name])),
+      Number(!!item.deprecated), Number(item.version !== latest.get(name)!.version), ranks.get(name)!.get(item.version)!
+    ] as Score]))]));
     const cost = (name: string, item: PackageVersion) => costs.get(name)!.get(item.version)!;
-    const less = (a: Score, b: Score) => a[0] < b[0] || a[0] === b[0] && (a[1] < b[1] || a[1] === b[1] && a[2] < b[2]);
+    const less = (a: Score, b: Score) => {
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i];
+      return false;
+    };
     for (const [name, items] of domains) items.sort((a, b) => { const x = cost(name, a), y = cost(name, b); return less(x, y) ? -1 : less(y, x) ? 1 : 0; });
     function solve(names: string[]): Map<string, PackageVersion> | null {
-      let best: Map<string, PackageVersion> | null = null, score: Score = [Infinity, Infinity, Infinity];
+      let best: Map<string, PackageVersion> | null = null, score: Score = [Infinity, Infinity, Infinity, Infinity];
       const assigned = new Map<string, PackageVersion>();
       function search(remaining: string[], current: Score) {
         if (++attempts > budget) throw new ApiError(`Budget de recherche épuisé (${budget} états). Recherche incomplète ; aucun optimum affirmé ni changement publié.`, 422);
@@ -335,20 +343,21 @@ const usable = (name: string, item: PackageVersion) => stableVersion(item.versio
         const lower: Score = [...current];
         for (const choice of choices) {
           const minimum = cost(choice.name, choice.items[0]);
-          lower[0] += minimum[0]; lower[1] += minimum[1]; lower[2] += minimum[2];
+          for (let i = 0; i < lower.length; i++) lower[i] += minimum[i];
         }
         if (!less(lower, score)) return;
         choices.sort((a, b) => a.items.length - b.items.length || a.name.localeCompare(b.name));
         const choice = choices[0];
         for (const item of choice.items) {
-          const delta = cost(choice.name, item), next: Score = [current[0] + delta[0], current[1] + delta[1], current[2] + delta[2]];
+          const delta = cost(choice.name, item), next: Score = [...current];
+          for (let i = 0; i < next.length; i++) next[i] += delta[i];
           if (!less(next, score)) continue;
           assigned.set(choice.name, item);
           search(remaining.filter(name => name !== choice.name), next);
           assigned.delete(choice.name);
         }
       }
-      search(names, [0, 0, 0]);
+      search(names, [0, 0, 0, 0]);
       return best;
     }
     // Independent peer components cannot repair one another. Solving them
@@ -379,6 +388,8 @@ const usable = (name: string, item: PackageVersion) => stableVersion(item.versio
     }
   }
   const versions = Object.fromEntries([...chosen].map(([name, item]) => [name, item.version]));
+  for (const [name, item] of chosen) if (item.deprecated)
+    warnings.push(`${name}@${item.version} reste verrouillé sur une version déclarée obsolète. Vérifiez son utilisation et préparez sa migration ou son remplacement.`);
   for (const [name, item] of chosen) if (item.version !== latest.get(name)!.version) warnings.push(`${name} : ${item.version} retenue pour la compatibilité de l’ensemble (dernière publiée : ${latest.get(name)!.version}).`);
   for (const section of sections) for (const name of Object.keys(next[section] || {})) if (versions[name]) next[section][name] = versions[name];
   if (migrateNode) next.engines = { ...next.engines, node: nodeVersion };
@@ -386,5 +397,5 @@ const usable = (name: string, item: PackageVersion) => stableVersion(item.versio
     if (Array.isArray(next.devEngines.runtime) || next.devEngines.runtime.name !== "node") throw new ApiError("La configuration des moteurs exige une adaptation manuelle.");
     next.devEngines.runtime.version = next.engines.node;
   }
-  return { manifest: next, warnings, versions, selection: { objective: Object.keys(options.preferredRanges || {}).length ? "api-recovery-then-latest-count-then-release-distance" as const : "latest-count-then-release-distance" as const, states: attempts, expandedCatalogs: expanded.size, screenedVersions: options.screen ? screened.size : 0 } };
+  return { manifest: next, warnings, versions, selection: { objective: Object.keys(options.preferredRanges || {}).length ? "api-recovery-then-maintained-then-latest-count-then-release-distance" as const : "maintained-then-latest-count-then-release-distance" as const, states: attempts, expandedCatalogs: expanded.size, screenedVersions: options.screen ? screened.size : 0 } };
 }

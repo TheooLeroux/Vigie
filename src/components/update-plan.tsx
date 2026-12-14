@@ -1,5 +1,6 @@
 import type { ProjectObservationDetail } from "@/lib/types";
 import { productionTargetHeld } from "@/lib/production-observation";
+import { projectHealth } from "@/lib/project-health";
 import { currentAssessmentEvidence } from "@/lib/updates/assessment";
 import { projectUpdateActions, updateGroups } from "@/lib/updates/project-actions";
 import type { UpdateState, UpdateTarget } from "@/lib/updates/types";
@@ -15,6 +16,7 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
   const { reasons, hosted } = projectUpdateActions(state);
   const groups = updateGroups(state);
   const evidence = detail ? currentAssessmentEvidence(detail, state) : [];
+  const notices = detail ? projectHealth(detail, state).maintenanceNotices || [] : [];
   const active = state.targets.filter(t => !detail || !productionTargetHeld(detail, t.provider, t.remoteId));
   const held = state.targets.length - active.length;
   const blocked = active.filter(t => reasons.has(t.id));
@@ -43,6 +45,17 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
     </div>;
   }
   return <div className="update-plan">
+    {!!notices.length && <section className="maintenance-notices" aria-label="Interventions à prévoir">
+      <h3>Interventions à prévoir</h3>
+      {notices.map(notice => <div key={notice.targetId + ":" + notice.title}>
+        <strong>{notice.title}</strong> · {active.find(t => t.id === notice.targetId)?.name}
+        {notice.components.length > 3 ? <details>
+          <summary>{notice.components.length} composants concernés</summary>
+          <ul>{notice.components.map(value => <li key={value}>{value}</li>)}</ul>
+        </details> : !!notice.components.length && <p>{notice.components.join(" · ")}</p>}
+        <p>{notice.action}</p>
+      </div>)}
+    </section>}
     <div className="update-plan-caption">
       <strong>{ready.length === 1 ? "1 service éligible" : ready.length + " services éligibles"} sur {active.length}</strong>
       {run && <small>Dernier bilan · {formatDate(run.updatedAt)}</small>}
@@ -62,7 +75,7 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
     {blocked.map(t => <div key={t.id} className="update-plan-block">
       <strong>{t.name}</strong> · {state.failedInspectionIds?.includes(t.id) ? "Inspection en échec" :
         t.capability?.status === "manual" ? "Intervention manuelle" : "Installation indisponible"}
-      <p>{reasons.get(t.id)}</p>
+      {!notices.some(n => n.targetId === t.id && n.action === reasons.get(t.id)) && <p>{reasons.get(t.id)}</p>}
     </div>)}
     {active.some(t => t.mode === "wordpress") && <p className="updates-note">Le cœur WordPress conserve sa version. Les composants privés ou sans offre compatible restent à traiter séparément.</p>}
   </div>;

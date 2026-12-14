@@ -15,12 +15,22 @@ export async function observeInstalledBuild(events: unknown, expected: Installed
       lines.filter(line => line === "VIGIE_NPM_OK").length !== 1) return;
   const { manifest } = readInstalledBuildLog(events, expected, "production", true);
   const inventory = manifest.packages.map(({ name, version }) => ({ name, version, origin: "Installation du build Vercel" }));
+  // Logs may contain other build attempts and arbitrary text. Retain only the
+  // package identity, and only if present in the confirmed final inventory.
+  const deprecated = new Set<string>();
+  for (const line of lines) {
+    const warning = /^npm warn deprecated ((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+@\d+\.\d+\.\d+):/i.exec(line);
+    if (warning) deprecated.add(warning[1]);
+  }
+  const deprecatedPackages = inventory.filter(p => deprecated.has(p.name + "@" + p.version))
+    .map(({name, version}) => ({ name, version, kind: "build" as const }));
   const limitations = ["Les paquets installés pendant le build peuvent différer de ceux exécutés en production."];
   const warnings = manifest.graph ? [manifest.graph === "divergent"
     ? "Les manifestes installés divergent du SBOM npm. Seuls les paquets observés sur disque sont listés."
     : "Le graphe des dépendances est indisponible. Seuls les paquets observés sur disque sont listés."] : [];
   limitations.push(...warnings);
   const securityCoverage = { scope: "dependencies" as const, source: "vercel" as const,
+    ...(deprecatedPackages.length && { deprecatedPackages }),
     deploymentId: expected.deploymentId, packages: inventory.length, inventory, limitations,
     vercelBuild: { manager: manifest.manager, node: manifest.nodeVersion, instances: manifest.installedCount } };
   try {

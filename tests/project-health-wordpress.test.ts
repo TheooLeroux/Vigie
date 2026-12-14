@@ -35,6 +35,15 @@ test("WordPress : une inspection échouée sur la production courante se résout
   state.assessment.assessmentSources![target.id] = "ancien";
   assert.deepEqual(failedWordPressInspections(detail,state), []);
 });
+test("Une extension fermée est signalée seulement si le catalogue et l’inventaire concordent", () => {
+  const {detail, inventory, state} = wordpressFixture();
+  state.targets = [{ ...state.runs[0].targets[0], id: "wordpress:wordpress", provider: "o2switch" }];
+  state.currentSecurity = [{ targetId: "wordpress:wordpress", versions: wordpressSecurityVersions(inventory),
+    check: healthCheck(), warnings: [], closedPlugins: ["webtoffee", "absent"] }];
+  assert.deepEqual(projectHealth(detail, state).maintenanceNotices?.[0]?.components, ["webtoffee 5.0.4 · active"]);
+  inventory.plugins[1].version = "6.0.0";
+  assert.deepEqual(projectHealth(detail, state).maintenanceNotices, []);
+});
 function wordpressFixture() {
   const detail = healthFixture(); detail.railway = [];
   const inventory: SiteInventory = { source: "wordpress-observer", observedAt: healthAt, lastAttemptAt: healthAt, error: null, wordpress: { version: "7.1.3", latestVersion: "7.1.3", updateState: "current", updateCheckedAt: healthAt, updateSource: "wordpress" }, php: null, site: null, configuration: null, database: null, plugins: [component("private-pro", "3.0.103", "3.0.124"), component("webtoffee", "5.0.4")], themes: [component("hello-elementor", "3.4.4", "3.5.1"), component("twentytwentyfive", "1.2", "1.5")], warnings: [] };
