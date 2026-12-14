@@ -683,6 +683,7 @@ async function nodeGroup(run: UpdateRun, targets: UpdateTarget[], results: Updat
         observedCaddy = railpackCaddyVersion(evidence);
         observedImage = evidence?.imageDigest;
       });
+      await (await import("./providers")).requireRecoveryDeployment(target,currentDeployment);
       if (currentDeployment !== results[index].previousDeploymentId) throw new ApiError("Un autre déploiement a eu lieu pendant les tests. Publication annulée pour ne pas l’écraser.");
       if (caddy) {
         if (!currentDeployment || observedCaddy !== caddy.current) throw new ApiError("La construction Railpack a changé pendant les tests. Publication Caddy annulée.", 409);

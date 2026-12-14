@@ -1,5 +1,10 @@
 name: Vigie · Essai de récupération
 on:
+  workflow_call:
+    inputs:
+      kind:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       kind:

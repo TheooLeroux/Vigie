@@ -35,16 +35,38 @@ const maria = String.raw`set -eu
   client -urestore trial -e "SELECT COUNT(DISTINCT SUBSTRING_INDEX(table_name,'_',-1)) FROM information_schema.tables WHERE table_schema='trial' AND SUBSTRING_INDEX(table_name,'_',-1) IN ('options','posts','users')"
 `;
 let stage = "sélection";
+const kinds = ["postgres","secondary","wordpress"] as const;
 async function main() {
-  const kind = z.enum(["postgres","secondary","wordpress"]).parse(process.env.TRIAL_KIND);
+  if (process.argv[2] === "plan") {
+    const pending:string[]=[];
+    for (const kind of kinds) if (await trial(kind)) pending.push(kind);
+    await appendFile(process.env.GITHUB_OUTPUT!, "pending="+JSON.stringify(pending)+"\n");
+    console.log("Copies à vérifier",pending.length);
+    return;
+  }
+  await trial(z.enum(kinds).parse(process.env.TRIAL_KIND));
+}
+async function trial(kind:typeof kinds[number]) {
   // Only prequalified sources. No external path, URL, command or project input.
   const wp = kind === "wordpress";
   const projectId = wp ? "abdacd4b-5854-4329-aa96-d46db4a89e26" : pg.projectId;
   const remoteId = wp ? "71df70d3-d20f-4904-b3c2-d11a9d25ac61" : kind==="secondary"?secondaryPostgresId:pg.serviceId;
   const source = wp ? "o2switch:"+remoteId : kind==="secondary"?"railway:"+pg.railwayProjectId+":postgres":"project:"+projectId;
   const row = await latestRecoveryArchive(projectId,source);
+  if (process.argv[2] === "plan" && !row) return false;
   if (!row || (wp && row.source_name !== "francofil.fr") || Number(row.bytes)>2_400_000_000) throw Error();
   const identity = {projectId,remoteId,kind,archiveId:row.id,sha256:row.sha256};
+  if (process.argv[2] === "plan") {
+    if (process.env.RECHECK === "true") return true;
+    const receipt = await database().prepare("SELECT data FROM wordpress_catalog WHERE cache_key=? AND expires_at>?")
+      .get(recoveryKey(source,row),new Date().toISOString()) as {data:string}|undefined;
+    if (!receipt) return true;
+    try {
+      const evidence = JSON.parse(receipt.data);
+      return Object.entries(identity).some(([key,value])=>evidence[key]!==value) ||
+        (wp ? evidence.maria!=="11.4" : !metadata.safeParse(evidence).success);
+    } catch { return true; }
+  }
   const fingerprint = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
   if (process.argv[2] === "record") {
     stage = "rattachement à la copie";

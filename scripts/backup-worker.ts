@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { agentDirectory } from "../src/lib/updates/wordpress-agent";
 import { join, resolve } from "node:path";
 import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -193,6 +195,7 @@ async function main(args: string[]) {
   const { values } = parseArgs({ args, options: {
     preflight: { type: "boolean" }, plan: { type: "boolean" }, site: { type: "string" }, linked: { type: "boolean" },
     "verify-r2": { type: "boolean" }, "linked-wordpress": { type: "boolean" },
+    "trial-local": { type: "boolean" },
   } });
   const { preflight, plan } = values;
   const verifyR2 = values["verify-r2"];
@@ -200,6 +203,8 @@ async function main(args: string[]) {
   const linked = wordpressFleet || values.linked || verifyR2;
   if (preflight && plan) throw new Error("Choisissez --preflight ou --plan.");
   const requestedDomain = values.site === undefined ? null : z.hostname().parse(values.site).toLowerCase();
+  const trial=values["trial-local"];
+  if (trial && (requestedDomain!=="francofil.fr" || linked || plan || preflight)) throw new Error("Périmètre de l’essai local refusé.");
   if (verifyR2 && (!requestedDomain || preflight || plan)) throw new Error("La vérification R2 exige un seul domaine lié.");
   const [installations, connections] = await Promise.all([backupHostingInstallations(), hostingConnections()]);
   const accounts = new Map(connections.filter(account => account.configured).map(account => [account.id, account]));
@@ -239,6 +244,8 @@ async function main(args: string[]) {
           throw new Error("La racine contient une autre installation de l’inventaire.");
         }
         const wordpress = site.kind === "wordpress";
+        if (trial && (!wordpress || site.id!=="71df70d3-d20f-4904-b3c2-d11a9d25ac61" ||
+            site.projectId!=="abdacd4b-5854-4329-aa96-d46db4a89e26")) throw new Error("Installation à reconfirmer.");
         if (!wordpress && site.kind !== "static" && site.kind !== "next-static") {
           const message = "Collecte des fichiers et de la base à qualifier pour ce type de site (" + site.kind + ").";
           if (requestedDomain) throw new Error(message);
@@ -269,7 +276,22 @@ async function main(args: string[]) {
         }
         release = await claimBackupAccount(account.id);
         if (!release) {
-          if (verifyR2 || wordpressFleet) throw new Error("Le compte est déjà utilisé par une autre sauvegarde.");
+          if (trial || verifyR2 || wordpressFleet) throw new Error("Le compte est déjà utilisé par une autre sauvegarde.");
+          continue;
+        }
+        if (trial) {
+          const dir=agentDirectory(root,account.username);
+          const php=await readFile(join(process.cwd(),"scripts/backup-agent-trial.php"),"utf8");
+          const script="set -eu\numask 077\nexport AGENT_DIR="+shellQuote(dir)+" PROBE_ROOT="+shellQuote(root)+
+            "\ncd \"$AGENT_DIR\"\nexport PHP_INI_SCAN_DIR=:$AGENT_DIR/php.d\n/opt/alt/php82/usr/bin/php -d display_errors=0 <<'VIGIE_PHP'\n"+php+"\nVIGIE_PHP\n";
+          const chunks:Buffer[]=[];
+          await transferOverSsh(ssh,script,()=>new Writable({write(chunk:Buffer,_encoding,done){chunks.push(chunk);done();}}),4096,48*60000);
+          const steps=z.enum(["agent","lock","space","copy","synchronize","database","compress","verify","cleanup"]);
+          const report=z.object({ok:z.boolean(),stage:steps,seconds:z.partialRecord(steps,z.number().int().nonnegative())})
+            .safeParse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          if (!report.success) throw new Error("Rapport d’essai invalide.");
+          console.log("Essai local",JSON.stringify(report.data));
+          if (!report.data.ok) throw new Error("Essai interrompu pendant "+report.data.stage);
           continue;
         }
         const collect = async (folder: string, zip: string) => {

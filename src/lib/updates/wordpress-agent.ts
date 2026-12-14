@@ -137,6 +137,15 @@ export class WordPressOperationError extends ApiError {
     super(`Échec du contrôle WordPress : ${code} · ${label}${duration}.`);
   }
 }
+export function requireLocalBackup(value: unknown, directory:string, root:string, runId:string, now=Date.now()) {
+  const hash=z.string().regex(/^[0-9a-f]{64}$/);
+  const receipt=z.object({backup:z.literal(directory+"/backups/"+runId),manifest:z.object({
+    root:z.literal(root),runId:z.literal(runId),files:hash,database:hash,createdAt:z.number().int().positive(),
+  })}).safeParse(value);
+  if (!receipt.success || receipt.data.manifest.createdAt*1000 < now-15*60000 ||
+      receipt.data.manifest.createdAt*1000 > now+60000 || receipt.data.manifest.files===receipt.data.manifest.database)
+    throw new ApiError("La sauvegarde locale signée des fichiers et de la base ne correspond pas à cette installation.",409);
+}
 export async function confirmedAgentOperation(files: ReturnType<typeof cpanelAgentFiles>, settings: LocalAgentSettings, root: string, runId: string,
   operation: "inspect" | "backup" | "update", extra: { webPhp?: string; plan?: import("./wordpress-security").WordPressUpdatePlan } = {}) {
   const id = agentRequestId(runId, operation);

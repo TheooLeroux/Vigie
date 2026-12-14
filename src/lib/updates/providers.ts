@@ -90,6 +90,24 @@ export async function providerPreflight(target: UpdateTarget, nodeVersion: strin
   if (instance.builder === "RAILPACK" && !Object.keys(variables.variables).some(name => /^RAILPACK_|^MISE_|^RAILWAY_DOCKERFILE_PATH$/.test(name) && name !== "RAILPACK_NODE_VERSION")) observeRailpack?.(evidence);
   return instance.activeDeployments?.[0]?.id as string | undefined;
 }
+export async function requireRecoveryDeployment(target:UpdateTarget, previous:string|undefined,
+  readers={instance:readRailwayInstance,vercel:vercelUpdateRequest}) {
+  if (!previous) throw new ApiError("Aucun déploiement de retour confirmé.",409);
+  if (target.provider==="vercel") {
+    const base=await readers.vercel(target,"/v13/deployments/"+encodeURIComponent(previous));
+    const project=await readers.vercel(target,"/v9/projects/"+target.remoteId);
+    if (base.id!==previous || base.projectId!==target.remoteId || base.deletedAt || base.target!=="production" ||
+        base.readyState!=="READY" || project.id!==target.remoteId || project.targets?.production?.id!==previous)
+      throw new ApiError("La production Vercel à conserver pour un retour n’est plus disponible.",409);
+    return;
+  }
+  const {serviceInstance:instance}=await readers.instance(target);
+  const active=instance.activeDeployments?.[0];
+  if (instance.activeDeployments?.length!==1 || active?.id!==previous || active.status!=="SUCCESS" ||
+      !active.instances?.length || active.instances.some((i:{status:string})=>i.status!=="RUNNING") ||
+      instance.latestDeployment?.id!==previous || instance.latestDeployment.status!=="SUCCESS")
+    throw new ApiError("Le déploiement Railway de retour ou ses instances ne sont plus confirmés.",409);
+}
 export async function deployVercelArchive(target: UpdateTarget, folder: string, names: string[], nodeVersion: string, runId: string, installCommand?: string) {
   const files = [];
   for (const name of names) {

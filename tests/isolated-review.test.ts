@@ -79,7 +79,13 @@ test("Chaque export PostgreSQL est limité au service et à l’environnement sa
   const workflow = parse(readFileSync(".github/workflows/vigie-recovery-trial.yml","utf8"));
   assert.equal(workflow.jobs.record.needs,"check");
   assert.equal(workflow.jobs.record.environment,"vigie-maintenance");
-  assert.deepEqual(Object.keys(workflow.on),["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(workflow.on),["workflow_call","workflow_dispatch"]);
+  const after = parse(readFileSync(".github/workflows/vigie-recovery-after-backup.yml","utf8"));
+  assert.deepEqual(after.on.workflow_run.types,["completed"]);
+  assert.match(after.jobs.plan.if,/head_repository.full_name == github.repository/);
+  assert.match(after.jobs.plan.if,/head_branch == github.event.repository.default_branch/);
+  assert.equal(after.jobs.restore.uses,"./.github/workflows/vigie-recovery-trial.yml");
+  assert.equal(after.jobs.restore.secrets,undefined);
 });
 test("Une archive Git locale contient bien le verrou candidat et ne touche pas aux sources",{skip:process.platform==="win32"},()=>{
   const base=mkdtempSync(join(tmpdir(),"review-test-"));

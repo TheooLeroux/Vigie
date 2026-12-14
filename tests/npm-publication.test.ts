@@ -70,6 +70,7 @@ for (const [provider, manager, probe] of [["railway", "npm", true], ["railway", 
         remember: async () => {},
         find: async () => undefined,
         preflight: async () => current,
+        recovery: async () => {},
         health: async () => {
           checked++;
         },
