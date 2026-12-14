@@ -133,6 +133,22 @@ test("Préparation npm : la version verrouillée prime sur le minimum déclaré 
   } finally { await rm(folder, { recursive: true, force: true }); }
 });
 
+test("Sélection : seule une correction précise, déclarée et contrôlée peut passer sous le verrou", async () => {
+  const api = registry({ parent: [{ version: "2.0.0" }, { version: "1.5.0" }, { version: "1.0.0" }] });
+  const screen = async (items: {name: string; version: string}[]) => new Set(items.map(packageIdentity));
+  const run = (range: string, repairs: string, check?: typeof screen) =>
+    compatibleVersions({ dependencies: { parent: range } }, "24.14.0", api, {}, { parent: "<2" }, {
+      lockedVersions: { parent: "2.0.0" }, remediationRanges: { parent: repairs }, screen: check,
+    });
+  await assert.rejects(run(">=1", "1.0.0"), CompatibilitySelectionError);
+  await assert.rejects(run("^2", "1.0.0", screen), CompatibilitySelectionError);
+  await assert.rejects(run(">=1", "^1", screen), CompatibilitySelectionError);
+  await assert.rejects(run(">=1", "1.0.0", async () => new Set()), CompatibilitySelectionError);
+  const exact = await run(">=1", "1.0.0", screen);
+  assert.equal(exact.versions.parent, "1.0.0");
+  assert.match(exact.warnings.join(" "), /Version antérieure retenue/);
+});
+
 test("Sélection : compare ses résultats à une énumération exhaustive de petits graphes", async () => {
   let seed = 7201;
   const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed; };

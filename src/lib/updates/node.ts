@@ -294,6 +294,7 @@ async function prepareSources(folder: string, roots: string[], names: string[], 
       ? npmDirectVersions(manifest, originalVersions.get(prefix + manager.lock) || "") : undefined;
     const select = (preferredRanges?: Record<string, string>) => compatibleVersions(manifest, nodeVersion, transport, extra, limits, {
       lockedVersions, recoverPrereleaseTag: true,
+      remediationRanges: remediation.constraints.get(root) ?? (planned && preferredRanges === planned ? planned : undefined),
       screen: items => checkPackageVersions(items, transport), rejectedCombinations: retry.rejected!.get(root), preferredRanges, platform: { os: "linux", cpu: process.arch, libc: "glibc" },
     });
     let upgraded: Awaited<ReturnType<typeof compatibleVersions>>;

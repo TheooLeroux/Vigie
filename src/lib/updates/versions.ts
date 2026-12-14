@@ -181,6 +181,8 @@ export type VersionSelectionOptions = {
   platform?: { os: string; cpu: string; libc?: string };
   searchBudget?: number;
   lockedVersions?: Record<string, string>;
+  // Only for the exact parent releases identified by the remediation planner.
+  remediationRanges?: Record<string, string>;
   migrateNode?: boolean;
   recoverPrereleaseTag?: boolean;
   retainLockedDeprecated?: ReadonlySet<string>;
@@ -228,7 +230,20 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
     (ranges.get(types) || []).every(range => satisfies(lockedTypes, range));
   const alignsTypes = (name: string, version: string) => name !== types ||
     version.split(".")[0] === nodeVersion.split(".")[0] || retainTypes && version === lockedTypes;
-const usable = (name: string, item: PackageVersion) => stableVersion(item.version) && (!item.deprecated || !!options.screen && options.retainLockedDeprecated?.has(name) && item.version === options.lockedVersions?.[name]) && compare(item.version, floors.get(name)!) >= 0 && (!Object.hasOwn(manifest.peerDependencies || {}, name) || acceptsPeer(item.version, manifest.peerDependencies[name])) && alignsTypes(name, item.version) && (!Object.hasOwn(limits, name) || [limits[name]].flat().every(range => satisfies(item.version, range))) && (!item.engines?.node || !!validRange(item.engines.node) && satisfies(nodeVersion, item.engines.node)) && (!options.platform || permits(item.os, options.platform.os) && permits(item.cpu, options.platform.cpu) && (!options.platform.libc || permits(item.libc, options.platform.libc)));
+  function respectsFloor(name: string, version: string) {
+    if (compare(version, floors.get(name)!) >= 0) return true;
+    const repairs = options.remediationRanges?.[name];
+    return !!options.screen && typeof repairs === "string" && repairs.split(" || ").includes(version) &&
+      ranges.get(name)!.every(range => satisfies(version, range));
+  }
+  const usable = (name: string, item: PackageVersion) => stableVersion(item.version) &&
+    (!item.deprecated || !!options.screen && options.retainLockedDeprecated?.has(name) && item.version === options.lockedVersions?.[name]) &&
+    respectsFloor(name, item.version) &&
+    (!Object.hasOwn(manifest.peerDependencies || {}, name) || acceptsPeer(item.version, manifest.peerDependencies[name])) &&
+    alignsTypes(name, item.version) &&
+    (!Object.hasOwn(limits, name) || [limits[name]].flat().every(range => satisfies(item.version, range))) &&
+    (!item.engines?.node || !!validRange(item.engines.node) && satisfies(nodeVersion, item.engines.node)) &&
+    (!options.platform || permits(item.os, options.platform.os) && permits(item.cpu, options.platform.cpu) && (!options.platform.libc || permits(item.libc, options.platform.libc)));
   async function screen() {
     const pending = [...domains].flatMap(([name, items]) => items.map(item => ({ name, version: item.version }))).filter(item => !screened.has(packageIdentity(item)));
     const safe = options.screen && pending.length ? await options.screen(pending) : new Set(pending.map(packageIdentity));
@@ -388,6 +403,8 @@ const usable = (name: string, item: PackageVersion) => stableVersion(item.versio
     }
   }
   const versions = Object.fromEntries([...chosen].map(([name, item]) => [name, item.version]));
+  for (const [name, item] of chosen) if (compare(item.version, floors.get(name)!) < 0)
+    warnings.push(`${name} · ${options.lockedVersions![name]} → ${item.version}. Version antérieure retenue dans la plage déclarée pour corriger une alerte de sécurité. Validation complète obligatoire.`);
   for (const [name, item] of chosen) if (item.deprecated)
     warnings.push(`${name}@${item.version} reste verrouillé sur une version déclarée obsolète. Vérifiez son utilisation et préparez sa migration ou son remplacement.`);
   for (const [name, item] of chosen) if (item.version !== latest.get(name)!.version) warnings.push(`${name} : ${item.version} retenue pour la compatibilité de l’ensemble (dernière publiée : ${latest.get(name)!.version}).`);
