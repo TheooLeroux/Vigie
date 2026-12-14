@@ -76,4 +76,14 @@ export function maintenanceCapability(target: Pick<UpdateTarget, "provider" | "r
 }
 export function allowsAutomaticMaintenance(target: UpdateTarget) { return !target.unavailable && (!target.capability || target.capability.status === "automatic" && !!target.capability.adapter); }
 export function workerTarget(target: UpdateTarget) { return target.provider === "railway" && target.capability?.adapter === "node-worker" && target.capability.status === "automatic"; }
-export function executionGroup(target: UpdateTarget) { return target.mode === "git" ? `git:${target.repository!.toLowerCase()}` : `${target.provider}:${target.connectionId}:${target.remoteId}:${target.environmentId || ""}`; }
+// Group dependency resolution separately from the repository-wide write lock.
+export function executionGroup(target: UpdateTarget, source?: SourceQualification) {
+  if (target.mode !== "git") return `${target.provider}:${target.connectionId}:${target.remoteId}:${target.environmentId || ""}`;
+  const repository = `git:${target.repository!.toLowerCase()}`;
+  if (target.root && !target.sharedLock && source?.family === "node" && source.sharedLock === false &&
+      source.repository === target.repository && source.root === target.root &&
+      ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"].includes(source.lock || "")) {
+    return repository + ":" + JSON.stringify([target.branch, target.root]);
+  }
+  return repository;
+}

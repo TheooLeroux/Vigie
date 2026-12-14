@@ -72,7 +72,7 @@ export type UpdateResult = {
     trials?: { scope: string; status: "passed" | "blocked" | "incomplete"; message: string }[] };
   catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number };
   stopPhase?: "before" | "after";
-  assessment?: { changes: string[]; limitation?: string; sourceCommit?: string };
+  assessment?: { changes: string[]; limitation?: string; sourceCommit?: string; requiresApproval?: true };
   targetId: string;
   name: string;
   stage: UpdateStage;

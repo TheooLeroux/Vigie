@@ -1,3 +1,4 @@
+import { packageIdentity } from "../src/lib/updates/advisories";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
@@ -71,6 +72,39 @@ async function fixture(parent = "2.0.0", range = "^1.0.0") {
   return { folder, manifest, content, originals };
 }
 const noPatch: typeof runCommand = async () => JSON.stringify({ patches: [] });
+
+test("Remédiation : retrouve une branche indirecte corrigée plus ancienne sans forcer une version hors plage", async () => {
+  const current = await fixture("3.1.14", "^10.2.1");
+  const finding = { ...alert, version: "10.2.6" };
+  const content = lock("3.1.14", "^10.2.1", finding.version);
+  const transport = registry([
+    { version: "3.1.14", dependencies: { indirect: "^10.2.1" } },
+    { version: "3.1.11", dependencies: { indirect: "^3.1.2" } },
+    { version: "2.9.9", dependencies: { indirect: "^3" } },
+  ], ["11.0.13", "3.1.5"], { indirect: ["11.0.13", "10.2.6", "3.1.5"].map(version => ({ version })) });
+  try {
+    await writeFile(join(current.folder, "package-lock.json"), content);
+    const plan = (simulate = false) => createNodeRemediator(transport, noPatch, simulate).plan(current.folder, "", ["package.json", "package-lock.json"], [finding], "24.14.0");
+    const declare = (manifest: object) => writeFile(join(current.folder, "package.json"), JSON.stringify(manifest));
+    await declare({ dependencies: { parent: "^3.0.0" } });
+    assert.deepEqual(await plan(), { parent: "3.1.11" });
+    await declare({ dependencies: { parent: "3.1.14" } });
+    assert.equal(await plan(true), undefined);
+    const manifest = { devDependencies: { parent: "^3.1.14" } };
+    await declare(manifest);
+    assert.equal(await plan(), undefined);
+    const repairs = await plan(true);
+    assert.deepEqual(repairs, { parent: "3.1.11" });
+    const select = (assessDevRollback: boolean) => compatibleVersions(manifest, "24.14.0", transport, {}, repairs, {
+      assessDevRollback, lockedVersions: { parent: "3.1.14" }, remediationRanges: repairs,
+      screen: async items => new Set(items.map(packageIdentity)),
+    });
+    await assert.rejects(select(false));
+    const result = await select(true);
+    assert.equal(result.versions.parent, "3.1.11");
+    assert.match(result.warnings.join(" "), /Validation manuelle/);
+  } finally { await rm(current.folder, { recursive: true, force: true }); }
+});
 
 test("Remédiation : trouve un parent corrigé au-delà des quarante premières versions", async () => {
   const current = await fixture("3.0.55");

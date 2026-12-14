@@ -183,11 +183,20 @@ export type VersionSelectionOptions = {
   lockedVersions?: Record<string, string>;
   // Only for the exact parent releases identified by the remediation planner.
   remediationRanges?: Record<string, string>;
+  assessDevRollback?: boolean;
   migrateNode?: boolean;
   recoverPrereleaseTag?: boolean;
   retainLockedDeprecated?: ReadonlySet<string>;
   verifiedNodeTypesTarball?: boolean;
 };
+
+// A simulation may test a development tool below its declared minimum, within
+// the same compatibility line. Never relax a runtime or peer declaration.
+export function devRollbackCandidate(manifest: Record<string, any>, name: string, installed: unknown, version: string) {
+  return stableVersion(installed) && compare(version, installed) < 0 && satisfies(installed, "^" + version) &&
+    Object.hasOwn(manifest.devDependencies || {}, name) && satisfies(installed, manifest.devDependencies[name]) &&
+    ![manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies].some(section => Object.hasOwn(section || {}, name));
+}
 
 export async function compatibleVersions(manifest: Record<string, any>, nodeVersion: string, transport: typeof fetch = fetch, extra: Record<string, string> = {}, limits: Record<string, string | string[]> = {}, options: VersionSelectionOptions = {}) {
   const next = structuredClone(manifest), warnings: string[] = [];
@@ -234,7 +243,8 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
     if (compare(version, floors.get(name)!) >= 0) return true;
     const repairs = options.remediationRanges?.[name];
     return !!options.screen && typeof repairs === "string" && repairs.split(" || ").includes(version) &&
-      ranges.get(name)!.every(range => satisfies(version, range));
+      (ranges.get(name)!.every(range => satisfies(version, range)) ||
+        options.assessDevRollback === true && !Object.hasOwn(extra, name) && devRollbackCandidate(manifest, name, options.lockedVersions?.[name], version));
   }
   const usable = (name: string, item: PackageVersion) => stableVersion(item.version) &&
     (!item.deprecated || !!options.screen && options.retainLockedDeprecated?.has(name) && item.version === options.lockedVersions?.[name]) &&
@@ -403,8 +413,12 @@ export async function compatibleVersions(manifest: Record<string, any>, nodeVers
     }
   }
   const versions = Object.fromEntries([...chosen].map(([name, item]) => [name, item.version]));
-  for (const [name, item] of chosen) if (compare(item.version, floors.get(name)!) < 0)
-    warnings.push(`${name} · ${options.lockedVersions![name]} → ${item.version}. Version antérieure retenue dans la plage déclarée pour corriger une alerte de sécurité. Validation complète obligatoire.`);
+  for (const [name, item] of chosen) if (compare(item.version, floors.get(name)!) < 0) {
+    const reason = ranges.get(name)!.every(range => satisfies(item.version, range))
+      ? "Version antérieure retenue dans la plage déclarée pour corriger une alerte de sécurité. Validation complète obligatoire."
+      : "Simulation hors de la plage de développement déclarée. Validation manuelle requise avant toute publication.";
+    warnings.push(`${name} · ${options.lockedVersions![name]} → ${item.version}. ${reason}`);
+  }
   for (const [name, item] of chosen) if (item.deprecated)
     warnings.push(`${name}@${item.version} reste verrouillé sur une version déclarée obsolète. Vérifiez son utilisation et préparez sa migration ou son remplacement.`);
   for (const [name, item] of chosen) if (item.version !== latest.get(name)!.version) warnings.push(`${name} : ${item.version} retenue pour la compatibilité de l’ensemble (dernière publiée : ${latest.get(name)!.version}).`);
