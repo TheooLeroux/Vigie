@@ -3,6 +3,7 @@ import { z } from "zod";
 import { activityDetail, database, readActivity, requireProject, visibleActivity } from "./db";
 import { activityCategories, activityKinds, activityViews, assessmentChangeActivity, automaticControlActivity, inventoryActivity, repeatableActivityFailures } from "./activity-model";
 import { isPostgres } from "./storage";
+import { updateStorage } from "./updates/storage";
 import type { Workspace } from "./types";
 
 const filtersSchema = z.object({
@@ -85,6 +86,25 @@ async function activitySelection(filters: z.infer<typeof filtersSchema>, workspa
         AND ${activityDetail} NOT LIKE '%, 0 échec(s), %')
     )`);
     where.push(unresolvedServiceControl());
+    if (workspace === "live") {
+      await updateStorage();
+      // Link legacy failures to their own run using the original message and
+      // timestamps. A partial retry or a day with no eligible service cannot
+      // resolve a failure for a different set of targets.
+      where.push(`(${actionCode} <> 'updates.assessment_failed' OR NOT EXISTS (
+        SELECT 1 FROM update_runs failed
+        JOIN update_runs retry ON retry.project_id=failed.project_id
+        WHERE failed.project_id=activity.project_id AND failed.stage='failed' AND retry.stage='completed'
+          AND json_extract(failed.data,'$.purpose')='assessment'
+          AND json_extract(retry.data,'$.purpose')='assessment'
+          AND json_extract(failed.data,'$.message')=json_extract(activity.data,'$.detail')
+          AND json_extract(activity.data,'$.createdAt') BETWEEN json_extract(failed.data,'$.createdAt') AND json_extract(failed.data,'$.updatedAt')
+          AND json_extract(retry.data,'$.createdAt')>json_extract(failed.data,'$.updatedAt')
+          AND json_extract(retry.data,'$.targets')=json_extract(failed.data,'$.targets')
+          AND json_extract(retry.data,'$.targets')<>'[]'
+          AND json_extract(retry.data,'$.results')<>'[]'
+      ))`);
+    }
   }
   if (filters.query) {
     const text = ["json_extract(data,'$.projectName')", activityDetail, "json_extract(data,'$.actorName')", "json_extract(data,'$.action')"]

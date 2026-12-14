@@ -289,6 +289,9 @@ export const visibleActivity = "COALESCE(json_extract(data,'$.action'),'') NOT I
 // Never expose raw runner output from failed assessments. Classify known
 // failures with fixed, searchable guidance, including historical records.
 export const activityDetail = `CASE WHEN json_extract(data,'$.action')='updates.assessment_failed' THEN CASE
+  WHEN json_extract(data,'$.detail') LIKE '%Réponse de l’agent WordPress en attente%' OR json_extract(data,'$.detail') LIKE '%Agent WordPress sans signal%' THEN 'Agent WordPress sans réponse. Vérifiez le dernier signal signé, la tâche cron PHP et les opérations en cours.'
+  WHEN json_extract(data,'$.detail') LIKE '%Le contrôle Railway a expiré.%' THEN 'Observation Railway expirée. Actualisez les services du projet puis relancez le bilan.'
+  WHEN json_extract(data,'$.detail') LIKE '%Aucune version admissible pour @types/node.%' THEN 'Vérifiez les types Node verrouillés et la version de Node du constructeur.'
   WHEN json_extract(data,'$.detail') LIKE '%constructeur actif NIXPACKS%' THEN 'Railway utilise NIXPACKS en production. Vérifiez la migration vers RAILPACK.'
   WHEN json_extract(data,'$.detail') LIKE '%source ou la branche du déploiement actif%' THEN 'Railway ne confirme pas la source Git. Vérifiez le reçu du déploiement actif.'
   WHEN json_extract(data,'$.detail') LIKE '%source de ce déploiement statique%' THEN 'Vérifiez le dépôt et le commit de la production statique Vercel.'
