@@ -102,6 +102,7 @@ export type UpdateRun = {
   assessmentOrigin?: "maintenance" | "manual";
   assessmentEngine?: string;
   assessmentSources?: Record<string, string>;
+  assessmentCatalogs?: Record<string, string>;
   reviewOnlyIds?: string[];
   nodeReceipts?: import("./node-current").NodeValidationReceipt[];
   id: string;

@@ -6,6 +6,7 @@ import { waitForSelfInventory } from "./self-assessment";
 import { startProjectUpdate } from "./service";
 import { readUpdateHistory, updateStorage } from "./storage";
 import type { UpdateRun } from "./types";
+import { assessmentSilenceTimeout } from "./progress";
 import { assessmentHasNoTarget } from "./assessment";
 
 // Assessments can never have published anything. Only an unchanged report with
@@ -17,7 +18,7 @@ export async function expireInterruptedAssessments(now = Date.now(), projectId?:
     .all(...(projectId ? [projectId] : [])) as { data: string }[];
   for (const row of rows) {
     const run = JSON.parse(row.data) as UpdateRun;
-    if (now - Date.parse(run.updatedAt) < 2 * 60 * 60_000) continue;
+    if (now - Date.parse(run.updatedAt) < assessmentSilenceTimeout) continue;
     run.stage = "failed"; run.updatedAt = new Date(now).toISOString(); run.message = "Bilan préalable interrompu : aucun résultat actuel confirmé, aucune installation effectuée.";
     await transaction(async () => {
       const changed = await db.prepare("UPDATE update_runs SET stage=?,data=? WHERE id=? AND data=?").run(run.stage, JSON.stringify(run), run.id, row.data);
