@@ -91,6 +91,32 @@ test("Activité et historique : seuls les bilans en échec et les nouvelles prop
   }
 });
 
+test("À suivre conserve un bilan échoué jusqu’à une reprise complète du même périmètre", async () => {
+  const p = await project("Assessment retry fixture");
+  const detail = "Réponse de l’agent WordPress en attente pour " + randomUUID();
+  const at = (second: number) => new Date(Date.UTC(2026, 1, 1, 0, 0, second)).toISOString();
+  await save("activity", "live", { id: randomUUID(), projectId: p.id, projectName: p.name,
+    action: "updates.assessment_failed", detail, createdAt: at(10) }, p.id);
+  const db = await updateStorage();
+  const run = async (second: number, stage: string, ids: string[]) => {
+    const id = randomUUID();
+    await db.prepare("INSERT INTO update_runs(id,project_id,stage,data) VALUES(?,?,?,?)").run(id,p.id,stage,JSON.stringify({
+      id, projectId: p.id, purpose: "assessment", stage, message: detail, createdAt: at(second), updatedAt: at(second+2),
+      targets: ids.map(id => ({id})), results: ids.map(targetId => ({targetId, stage})),
+    }));
+  };
+  await run(9, "failed", ["a","b"]);
+  await run(3, "completed", ["a","b"]);
+  await run(15, "completed", ["a"]);
+  await run(18, "completed", []);
+  const focus = () => activityPage({ projectId: p.id, view: "focus" }, "live");
+  assert.equal((await focus()).total, 1);
+  assert.match((await focus()).items[0].detail, /cron PHP/);
+  await run(21, "completed", ["a","b"]);
+  assert.equal((await focus()).total, 0);
+  assert.equal((await activityPage({ projectId: p.id, view: "complete", query: "assessment_failed" }, "live")).total, 1);
+});
+
 test("À suivre : les échecs et propositions sont recherchés dans tout le journal", async () => {
   const p = await project("Focus activity fixture");
   const samples = [

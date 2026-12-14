@@ -14,6 +14,7 @@ test("Le dernier rejet du verrou explique le blocage sans recopier une sortie ar
   assert.doesNotMatch(buildStopDiagnostic([advisory+" private"],"ERROR",true), /private|@demo/);
   assert.doesNotMatch(buildStopDiagnostic(["VIGIE_STEP tests", advisory],"ERROR",true), /@demo/);
   assert.match(buildStopDiagnostic(["Verrou pnpm autonome requis."],"ERROR",true), /pnpm-workspace/);
+  assert.match(buildStopDiagnostic(["Le verrou de la production pnpm ne peut plus être reproduit."],"ERROR",true), /verrou pnpm du déploiement actif/);
 });
 
 test("Chaque ligne utilise l’observation du bon service, de la bonne connexion et du bon environnement", () => {
