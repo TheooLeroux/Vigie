@@ -20,7 +20,7 @@ import { inspectArchive, recordArchive } from "./vercel-archive-source";
 import { DatabaseCheckError } from "./database-check";
 import { staticPreflight } from "./vercel-static";
 import { sourceBlock, previewTargets, deploymentNodePin, type PreviewRun } from "./preview-targets";
-import { receiptVersions } from "./observed-npm-proposal";
+import { receiptVersions } from "./receipt-versions";
 
 const schema = `CREATE TABLE IF NOT EXISTS vercel_preview_runs (
   connection_id TEXT NOT NULL REFERENCES vercel_connections(id) ON DELETE CASCADE,

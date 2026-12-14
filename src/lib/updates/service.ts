@@ -27,7 +27,7 @@ import { railpackImageIdentity } from "./railpack-image-report";
 import { projectRailpackReports } from "./railpack-image-control";
 import { assessmentHasNoTarget, noAssessmentTargetMessage, failedWordPressInspections } from "./assessment";
 import type { ProjectObservationDetail } from "../types";
-import { reviewKind } from "./review-assessment";
+import { reviewKind } from "./review-eligibility";
 
 function eligibleForAssessment(detail: ProjectObservationDetail, targets: UpdateState["targets"]) {
   const hosted = previewTargets(detail.project, detail, { targets }, true, true);
