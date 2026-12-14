@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { matchesBrowserProof, browserBuildInputs } from "../src/lib/updates/browser-test-proof";
 import { qualifiedDependencies } from "../src/lib/updates/qualified-dependencies";
+import { applySourceBlocks, qualificationPending } from "../src/lib/updates/preview-targets";
+import type { VercelProjectView } from "../src/lib/vercel-types";
 import { hostedCraRoutes } from "../src/lib/updates/hosted-cra-output";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,6 +71,26 @@ test("Railpack reprend la version Node attestée par tous les processus et répl
 });
 import type { AutomaticControl } from "../src/lib/automatic-control-state";
 import type { UpdateTarget } from "../src/lib/updates/types";
+
+test("Le bilan et la publication attendent le contrôle du dernier déploiement, même à commit inchangé", () => {
+  const commit = "b".repeat(40);
+  const target = {id:"web",remoteId:"prj_a",provider:"vercel",projectId:"p",connectionId:"c",repository:"owner/repo",root:"",mode:"git"} as UpdateTarget;
+  const remote = {id:"prj_a",connectionId:"c",production:{state:"READY",id:"dpl_active",commit}} as VercelProjectView;
+  const control = (id: string, revision: string) => ({targetId:"web",
+    identity: JSON.stringify(["web","p","c","owner/repo","",[[id, revision]]]),
+    sourceQualification:{schema:1,family:"node",repository:"owner/repo",root:"",commit:revision,
+      manifests:["package.json"],lock:"package-lock.json",scripts:["build"],sharedLock:false,checkedAt:new Date().toISOString()}
+  } as AutomaticControl);
+  for (const [id, revision] of [["dpl_previous",commit],["dpl_active","a".repeat(40)]]) {
+    const item = {...target};
+    applySourceBlocks([item],[remote],[],[control(id,revision)]);
+    assert.equal(item.sourceBlock,qualificationPending);
+    assert.equal(projectUpdateActions({targets:[item],runs:[],enabled:true}).regular.length,0);
+  }
+  const item = {...target};
+  applySourceBlocks([item],[remote],[],[control("dpl_active", commit)]);
+  assert.equal(item.sourceBlock,undefined);
+});
 
 test("Deux services d’un dépôt utilisent chacun le commit et le verrou de leur propre production", () => {
   for (const [root, commit] of [["frontend", "a".repeat(40)], ["backend", "b".repeat(40)]]) {

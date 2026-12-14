@@ -29,6 +29,7 @@ import { projectUpdates, startFullProjectUpdate, startManualAssessment, startPro
 import { readUpdateSource } from "@/lib/updates/storage";
 import { updateTargets } from "@/lib/updates/targets";
 import { refreshProjectHosting, retryProjectControls } from "@/lib/updates/refresh-hosting";
+import { qualificationPending } from "@/lib/updates/preview-targets";
 import { projectSummaries } from "@/lib/project-summaries";
 import { readProjectRoutings } from "@/lib/production-routing";
 import { publicHosting } from "@/lib/production-observation";
@@ -156,7 +157,8 @@ async function handleRequest(request: Request, context: Context) {
       const refresh = await refreshProjectHosting(input.projectId, undefined, { wordpress: true, force: input.force });
       const state = await projectUpdates(input.projectId);
       let queued = false;
-      if (input.force && state.automaticControls?.some(control => control.error)) {
+      if (input.force && (state.automaticControls?.some(control => control.error) ||
+          state.targets.some(target => target.sourceBlock === qualificationPending))) {
         try { queued = await retryProjectControls(input.projectId); }
         catch { refresh.errors.push("La relance des analyses GitHub n’a pas pu être confirmée."); }
       }
