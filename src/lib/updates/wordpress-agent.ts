@@ -130,6 +130,13 @@ export function checkAgentHeartbeat(raw: string, settings: LocalAgentSettings, r
   if (now - signal.data.time * 1000 > 10 * 60_000)
     throw new ApiError("Agent WordPress sans signal depuis plus de dix minutes. Vérifiez la tâche cron PHP et les opérations en cours avant de relancer.", 409);
 }
+export class WordPressOperationError extends ApiError {
+  constructor(readonly code: string, operation: AgentOperation, elapsed?: number) {
+    const label = { inspect: "inspection", backup: "sauvegarde", update: "mise à jour", restore: "restauration" }[operation];
+    const duration = elapsed !== undefined && elapsed >= 0 ? ` après ${elapsed} s` : "";
+    super(`Échec du contrôle WordPress : ${code} · ${label}${duration}.`);
+  }
+}
 export async function confirmedAgentOperation(files: ReturnType<typeof cpanelAgentFiles>, settings: LocalAgentSettings, root: string, runId: string,
   operation: "inspect" | "backup" | "update", extra: { webPhp?: string; plan?: import("./wordpress-security").WordPressUpdatePlan } = {}) {
   const id = agentRequestId(runId, operation);
@@ -154,12 +161,13 @@ export async function confirmedAgentOperation(files: ReturnType<typeof cpanelAge
     if (raw) {
       const value = resultSchema.parse(openAgentPayload(JSON.parse(raw), settings.secret));
       if (value.id !== id || value.runId !== runId || value.root !== root || value.operation !== operation) throw new ApiError("Résultat WordPress non concordant.");
-      if (value.stage === "failed") throw new ApiError("Échec du contrôle WordPress : " + value.error);
+      if (value.stage === "failed") throw new WordPressOperationError(value.error || "unknown", operation,
+        value.finishedAt === undefined ? undefined : value.finishedAt - value.startedAt);
       if (value.stage === "completed") return value.result || {};
     }
     await new Promise(resolve => setTimeout(resolve, 5000));
   }
-  throw new ApiError("Réponse de l’agent WordPress en attente pour " + runId);
+  throw new ApiError("Réponse de l’agent WordPress en attente après 15 min · " + operation + ".");
 }
 export async function assertAgentRunStopped(files: AgentFiles, settings: LocalAgentSettings, root: string, runId: string) {
   for (const operation of ["inspect", "backup", "update", "restore"] as const) {

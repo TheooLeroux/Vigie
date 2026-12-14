@@ -27,7 +27,7 @@ export async function recordProjectRepair(target: UpdateTarget, revision: string
     const saved = await db.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO NOTHING")
       .run(key, reason, "9999-12-31T00:00:00.000Z");
     if (saved.changes) {
-      await log("live", "updates.source.failed", message, target.projectId);
+      await log("live", "updates.source.failed", message, target.projectId, undefined, target.id);
       await queueWatchAlert(target.provider === "o2switch" ? "wordpress" : target.provider, key, target.projectId);
     }
   });

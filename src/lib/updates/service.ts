@@ -27,6 +27,7 @@ import { railpackImageIdentity } from "./railpack-image-report";
 import { projectRailpackReports } from "./railpack-image-control";
 import { assessmentHasNoTarget, noAssessmentTargetMessage, failedWordPressInspections } from "./assessment";
 import type { ProjectObservationDetail } from "../types";
+import { deferRepeatedAssessment, assessmentInputsChanged } from "./assessment-retry";
 import { reviewKind } from "./review-eligibility";
 
 function eligibleForAssessment(detail: ProjectObservationDetail, targets: UpdateState["targets"]) {
@@ -158,6 +159,7 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
   const db = await updateStorage();
   if (options.assessment) {
     candidate.purpose = "assessment";
+    if (/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA ?? "")) candidate.assessmentEngine = process.env.GITHUB_SHA;
     const reviewOnlyIds = targets.filter(t => reviews.some(review => review.id === t.id)).map(t => t.id);
     if (reviewOnlyIds.length) candidate.reviewOnlyIds = reviewOnlyIds;
     if (options.requestId) candidate.assessmentOrigin = "manual";
@@ -191,11 +193,14 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
     if (existing?.purpose === "assessment" && !options.assessment) throw new ApiError("Un bilan préalable est en cours. Attendez sa fin avant de lancer une installation.", 409);
     if (existing) return { run: existing, created: false };
     if (options.assessment && !options.requestId) {
-      const today = recorded.filter(run => run.purpose === "assessment" && run.assessmentOrigin !== "maintenance" && run.createdAt.slice(0, 10) === now.slice(0, 10))
-        .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+      const history = recorded.filter(run => run.purpose === "assessment" && run.assessmentOrigin !== "maintenance")
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+      if (!options.retryAssessment && deferRepeatedAssessment(candidate, history)) return { run: history[0], created: false };
+      const today = history.find(run => run.createdAt.slice(0, 10) === now.slice(0, 10));
       if (today) {
         const canRetry = today.stage === "failed" || (assessmentHasNoTarget(today) && targets.length > 0);
-        if (!options.retryAssessment || !canRetry) return { run: today, created: false };
+        const changed = canRetry && assessmentInputsChanged(today, candidate);
+        if (!changed && (!options.retryAssessment || !canRetry)) return { run: today, created: false };
       }
     }
     const scopes = [...new Set(targets.map(updateScope))].sort();

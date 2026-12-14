@@ -99,6 +99,7 @@ export type UpdateRun = {
   requestId?: string;
   purpose?: "assessment";
   assessmentOrigin?: "maintenance" | "manual";
+  assessmentEngine?: string;
   assessmentSources?: Record<string, string>;
   reviewOnlyIds?: string[];
   nodeReceipts?: import("./node-current").NodeValidationReceipt[];

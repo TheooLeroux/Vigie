@@ -1336,3 +1336,24 @@ article.activity-event {
 .connection-settings .connection-meta { margin: 0 0 12px; }
 .connection-settings-actions { margin-bottom: 10px; }
 .connection-project-group .railway-projects { margin-top: 0; }
+
+/* Historique des incidents */
+.incident-summary { margin-top: 16px; padding: 14px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.incident-summary p, .incident-info { font-size: 12px; color: var(--text); line-height: 1.6; }
+.incident-states { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.incident-states button { background: var(--soft); border-radius: 7px; color: var(--text); padding: 8px 10px; font-size: 12px; border: 1px solid transparent; }
+.incident-states button:hover { border-color: var(--line); }
+.incident-states button[aria-pressed="true"] { border-color: var(--green); color: var(--ink); background: var(--paper); }
+.incident-states b { padding-left: 4px; font-variant-numeric: tabular-nums; }
+.incident-summary summary { cursor: pointer; margin-top: 10px; font-size: 13px; font-weight: 600; color: var(--green); }
+.incident-summary details div, .incident-info > div { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 14px; }
+.incident-summary details div { margin-block: 10px; gap: 12px 26px; font-size: 12px; }
+.incident-summary details b { display: block; font-size: 19px; }
+.incident-info { margin-top: 8px; }
+.incident-info [data-state] { padding: 2px 8px; border-radius: 6px; background: var(--warning-bg, #fff3e1); color: var(--warning, #854612); }
+.incident-info [data-state="recovered"] { background: var(--success-bg, var(--soft)); color: var(--success, var(--green)); }
+.incident-delay { color: var(--accent-text, #933920); font-weight: 600; }
+@media (max-width: 480px) {
+  .activity-view-switch { width: 100%; flex-wrap: wrap; }
+  .activity-view-switch button { flex: 1 1 auto; font-size: 12px; padding-inline: 5px; }
+}

@@ -8,7 +8,7 @@ import { readProjectRouting } from "../production-routing";
 import { requireProject } from "../db";
 import { readUpdateSource } from "./storage";
 import { backupRevision, recordProjectRepair } from "./project-repair";
-import { timedOutBackup, accountWordPressBackup, assertAgentRunStopped, agentDirectory, confirmedAgentOperation, cpanelAgentFiles } from "./wordpress-agent";
+import { WordPressOperationError, timedOutBackup, accountWordPressBackup, assertAgentRunStopped, agentDirectory, confirmedAgentOperation, cpanelAgentFiles } from "./wordpress-agent";
 import { checkWordPressRequirements, wordpressPlanSchema } from "./wordpress-security";
 import { freeWordPressScanner } from "./wordpress-free-security";
 import { wordpressMaintenanceCheck } from "./wordpress-maintenance";
@@ -29,7 +29,7 @@ export async function inspectProductionWordPress(target: UpdateTarget, runId: st
     if (agent.directory !== agentDirectory(site.documentRoot, connection.username)) throw new Error("Racine de l’agent WordPress différente.");
     const files = cpanelAgentFiles(connection, agent.directory);
     const inspect = await confirmedAgentOperation(files, agent, site.documentRoot, runId, "inspect").catch(error => {
-      if (!(error instanceof Error) || error.message !== "Échec du contrôle WordPress : command_failed") throw error;
+      if (!(error instanceof WordPressOperationError) || error.code !== "command_failed") throw error;
       return confirmedAgentOperation(files, agent, site.documentRoot, randomUUID(), "inspect");
     });
     const eligibility = z.object({ home: z.string().url(), fileModsDisabled: z.literal(false), multisite: z.literal(false) }).parse(inspect.eligibility);
@@ -80,7 +80,7 @@ export async function runProductionWordPress(target: UpdateTarget, result: Updat
     await progress("checking", "Sauvegarde des fichiers et de la base WordPress sur le compte d’hébergement.");
     await accountWordPressBackup(target.connectionId, () => confirmedAgentOperation(files, agent, target.root, runId, "backup", { webPhp: plan.php }),
       () => assertAgentRunStopped(files, agent, target.root, runId)).catch(async error => {
-        if (error instanceof Error && error.message === "Échec du contrôle WordPress : process_limit") {
+        if (error instanceof WordPressOperationError && error.code === "process_limit") {
           const reason = await qualifyBackupFailure(target, runId);
           if (reason) throw new ApiError(reason, 409);
         }

@@ -6,6 +6,27 @@ import { tailscaleChannel } from "./image-policy";
 
 export type ResolvedImage = { channel: string; reference: string; digest: string; indexDigest: string; version?: string };
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
+// Only fixed labels reach the journal. Never include request headers, tokens or response bodies.
+type Step = "versions GitHub" | "authentification Docker" | "manifeste Docker";
+async function catalogueRead(step: Step, request: () => Promise<Response>, optional = false) {
+  for (let attempt = 0; ; attempt++) {
+    const response = await request().catch(() => {
+      throw new ApiError(`Tailscale · ${step} · lecture réseau interrompue.`, 502);
+    });
+    if (response.ok || (optional && response.status === 404)) return response;
+    const hint = response.headers.get("retry-after");
+    const delay = hint === null ? 1_000 : /^\d+$/.test(hint) ? Number(hint) * 1000 : Date.parse(hint) - Date.now();
+    const quota = step === "versions GitHub" && response.headers.get("x-ratelimit-remaining") === "0";
+    await response.body?.cancel().catch(() => undefined);
+    if (!attempt && [429, 502, 503, 504].includes(response.status) && Number.isFinite(delay) && delay <= 5_000 && !quota) {
+      await new Promise(resolve => setTimeout(resolve, Math.max(1000, delay)));
+      continue;
+    }
+    const reason = quota ? "Quota GitHub épuisé." : response.status === 403 ? "Accès refusé." : "Lecture impossible.";
+    const wait = hint && Number.isFinite(delay) && delay > 0 ? ` Attendre ${Math.ceil(delay / 1000)} s.` : "";
+    throw new ApiError(`Tailscale · ${step} · HTTP ${response.status}. ${reason}${wait}`, 502);
+  }
+}
 async function bounded(response: Response) {
   if (!response.ok || !response.body) throw new ApiError(`Le registre officiel refuse la lecture de l’image (${response.status}).`, 502);
   const reader = response.body.getReader(), chunks: Uint8Array[] = []; let size = 0;
@@ -13,13 +34,13 @@ async function bounded(response: Response) {
   return Buffer.concat(chunks);
 }
 async function tailscaleRegistryToken(transport: typeof fetch): Promise<string> {
-  const authentication = await transport("https://auth.docker.io/token?service=registry.docker.io&scope=repository:tailscale/tailscale:pull", { redirect: "error", signal: AbortSignal.timeout(20_000) });
+  const authentication = await catalogueRead("authentification Docker", () => transport("https://auth.docker.io/token?service=registry.docker.io&scope=repository:tailscale/tailscale:pull", { redirect: "error", signal: AbortSignal.timeout(20_000) }));
   const token = JSON.parse((await bounded(authentication)).toString("utf8")).token;
   if (typeof token !== "string" || !token || token.length > 16_000) throw new ApiError("Authentification du registre officiel invalide.", 502);
   return token;
 }
 async function resolveTailscaleTag(tag: string, token: string, transport: typeof fetch): Promise<ResolvedImage | null> {
-  const response = await transport(`https://registry-1.docker.io/v2/tailscale/tailscale/manifests/${tag}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" }, redirect: "error", signal: AbortSignal.timeout(20_000) });
+  const response = await catalogueRead("manifeste Docker", () => transport(`https://registry-1.docker.io/v2/tailscale/tailscale/manifests/${tag}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" }, redirect: "error", signal: AbortSignal.timeout(20_000) }), tag !== "stable");
   if (tag !== "stable" && response.status === 404) return null;
   const bytes = await bounded(response), digest = response.headers.get("docker-content-digest");
   if (!digest || !digestPattern.test(digest) || digest !== "sha256:" + createHash("sha256").update(bytes).digest("hex")) throw new ApiError("L’empreinte de l’image officielle n’est pas vérifiable.", 502);
@@ -32,9 +53,10 @@ async function resolveTailscaleTag(tag: string, token: string, transport: typeof
 }
 
 export async function* resolveTailscaleCandidates(currentVersion: string, transport: typeof fetch = fetch) {
-  const response = await transport("https://api.github.com/repos/tailscale/tailscale/releases?per_page=8", {
-    headers: { Accept: "application/vnd.github+json" }, redirect: "error", signal: AbortSignal.timeout(20_000),
-  });
+  const github = process.env.VIGIE_RELEASES_READ_TOKEN;
+  const response = await catalogueRead("versions GitHub", () => transport("https://api.github.com/repos/tailscale/tailscale/releases?per_page=8", {
+    headers: { Accept: "application/vnd.github+json", ...(github && { Authorization: `Bearer ${github}` }) }, redirect: "error", signal: AbortSignal.timeout(20_000),
+  }));
   const releases = z.array(z.object({ tag_name: z.string(), prerelease: z.boolean(), draft: z.boolean() })).min(1).max(8)
     .parse(JSON.parse((await bounded(response)).toString("utf8")));
   const tags = [...new Set(releases.filter(release => !release.prerelease && !release.draft).map(release => release.tag_name)

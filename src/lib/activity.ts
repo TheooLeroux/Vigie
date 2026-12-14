@@ -1,3 +1,4 @@
+import { incidentGroups, incidentEvidence, assessmentCounts } from "./incident-history";
 import { ApiError } from "./http";
 import { z } from "zod";
 import { activityDetail, database, readActivity, requireProject, visibleActivity } from "./db";
@@ -13,6 +14,7 @@ const filtersSchema = z.object({
   since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   page: z.coerce.number().int().min(0).max(40_000).default(0),
   view: z.enum(activityViews).optional(),
+  incidentState: z.enum(["open", "unverified", "recovered", "delayed"]).optional(),
 });
 const pageSize = 25;
 const actionCode = "json_extract(data,'$.action')";
@@ -23,7 +25,7 @@ const collectionKey = `COALESCE(
   'event:' || id
 )`;
 
-function unresolvedServiceControl() {
+function serviceRecovery() {
   const recovery = "json_extract(recovered.data,'$.detail')";
   const failure = "json_extract(activity.data,'$.detail')";
   const recoveredSubject = (start: string, end: string, before: string, after: string) => {
@@ -42,8 +44,7 @@ function unresolvedServiceControl() {
     ${isPostgres() ? "STRPOS" : "INSTR"}(${failure}, ' : ') - LENGTH('Collecte impossible sur ') - 1)`;
   // Match the exact subject, including legacy recovery messages. A later
   // success on another site of the same project cannot close this incident.
-  return `(${actionCode} NOT IN ('hosting.control_failed','hosting.inventory_failed','hosting.failed') OR NOT EXISTS (
-    SELECT 1 FROM activity recovered WHERE recovered.workspace=activity.workspace
+  return `(SELECT MIN(json_extract(recovered.data,'$.createdAt')) FROM activity recovered WHERE recovered.workspace=activity.workspace
     AND (recovered.project_id=activity.project_id OR (recovered.project_id IS NULL AND activity.project_id IS NULL))
     AND json_extract(recovered.data,'$.createdAt')>json_extract(activity.data,'$.createdAt')
     AND CASE json_extract(activity.data,'$.action')
@@ -57,7 +58,11 @@ function unresolvedServiceControl() {
         json_extract(recovered.data,'$.action')='hosting.control_recovered' AND
         ${recoveredSubject("Découverte o2switch rétablie sur ", ".", "Connexion « ", " » refusée ou indisponible (")}
       ELSE FALSE END
-  ))`;
+  )`;
+}
+
+function unresolvedServiceControl() {
+  return `(${actionCode} NOT IN ('hosting.control_failed','hosting.inventory_failed','hosting.failed') OR ${serviceRecovery()} IS NULL)`;
 }
 
 function incidentEntryKey() {
@@ -74,8 +79,8 @@ function incidentEntryKey() {
 async function activitySelection(filters: z.infer<typeof filtersSchema>, workspace: Workspace) {
   const where = ["workspace=?", visibleActivity], args: string[] = [workspace];
   if (filters.projectId) { await requireProject(filters.projectId, workspace); where.push("project_id=?"); args.push(filters.projectId); }
-  if (filters.view === "focus") {
-    where.push("json_extract(data,'$.focusClearedAt') IS NULL");
+  if (filters.view === "focus" || filters.view === "incidents") {
+    if (filters.view === "focus") where.push("json_extract(data,'$.focusClearedAt') IS NULL");
     where.push(`(
       ${action} = '${assessmentChangeActivity}'
       OR ${action} LIKE '%.failed'
@@ -85,8 +90,8 @@ async function activitySelection(filters: z.infer<typeof filtersSchema>, workspa
         AND ${activityDetail} LIKE '%, % échec(s), %'
         AND ${activityDetail} NOT LIKE '%, 0 échec(s), %')
     )`);
-    where.push(unresolvedServiceControl());
-    if (workspace === "live") {
+    if (filters.view === "focus") where.push(unresolvedServiceControl());
+    if (filters.view === "focus" && workspace === "live") {
       await updateStorage();
       // Link legacy failures to their own run using the original message and
       // timestamps. A partial retry or a day with no eligible service cannot
@@ -125,7 +130,7 @@ async function activitySelection(filters: z.infer<typeof filtersSchema>, workspa
   return { clause: where.join(" AND "), args };
 }
 
-const clearSchema = filtersSchema.omit({ page: true, view: true }).extend({ seenAt: z.iso.datetime() }).strict();
+const clearSchema = filtersSchema.omit({ page: true, view: true, incidentState: true }).extend({ seenAt: z.iso.datetime() }).strict();
 
 export async function clearActivityFocus(raw: unknown, workspace: Workspace) {
   const { seenAt, ...filters } = clearSchema.parse(raw);
@@ -144,6 +149,35 @@ export async function activityPage(raw: unknown, workspace: Workspace) {
   const seenAt = new Date().toISOString();
   const filters = filtersSchema.parse(raw);
   const { clause, args } = await activitySelection(filters, workspace);
+  if (filters.view === "incidents") {
+    const [rows, runs] = await Promise.all([
+      database().prepare(`SELECT data, ${activityDetail} AS detail,
+        CASE WHEN ${actionCode} IN ('hosting.control_failed','hosting.inventory_failed','hosting.failed') THEN ${serviceRecovery()}
+          WHEN json_extract(data,'$.targetId') IS NOT NULL AND ${actionCode} IN ('updates.vercel.failed','updates.source.failed','vercel.preview.failed') THEN
+            (SELECT MIN(json_extract(ok.data,'$.createdAt')) FROM activity ok
+             WHERE ok.workspace=activity.workspace AND ok.project_id=activity.project_id
+               AND json_extract(ok.data,'$.targetId')=json_extract(activity.data,'$.targetId')
+               AND json_extract(ok.data,'$.createdAt')>json_extract(activity.data,'$.createdAt')
+               AND json_extract(ok.data,'$.action')=CASE WHEN json_extract(activity.data,'$.action')='vercel.preview.failed'
+                 THEN 'vercel.preview.ready' ELSE 'updates.vercel.ready' END)
+        END AS recovery FROM activity WHERE ${clause} ORDER BY ${createdAt} DESC,id DESC`)
+        .all(...args) as Promise<Parameters<typeof incidentGroups>[0]>,
+      incidentEvidence(workspace, filters.projectId),
+    ]);
+    const groups = incidentGroups(rows, runs, Date.parse(seenAt));
+    const selected = !filters.incidentState ? groups : groups.filter(({ incident }) =>
+      filters.incidentState === "delayed" ? incident?.delayed : incident?.state === filters.incidentState);
+    const total = selected.length;
+    const page = Math.min(filters.page, Math.max(0, Math.ceil(total / pageSize) - 1));
+    const counts = { recovered: 0, open: 0, unverified: 0, delayed: 0 };
+    for (const { incident } of groups) {
+      counts[incident!.state]++;
+      if (incident!.delayed) counts.delayed++;
+    }
+    const assessments = workspace === "live" && !filters.query && !filters.kind && !filters.incidentState
+      ? assessmentCounts(runs, filters.since ? args.at(-1) : undefined) : undefined;
+    return { items: selected.slice(page * pageSize, (page + 1) * pageSize), total, page, pageSize, seenAt, counts, assessments };
+  }
   const entryKey = filters.view === "focus" ? incidentEntryKey() : filters.view === "complete" ? collectionKey : null;
   const db = database();
   const count = await db.prepare(`SELECT COUNT(${entryKey ? `DISTINCT ${entryKey}` : "*"}) AS total FROM activity WHERE ${clause}`)

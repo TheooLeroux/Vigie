@@ -1,5 +1,6 @@
 "use client";
 
+import type { AssessmentCounts } from "@/lib/incident-history";
 import type { Activity } from "@/lib/types";
 import {
   Activity as ActivityIcon,
@@ -73,6 +74,24 @@ function ActivityDetail({ item }: { item: Activity }) {
   </>;
 }
 
+const incidentLabels = { recovered: "Rétabli", open: "À vérifier", unverified: "Reprise non confirmée" };
+function IncidentDetails({ item }: { item: Activity }) {
+  const info = item.incident!;
+  const elapsed = info.recoveredAt ? Math.max(1, Math.round((Date.parse(info.recoveredAt) - Date.parse(item.createdAt)) / 60000)) : 0;
+  const duration = elapsed >= 60 ? Math.floor(elapsed / 60) + " h " + String(elapsed % 60).padStart(2, "0") : elapsed + " min";
+  return <div className="incident-info">
+    <div><strong data-state={info.state}>{incidentLabels[info.state]}</strong>
+      <span>{info.origin}</span>
+      {info.count > 1 && <span>{info.count} occurrences depuis le {formatDate(info.firstAt)}</span>}
+      {item.focusClearedAt && <span>Acquitté</span>}
+      {info.delayed && <span className="incident-delay">Sans reprise depuis plus d’une heure</span>}
+    </div>
+    {info.recoveredAt
+      ? <p>Reprise le {formatDate(info.recoveredAt)} · {duration} après le dernier échec.</p>
+      : <p>{info.advice}</p>}
+  </div>;
+}
+
 function ActivityEvent({ item, onProject }: { item: Activity; onProject: (id: string) => void }) {
   const itemCategory = category(item.action);
   const outcome = activityOutcome(item);
@@ -80,8 +99,8 @@ function ActivityEvent({ item, onProject }: { item: Activity; onProject: (id: st
     ? "Échec lors d’un contrôle automatique"
     : activityTitle(item.action);
   const routine = itemCategory === "Connexions & relevés" || item.action === "hosting.discovered";
-  const tone = outcome || (routine ? "routine" : "default");
-  const Icon = outcome === "failure" ? CircleAlert : outcome === "change" ? PackagePlus : routine ? ClipboardList : ActivityIcon;
+  const tone = item.incident?.state === "recovered" ? "change" : outcome || (routine ? "routine" : "default");
+  const Icon = item.incident?.state === "recovered" ? ListChecks : outcome === "failure" ? CircleAlert : outcome === "change" ? PackagePlus : routine ? ClipboardList : ActivityIcon;
   return (
     <article className={`activity-event activity-event--${tone}`}>
       <ActivityTime date={item.createdAt} />
@@ -103,6 +122,7 @@ function ActivityEvent({ item, onProject }: { item: Activity; onProject: (id: st
           {item.actorName && <span>{item.actorName}</span>}
         </div>
         {title && item.detail && <ActivityDetail item={item} />}
+        {item.incident && <IncidentDetails item={item} />}
       </div>
     </article>
   );
@@ -165,6 +185,7 @@ export function ActivityPanel({
   const [query, setQuery] = useState("");
   const [project, setProject] = useState("");
   const [kind, setKind] = useState("");
+  const [incidentState, setIncidentState] = useState("");
   const [since, setSince] = useState("");
   const [page, setPage] = useState(0);
   const [clearing, setClearing] = useState(false);
@@ -191,10 +212,12 @@ export function ActivityPanel({
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const params = new URLSearchParams({ query, page: String(page), view });
   if (projectId || project) params.set("projectId", projectId || project);
+  if (view === "incidents" && incidentState) params.set("incidentState", incidentState);
   if (kind) params.set("kind", kind);
   if (since) params.set("since", since);
   const queryKey = params.toString();
-  const [result, setResult] = useState<{ key: string; items: Activity[]; total: number; page: number; seenAt: string } | null>(null);
+  const [result, setResult] = useState<{ key: string; items: Activity[]; total: number; page: number; seenAt: string;
+    counts?: { open: number; recovered: number; unverified: number; delayed: number }; assessments?: AssessmentCounts } | null>(null);
   const remote = result?.key === queryKey ? result : null;
   const [loading, setLoading] = useState(!!request), [error, setError] = useState(""), [attempt, setAttempt] = useState(0);
   const { subscribe } = useProjectRealtime();
@@ -229,7 +252,7 @@ export function ActivityPanel({
   const pending = !!request && (loading || (!remote && !error));
   const resultLabel = total === 1 ? "entrée" : "entrées";
   const filterCount = [project, kind, since].filter(Boolean).length;
-  const hasFilters = !!(query || filterCount);
+  const hasFilters = !!(query || filterCount || (view === "incidents" && incidentState));
   async function clearFocus() {
     if (!request || !confirmation || clearing) return;
     setClearing(true);
@@ -252,10 +275,12 @@ export function ActivityPanel({
     setQuery("");
     setProject("");
     setKind("");
+    setIncidentState("");
     setSince("");
     setPage(0);
   }
   function selectView(next: ActivityView) {
+    setIncidentState("");
     setView(next);
     setPage(0);
   }
@@ -265,6 +290,7 @@ export function ActivityPanel({
       <div className="activity-toolbar">
         <div className="activity-view-switch" role="group" aria-label="Vue du journal">
           <button type="button" aria-pressed={view === "focus"} onClick={() => selectView("focus")}>À suivre</button>
+          {request && <button type="button" aria-pressed={view === "incidents"} onClick={() => selectView("incidents")}>Incidents</button>}
           <button type="button" aria-pressed={view === "complete"} onClick={() => selectView("complete")}>Journal complet</button>
         </div>
         <div className="activity-tools">
@@ -358,6 +384,22 @@ export function ActivityPanel({
           </button>
         )}
       </div>
+      {view === "incidents" && remote?.counts && <div className="incident-summary">
+        <div className="incident-states" role="group" aria-label="État des incidents">
+          {([["", "Tous"], ["open", "À vérifier"], ["unverified", "Reprise non confirmée"], ["recovered", "Rétablis"], ["delayed", "En attente depuis 1 h ou plus"]] as const)
+            .map(([value,label]) => <button key={value} type="button" aria-pressed={incidentState === value}
+              onClick={() => {setIncidentState(value); setPage(0);}}>
+              {label} <b>{countFormat.format(value ? remote.counts![value] : remote.counts!.open + remote.counts!.unverified + remote.counts!.recovered)}</b>
+            </button>)}
+        </div>
+        <p>Les erreurs identiques sont regroupées par projet et par service identifié. Une alerte acquittée reste visible ici.</p>
+        {remote.assessments && <details>
+          <summary>Bilans de maintenance · {countFormat.format(Object.values(remote.assessments).reduce((a,b) => a+b, 0))} tentatives</summary>
+          <div>{([["complete","Terminés sans réserve"],["limited","Partiels ou avec réserves"],["blocked","Bloqués"],["empty","Sans résultat"],["failed","En échec"]] as const)
+            .map(([key,label]) => <span key={key}><b>{remote.assessments![key]}</b>{label}</span>)}</div>
+          <p>Chaque tentative terminée compte une fois. Les simulations et précontrôles sont partiels. Un bilan ne confirme aucune installation.</p>
+        </details>}
+      </div>}
       <div className="activity-results">
         <span role="status" className="activity-count">
           {pending && !remote ? "Recherche dans l’historique…" : !error || remote ? <><b>{countFormat.format(total)}</b> {resultLabel}{view === "focus" ? " à suivre" : ""}</> : null}
@@ -385,12 +427,12 @@ export function ActivityPanel({
           title={
             hasFilters
               ? "Aucun événement ne correspond"
-              : view === "focus" ? "Aucun événement à suivre" : "Aucune activité pour le moment"
+              : view === "incidents" ? "Aucun incident enregistré" : view === "focus" ? "Aucun événement à suivre" : "Aucune activité pour le moment"
           }
           description={
             hasFilters
               ? "Modifiez la recherche ou réinitialisez les filtres."
-              : view === "focus"
+              : view === "incidents" ? "Les échecs et leurs reprises apparaîtront ici." : view === "focus"
                 ? "Les prochains échecs et changements détectés apparaîtront ici."
                 : "Les prochaines modifications apparaîtront ici."
           }

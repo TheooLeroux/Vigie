@@ -80,17 +80,20 @@ async function save(key: Key, before: PreviewRun, after: PreviewRun) {
           .run(JSON.stringify(after), receipt, JSON.stringify(before));
       }
       const incident = "vercel:incident:" + scope;
+      const targetId = `vercel:${key.connectionId}:${key.remoteId}`;
       if (after.state === "failed") {
         const opened = await store.prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO NOTHING")
           .run(incident, after.requestId, "9999-12-31T00:00:00.000Z");
         if (opened.changes || (after.sourceIncompatible && !before.sourceIncompatible)) {
-          await log("live", after.sourceIncompatible ? "updates.source.failed" : after.environment === "production" ? "updates.vercel.failed" : "vercel.preview.failed", after.message, key.projectId);
+          await log("live", after.sourceIncompatible ? "updates.source.failed" : after.environment === "production" ? "updates.vercel.failed" : "vercel.preview.failed", after.message, key.projectId, undefined, targetId);
           await queueWatchAlert("vercel", scope, key.projectId);
         }
       } else {
         await store.prepare("DELETE FROM wordpress_catalog WHERE cache_key=?").run(incident);
         await clearWatchAlert("vercel", scope);
-        await log("live", after.environment === "production" ? "updates.vercel." + after.state : "vercel.preview.ready", after.message, key.projectId);
+        // A ready deployment without the worker's proof cannot close a source incident.
+        await log("live", after.environment === "production" ? "updates.vercel." + after.state : "vercel.preview.ready",
+          after.message, key.projectId, undefined, after.lockDigest ? targetId : undefined);
       }
     }
     return after;
