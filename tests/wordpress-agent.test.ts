@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { accountWordPressBackup, agentDirectory, agentRequestId, assertAgentRunStopped, openAgentPayload, signAgentPayload, type AgentFiles, type LocalAgentSettings } from "../src/lib/updates/wordpress-agent";
+import { accountWordPressBackup, agentDirectory, agentRequestId, assertAgentRunStopped, checkAgentHeartbeat, openAgentPayload, signAgentPayload, type AgentFiles, type LocalAgentSettings } from "../src/lib/updates/wordpress-agent";
 
 test("Une sauvegarde attend le compte et libère le verrou seulement après un arrêt confirmé", async () => {
   for (const outcome of ["success", "failed", "unknown"]) {
@@ -23,6 +23,16 @@ test("Une sauvegarde attend le compte et libère le verrou seulement après un a
 
 const root = "/home/fixture/site";
 const settings: LocalAgentSettings = { protocol: "vigie-local-v1", directory: agentDirectory(root, "fixture"), secret: randomBytes(32).toString("hex"), phpBinary: "/opt/alt/php83/usr/bin/php", wpBinary: "/usr/local/bin/wp", environment: "staging", ready: true };
+test("Un signal signé ancien ou étranger ne peut pas valider une nouvelle inspection", () => {
+  const now = 1_800_000_000;
+  const check = (time: number, site = root) => checkAgentHeartbeat(JSON.stringify(signAgentPayload({
+    protocol: settings.protocol, root: site, time
+  }, settings.secret)), settings, root, now * 1000);
+  check(now - 60);
+  assert.throws(() => check(now - 601), /cron PHP/);
+  assert.throws(() => check(now + 61), /non concordant/);
+  assert.throws(() => check(now, root + "2"), /non concordant/);
+});
 test("Agent local : signature des deux sens, altération et clé d’inventaire refusées", () => {
   const body = { operation: "inspect", id: randomUUID(), root };
   const signed = signAgentPayload(body, settings.secret);

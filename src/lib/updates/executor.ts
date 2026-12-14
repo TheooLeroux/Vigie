@@ -802,6 +802,10 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
         const results: UpdateResult[] = targets.map(target => ({ targetId: target.id, name: target.name, stage: "checking" as UpdateStage, message: "Vérification en cours.", warnings: [] as string[] }));
         run.results.push(...results);
         try {
+          // A previous group may have spent the entire observation lifetime
+          // installing and testing. Refresh due observations before revalidation.
+          if (groups.size > 1 && targets.some(t => t.provider === "railway" || t.provider === "vercel"))
+            await refreshProjectHosting(run.projectId);
           const current = await updateTargets(run.projectId);
           for (const target of targets) {
             const next = current.find(item => item.id === target.id);
