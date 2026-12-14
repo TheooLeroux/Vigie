@@ -60,6 +60,7 @@ test("Un succès Vercel d’un autre service ou une simple simulation ne clôtur
   await add(1,"updates.source.failed","Corriger le build.","a");
   await add(2,"updates.vercel.ready","Publié.","b");
   await add(3,"updates.vercel.built","Testé.","a");
+  await add(3,"updates.vercel.ready","Verrou identique à la production. Aucune publication nécessaire.","a");
   assert.equal((await read()).counts?.open,1);
   await add(4,"updates.vercel.ready","Publié.","a");
   assert.equal((await read()).counts?.recovered,1);
@@ -147,7 +148,8 @@ test("Deux échecs identiques reportent uniquement le même bilan automatique, a
   const prior: UpdateRun = { ...source, purpose:"assessment", stage:"failed", assessmentEngine:"v1",
     results:[{...source.results[0],stage:"failed",message:"ERR_PNPM_UNSUPPORTED_ENGINE"}], assessmentSources:{target:"deployment"},updatedAt:at(0)};
   const next = {...prior,stage:"queued" as const,results:[],createdAt:at(1440)};
-  const history = [prior,prior];
+  const history = [prior,{...prior,id:randomUUID()}];
+  assert.equal(deferRepeatedAssessment(next,[prior,prior]),false);
   assert.ok(deferRepeatedAssessment(next,history));
   for (const change of [{assessmentEngine:"v2"},{assessmentSources:{target:"new"}},{createdAt:at(2880)},{requestId:"manual"},
     {reviewOnlyIds:["a"]},{targets:[...next.targets,...next.targets]},{purpose:undefined}])

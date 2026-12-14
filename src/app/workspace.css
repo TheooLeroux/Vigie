@@ -1349,6 +1349,17 @@ article.activity-event {
 .incident-summary details div, .incident-info > div { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 14px; }
 .incident-summary details div { margin-block: 10px; gap: 12px 26px; font-size: 12px; }
 .incident-summary details b { display: block; font-size: 19px; }
+.incident-summary .incident-periods { width: 100%; max-width: 650px; min-width: 0; border-collapse: collapse; table-layout: fixed; margin-block: 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.incident-periods th, .incident-periods td { padding: 7px 4px; height: auto; text-align: right; white-space: normal; border-bottom: 1px solid var(--line); }
+.incident-periods th:first-child { width: 48%; text-align: left; }
+.incident-periods tbody th { font-weight: 400; }
+.incident-periods td { font-weight: 600; }
+.incident-periods small { font-weight: 400; white-space: nowrap; }
+@media (max-width: 540px) {
+  .incident-summary .incident-periods { font-size: 12px; }
+  .incident-periods th, .incident-periods td { padding-inline: 1px; }
+  .incident-periods small { display: block; }
+}
 .incident-info { margin-top: 8px; }
 .incident-info [data-state] { padding: 2px 8px; border-radius: 6px; background: var(--warning-bg, #fff3e1); color: var(--warning, #854612); }
 .incident-info [data-state="recovered"] { background: var(--success-bg, var(--soft)); color: var(--success, var(--green)); }

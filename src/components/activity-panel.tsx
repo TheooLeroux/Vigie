@@ -1,6 +1,6 @@
 "use client";
 
-import type { AssessmentCounts } from "@/lib/incident-history";
+import type { AssessmentCounts, IncidentPeriod } from "@/lib/incident-history";
 import type { Activity } from "@/lib/types";
 import {
   Activity as ActivityIcon,
@@ -88,9 +88,41 @@ function IncidentDetails({ item }: { item: Activity }) {
     </div>
     {info.recoveredAt
       ? <p>Reprise le {formatDate(info.recoveredAt)} · {duration} après le dernier échec.
+        {info.verifiedPublication && " Publication Vercel vérifiée sur le même service."}
         {info.recoveredRead && ` ${info.recoveredRead === "vercel" ? "Inventaire Vercel vérifié" : "Catalogue Tailscale consulté"}. Ce contrôle ne confirme aucune installation.`}</p>
       : <p>{info.advice}</p>}
   </div>;
+}
+
+function IncidentPeriods({ periods }: { periods: IncidentPeriod[] }) {
+  const duration = (minutes: number | null) => {
+    if (minutes === null) return "—";
+    if (minutes < 1) return "< 1 min";
+    if (minutes < 60) return minutes + " min";
+    return Math.floor(minutes / 60) + " h " + String(minutes % 60).padStart(2, "0");
+  };
+  return <details>
+    <summary>Récidives et délais sur 7 et 30 jours</summary>
+    <table className="incident-periods" aria-label="Suivi des incidents par période">
+      <thead><tr><th scope="col">Indicateur</th>
+        {periods.map(p => <th scope="col" key={p.days}>{p.days} jours</th>)}</tr></thead>
+      <tbody>
+        <tr><th scope="row">Groupes avec plusieurs échecs</th>
+          {periods.map(p => <td key={p.days}>{p.groups ? p.repeated + "/" + p.groups : "—"}</td>)}</tr>
+        <tr><th scope="row">Récidives après reprise</th>
+          {periods.map(p => <td key={p.days}>{p.recovered ? <>{Math.round(100 * p.relapsed / p.recovered)} % <small>({p.relapsed}/{p.recovered})</small></> : "—"}</td>)}</tr>
+        <tr><th scope="row">Délai moyen de reprise</th>
+          {periods.map(p => <td key={p.days}>{duration(p.meanMinutes)}</td>)}</tr>
+        <tr><th scope="row">Reprises confirmées</th>
+          {periods.map(p => <td key={p.days}>{p.recoveries}</td>)}</tr>
+        <tr><th scope="row">Bilans automatiques évités</th>
+          {periods.map(p => <td key={p.days}>{p.deferred}</td>)}</tr>
+      </tbody>
+    </table>
+    <p>Parmi les groupes rétablis au moins une fois, la récidive mesure la part qui a connu un nouvel échec.
+      Le délai part du dernier échec avant chaque reprise.</p>
+    <p>Seuls les échecs conservés dans la période sont pris en compte. Les reports sont comptés depuis l’activation du suivi, une fois par projet et par jour.</p>
+  </details>;
 }
 
 function ActivityEvent({ item, onProject }: { item: Activity; onProject: (id: string) => void }) {
@@ -218,7 +250,7 @@ export function ActivityPanel({
   if (since) params.set("since", since);
   const queryKey = params.toString();
   const [result, setResult] = useState<{ key: string; items: Activity[]; total: number; page: number; seenAt: string;
-    counts?: { open: number; recovered: number; unverified: number; delayed: number }; assessments?: AssessmentCounts } | null>(null);
+    counts?: { open: number; recovered: number; unverified: number; delayed: number }; assessments?: AssessmentCounts; periods?: IncidentPeriod[] } | null>(null);
   const remote = result?.key === queryKey ? result : null;
   const [loading, setLoading] = useState(!!request), [error, setError] = useState(""), [attempt, setAttempt] = useState(0);
   const { subscribe } = useProjectRealtime();
@@ -394,6 +426,7 @@ export function ActivityPanel({
             </button>)}
         </div>
         <p>Les erreurs identiques sont regroupées par projet et par service identifié. Une alerte acquittée reste visible ici.</p>
+        {remote.periods && <IncidentPeriods periods={remote.periods} />}
         {remote.assessments && <details>
           <summary>Bilans de maintenance · {countFormat.format(Object.values(remote.assessments).reduce((a,b) => a+b, 0))} tentatives</summary>
           <div>{([["complete","Terminés sans réserve"],["limited","Partiels ou avec réserves"],["blocked","Bloqués"],["empty","Sans résultat"],["failed","En échec"]] as const)

@@ -1,4 +1,6 @@
 import { executeUpdate } from "../src/lib/updates/executor";
+import { replacementInventory } from "../src/lib/updates/self-assessment";
+import { startProjectUpdate } from "../src/lib/updates/service";
 import { postgresPool } from "../src/lib/storage";
 import { readUpdateRun } from "../src/lib/updates/storage";
 
@@ -15,7 +17,18 @@ if (!id || process.env.VIGIE_UPDATES_ENABLED !== "1" || !process.env.DATABASE_UR
     if (digest && (!/^sha256:[a-f0-9]{64}$/.test(digest) || expected !== "update" || run.targets.length !== 1 || run.targets[0].mode !== "image")) throw new Error("L’empreinte attendue est réservée à une mise à jour d’image seule.");
     return executeUpdate(id);
   }).then(async claimed => {
-    const run = await readUpdateRun(id);
+    let run = await readUpdateRun(id);
+    if (claimed && run?.stage === "failed" && run.purpose === "assessment") {
+      const identity = await replacementInventory(run);
+      if (identity) {
+        const retry = await startProjectUpdate({ projectId: run.projectId, targetIds: [run.targets[0].id] }, async () => {}, {
+          assessment: true, requestId: "replacement-" + run.id, replacement: { runId: run.id, identity },
+        });
+        if (retry.purpose !== "assessment" || retry.stage !== "queued" || !await executeUpdate(retry.id))
+          throw new Error("Reprise non confirmée.");
+        run = await readUpdateRun(retry.id);
+      }
+    }
     if (claimed && run?.stage !== "completed") {
       if (run?.purpose === "assessment") {
         const confirmed = run.results.filter(result => result.stage === "completed").length;

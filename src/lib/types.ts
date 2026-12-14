@@ -235,6 +235,7 @@ export type Activity = {
     count: number;
     firstAt: string;
     recoveredAt?: string;
+    verifiedPublication?: boolean;
     recoveredRead?: "vercel" | "tailscale";
     delayed: boolean;
     advice: string;

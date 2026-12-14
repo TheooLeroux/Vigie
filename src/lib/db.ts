@@ -287,7 +287,7 @@ export async function createProject(
   (await log(workspace, "project.created", "Projet ajouté à l’inventaire.", p.id));
   return p;
 }
-export const visibleActivity = "COALESCE(json_extract(data,'$.action'),'') NOT IN ('updates.assessment_started', 'updates.assessed')";
+export const visibleActivity = "COALESCE(json_extract(data,'$.action'),'') NOT IN ('updates.assessment_started', 'updates.assessed', 'updates.assessment_deferred')";
 // Never expose raw runner output from failed assessments. Classify known
 // failures with fixed, searchable guidance, including historical records.
 export const activityDetail = `CASE WHEN json_extract(data,'$.action')='updates.assessment_failed' THEN CASE
@@ -319,6 +319,13 @@ export const activityDetail = `CASE WHEN json_extract(data,'$.action')='updates.
   WHEN json_extract(data,'$.detail') LIKE '%runtime Node restent suspendues%' THEN 'Utilisez le contrôle des dépendances hébergées sur Vercel. Le runtime Node est géré séparément.'
   WHEN json_extract(data,'$.detail') LIKE '%sortie hébergée contient%' THEN 'Vérifiez les fonctions et le routage du site avant le bilan statique.'
   WHEN json_extract(data,'$.detail') LIKE '%configuration Vercel personnalisée%' THEN 'Vérifiez les règles de routage et la commande de build Vercel.'
+  WHEN json_extract(data,'$.detail') LIKE '%process_limit%' THEN 'Agent WordPress · limite de processus atteinte. Vérifiez les tâches PHP et les ressources disponibles.'
+  WHEN json_extract(data,'$.detail') LIKE '%ERR_PNPM_UNSUPPORTED_ENGINE%' THEN 'pnpm · version de Node ou du gestionnaire incompatible avec le projet.'
+  WHEN json_extract(data,'$.detail') LIKE '%Préparation arrêtée pour%' THEN 'Préparation interrompue. Vérifiez les contraintes de chaque service du dépôt dans le bilan.'
+  WHEN json_extract(data,'$.detail') LIKE '%Vérification du runtime indisponible%' THEN 'Runtime Node non vérifiable avant publication. Contrôlez la version active du service.'
+  WHEN json_extract(data,'$.detail') LIKE '%étape docker a échoué%' THEN 'Environnement de test Docker en échec. Consultez le journal du bilan.'
+  WHEN json_extract(data,'$.detail') LIKE '%configuration a changé pendant le bilan%' THEN 'Configuration modifiée pendant le bilan. Actualisez le relevé.'
+  WHEN json_extract(data,'$.detail') LIKE '%GitHub Actions%' THEN 'Lancement du bilan GitHub Actions non confirmé.'
   ELSE 'Consultez le bilan dans la fiche du projet.' END ELSE json_extract(data,'$.detail') END`;
 
 export function readActivity({ data, detail }: { data: string; detail: string }) {
