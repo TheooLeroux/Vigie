@@ -132,6 +132,19 @@ test("La fiche de 3DQuote propose le parcours Vercel et respecte une publication
   assert.deepEqual(projectUpdateActions({ ...state, previews: [{ ...preview, reason: "Source à confirmer." }] }).hosted, []);
 });
 
+test("Trois services du même dépôt avec chacun son verrou se sélectionnent séparément", () => {
+  const targets = ["frontend", "docs-site", "backend"].map(root => ({ ...target, id: root, remoteId: root, root }));
+  const automaticControls = targets.map(t => ({ targetId: t.id, identity: "", attemptedAt: "", checks: [], updates: [], warnings: [],
+    sourceQualification: qualifySources(t, commit, ["package.json", "package-lock.json"], { scripts: {} }) }));
+  const state = { enabled: true, targets, automaticControls, previews: [], runs: [] };
+  assert.equal(updateGroups(state).length, 3);
+  assert.deepEqual(selectedActions(state, ["frontend", "docs-site"]).regular, ["frontend", "docs-site"]);
+  for (const control of automaticControls) control.sourceQualification.sharedLock = true;
+  assert.equal(updateGroups(state).length, 1);
+  assert.throws(() => selectedActions(state, ["frontend"]), /sélection/);
+  assert.equal(updateGroups({ ...state, automaticControls: [] }).length, 1);
+});
+
 test("Mise à jour ciblée : un dépôt partagé reste groupé, les services indépendants restent facultatifs", () => {
   const other = { ...target, id: "other", name: "API" };
   const image: UpdateTarget = { ...target, id:"proxy", name:"Proxy", mode:"image", remoteId:"proxy", repository:null };

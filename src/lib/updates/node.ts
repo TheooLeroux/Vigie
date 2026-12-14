@@ -127,6 +127,7 @@ export function managerCommands(manifest: Record<string, any>, names: string[]) 
   return { lock, resolve: `${tool} install --package-lock-only --ignore-scripts ${strict}`, balance: `${tool} dedupe --package-lock-only --ignore-scripts --prefer-dedupe ${strict}`, verify: `${tool} ci --ignore-scripts ${strict} && ${tool} ls --all --json`, validate: `${tool} ci ${strict} && ${tool} ls --all --json && ${tool} run typecheck --if-present && ${tool} run test --if-present && ${tool} run build --if-present` + additional.map(name => ` && ${tool} run ${name}`).join("") };
 }
 export type NodeUpdateChecks = {
+  assessDevRollback?: boolean;
   baseline?: readonly SecurityFinding[];
   railpackCaddyPins?: ReadonlySet<string>;
   minimalStaticRoots?: ReadonlySet<string>;
@@ -234,7 +235,7 @@ export async function prepareNodeSources(folder: string, roots: string[], names:
 }
 async function prepareSources(folder: string, roots: string[], names: string[], nodeVersion: string, transport: typeof fetch, requiredDockerRoots: string[], retry: PreparationRetry, security?: NodeUpdateChecks): Promise<{ allowed: Set<string>; warnings: string[] }> {
   retry.runtime?.signal?.throwIfAborted();
-  const remediation = retry.remediation || { iterations: 0, constraints: new Map(), tried: new Set(), seen: new Set(), repair: createNodeRemediator(transport) } as RemediationState;
+  const remediation = retry.remediation || { iterations: 0, constraints: new Map(), tried: new Set(), seen: new Set(), repair: createNodeRemediator(transport, undefined, security?.assessDevRollback) } as RemediationState;
   const firstPlanningPass = !remediation.initialPreferences;
   const initialPreferences = remediation.initialPreferences ||= new Map();
   const resolution = retry.resolution || { attempts: 0, learned: new Map() } as ResolutionState;
@@ -294,6 +295,7 @@ async function prepareSources(folder: string, roots: string[], names: string[], 
       ? npmDirectVersions(manifest, originalVersions.get(prefix + manager.lock) || "") : undefined;
     const select = (preferredRanges?: Record<string, string>) => compatibleVersions(manifest, nodeVersion, transport, extra, limits, {
       lockedVersions, recoverPrereleaseTag: true,
+      assessDevRollback: security?.assessDevRollback,
       remediationRanges: remediation.constraints.get(root) ?? (planned && preferredRanges === planned ? planned : undefined),
       screen: items => checkPackageVersions(items, transport), rejectedCombinations: retry.rejected!.get(root), preferredRanges, platform: { os: "linux", cpu: process.arch, libc: "glibc" },
     });

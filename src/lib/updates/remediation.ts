@@ -6,7 +6,7 @@ import { compare, minVersion, satisfies, validRange } from "semver";
 import { z } from "zod";
 import { ApiError } from "../http";
 import { runCommand } from "./process";
-import { packageCatalog, stableVersion, type PackageVersion } from "./versions";
+import { devRollbackCandidate, packageCatalog, stableVersion, type PackageVersion } from "./versions";
 import type { SecurityFinding } from "./types";
 import { mapConcurrent } from "./planning";
 import { safeVersions as verifiedSafeVersions } from "./advisories";
@@ -206,7 +206,7 @@ export class RemediationUnavailableError extends ApiError {
   constructor(message: string, readonly remaining: SecurityFinding[]) { super(message, 422); }
 }
 class RejectedNpmProposal extends Error {}
-export function createNodeRemediator(transport: typeof fetch = fetch, execute = runCommand) {
+export function createNodeRemediator(transport: typeof fetch = fetch, execute = runCommand, assessDevRollback = false) {
   const catalogs = new Map<string, Promise<PackageVersion[]>>();
   const safe = new Map<string, Promise<PackageVersion[]>>();
   type Route = { graph: ReturnType<typeof npmGraph>; path: string[]; alert: SecurityFinding };
@@ -307,8 +307,10 @@ export function createNodeRemediator(transport: typeof fetch = fetch, execute = 
       const packages = new Set(alerts.map(alert => alert.package));
       const routes = [...observedPaths.get(root)!.values()].filter(({ path, alert }) => packages.has(alert.package) && affected.has(packageName(path[0])));
       const verifiedRoutes = await mapConcurrent(routes, 8, async ({ graph: source, path, alert }) => {
-        const installedVersions = [...original.nodes].filter(([location, item]) => location && (item.name || packageName(location)) === alert.package && stableVersion(item.version)).map(([, item]) => item.version!).sort((first, second) => compare(second, first));
-        const fixed = await safeVersions(alert.package, node, installedVersions[0] || "0.0.0");
+        // A different parent can require an older, patched line. Never use a
+        // nested copy as a global floor. supports() checks each declared edge.
+        const directVersion = path.length === 1 ? original.nodes.get(path[0])?.version : undefined;
+        const fixed = await safeVersions(alert.package, node, stableVersion(directVersion) ? directVersion : "0.0.0");
         return { graph: source, path, fixed, alert };
       });
       for (const { graph: source, path, fixed, alert } of verifiedRoutes) {
@@ -349,7 +351,11 @@ export function createNodeRemediator(transport: typeof fetch = fetch, execute = 
             return false;
           }
         }
-        const candidates = (await catalog(current.name || direct)).filter(item => compare(item.version, floor) >= 0 && usable(item, node) && (!installed || compare(item.version, installed) >= 0 || satisfies(item.version, originalRange))).slice(0, remediationVersionLimit);
+        const simulate = assessDevRollback && related.every(route => route.path.length > 1);
+        const candidates = (await catalog(current.name || direct)).filter(item => usable(item, node) && (
+          compare(item.version, floor) >= 0 && (!installed || compare(item.version, installed) >= 0 || satisfies(item.version, originalRange)) ||
+          simulate && devRollbackCandidate(originalManifest, direct, installed, item.version)
+        )).slice(0, remediationVersionLimit);
         async function admissibleVersions(routes: typeof related) {
           const compatible: PackageVersion[] = [];
           for (const candidate of candidates) {
@@ -387,7 +393,7 @@ export function createNodeRemediator(transport: typeof fetch = fetch, execute = 
         const selected = constraints.get(root) || {};
         constraints.set(root, { ...selected, [direct]: admissible.map(item => item.version).join(" || ") });
         messages.push(`${root || "racine"} : ${direct}, versions admissibles ${admissible.map(item => item.version).join(", ")}, pour corriger les chaînes de ${[...new Set(related.map(item => item.alert.package))].join(", ")}. Choix coordonné des versions les plus récentes compatibles avec les autres parents et leurs pairs ; tous les contrôles restent obligatoires.`);
-        if (installed && admissible.some(item => compare(item.version, installed) < 0)) messages.push(`${root || "racine"} : Version antérieure envisagée uniquement dans la plage initialement déclarée, après les versions admissibles plus récentes.`);
+        if (installed && admissible.some(item => compare(item.version, installed) < 0)) messages.push(`${root || "racine"} : Version antérieure envisagée après les versions admissibles plus récentes. Tout recul hors plage reste limité au bilan isolé.`);
       }
     }
     if (!planning && !constraints.size) throw new ApiError("Aucune proposition de correction de dépendance n’a pu être établie.");

@@ -5,6 +5,7 @@ import { sameBrowserInputs } from "./browser-test-proof";
 import { readBrowserTestProof } from "./browser-test-storage";
 import { PublishedUpdateError, awaitProductionUpdate, browserCandidateBaseline, hostedDependencyPreflight, observedBrowserInputs, probeBrowserInputs, previewStatus, savedPreviews, startProductionUpdate } from "./preview-service";
 import { randomUUID } from "node:crypto";
+import { compare, minVersion, valid, validRange } from "semver";
 import { runProductionWordPress } from "./wordpress-production";
 import { DatabaseCheckError, projectDatabaseCheck } from "./database-check";
 import { maintainSharedLock } from "./shared-lock-update";
@@ -300,7 +301,10 @@ async function nodeGroup(run: UpdateRun, targets: UpdateTarget[], results: Updat
     }
     let collectCatalogs = !receipt;
     const currentPackages = new Set<string>();
-    const scanWithInventory: typeof scanNodeSources = (folder, selected, files) => scanNodeSources(folder, selected, files, runCommand, async names => {
+    let testedPackages: { name: string; version?: string }[] = [];
+    const scanWithInventory: typeof scanNodeSources = (folder, selected, files) => scanNodeSources(folder, selected, files, runCommand, async (names, packages) => {
+      // Only a single-root scan attributes the entire inventory to this target.
+      if (folder === sourceFolder && roots.length === 1 && run.purpose === "assessment") testedPackages = packages || [];
       for (const name of names) currentPackages.add(name);
       if (collectCatalogs) await catalogs.packages(names);
     });
@@ -450,6 +454,7 @@ async function nodeGroup(run: UpdateRun, targets: UpdateTarget[], results: Updat
       const selectedResults = results.filter((_, index) => selectedRoots.includes(targets[index].root));
       return {
       baseline,
+      assessDevRollback: run.purpose === "assessment",
       railpackCaddyPins,
       minimalStaticRoots,
       retain: (findings, scanned) => npmPolicy.retain(workingFolder, findings, scanned),
@@ -592,7 +597,24 @@ async function nodeGroup(run: UpdateRun, targets: UpdateTarget[], results: Updat
       for (const [index, target] of targets.entries()) {
         if (await providerPreflight(target, version) !== results[index].previousDeploymentId) throw new ApiError("Le déploiement a changé pendant le bilan ; proposition invalidée.", 409);
         const manifest = JSON.parse(await readFile(join(sourceFolder, target.root, "package.json"), "utf8"));
-        finishAssessment(results[index], nodeAssessmentChanges(target, initialManifests.get(target.id)!, manifest, changes.map(file => file.path)), "Tests isolés des scripts disponibles ; les parcours métier et le déploiement de la candidate restent à vérifier lors de l’installation.");
+        const initial = initialManifests.get(target.id)!;
+        const proposal = nodeAssessmentChanges(target, initial, manifest, changes.map(file => file.path));
+        const affected = new Set(baseline.filter(item => item.scope === target.root).map(item => item.package));
+        for (const { name, version } of testedPackages) if (affected.has(name) && valid(version) &&
+          !baseline.some(item => item.scope === target.root && item.package === name && item.version === version)) {
+          proposal.push(`${name} : ${version} dans le verrou testé.`);
+        }
+        finishAssessment(results[index], proposal, "Tests isolés des scripts disponibles. Les parcours métier et le déploiement restent à vérifier.");
+        const lower = Object.keys(manifest.devDependencies || {}).filter(name => {
+          const previous = initial.devDependencies?.[name], next = manifest.devDependencies[name];
+          const floor = typeof previous === "string" && validRange(previous) && minVersion(previous);
+          return floor && valid(next) && compare(next, floor) < 0;
+        });
+        if (lower.length) {
+          results[index].assessment!.requiresApproval = true;
+          results[index].message = `Simulation validée hors de la plage de développement déclarée pour ${lower.join(", ")}. Validation manuelle requise. Aucune publication automatique.`;
+          results[index].assessment!.limitation = results[index].message;
+        }
         if (expected) results[index].assessment!.sourceCommit = expected;
       }
       return; // Publication, snapshots and production checks are unreachable.
@@ -797,7 +819,7 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
       }).map(t => t.id));
       const groups = new Map<string, UpdateTarget[]>();
       for (const target of run.targets) {
-        const scope = run.reviewOnlyIds?.includes(target.id) || target.sharedLock || dependencyChecks.has(target.id) || npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedTargets.has(target.id) ? target.id : executionGroup(target);
+        const scope = run.reviewOnlyIds?.includes(target.id) || target.sharedLock || dependencyChecks.has(target.id) || npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedTargets.has(target.id) ? target.id : executionGroup(target, controls.get(target.id)?.sourceQualification);
         groups.set(scope, [...groups.get(scope) || [], target]);
       }
       const failures: string[] = [];
@@ -981,6 +1003,8 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
               requireSecurityPass(verified);
               if (!imageImprovesSecurity(verified, before.findings)) throw new ApiError("Le bilan ne confirme pas d’amélioration de l’image candidate.", 422);
             } else requireZeroFinalFindings(results);
+            // Apply the preliminary label only after the normal safety checks.
+            for (const result of results) if (result.assessment?.requiresApproval) result.preflightOnly = true;
           } else requireZeroFinalFindings(results);
           if (results.some(result => result.stage !== "completed")) throw new ApiError("Le résultat final du service n’est pas confirmé.", 502);
         } catch (error) {

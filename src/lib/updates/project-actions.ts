@@ -30,14 +30,13 @@ export function projectUpdateActions(state: UpdateState | null) {
   return { hosted, regular, reasons };
 }
 
-// Keep services built from the same Git repository together, including when a
-// user selects only part of a multi-service project.
+// Match the worker's dependency groups when a user selects part of a project.
 export function updateGroups(state: UpdateState) {
   const { reasons } = projectUpdateActions(state);
   const groups = new Map<string, UpdateTarget[]>();
   for (const target of state.targets) {
     if (reasons.has(target.id)) continue;
-    const key = executionGroup(target);
+    const key = executionGroup(target, state.automaticControls?.find(control => control.targetId === target.id)?.sourceQualification);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(target);
   }
