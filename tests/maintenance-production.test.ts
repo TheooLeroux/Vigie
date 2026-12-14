@@ -4,6 +4,28 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { backupDiagnostic } from "../scripts/platform-backup";
+import { postgresComponent } from "../scripts/vercel-component-data";
+import { supabaseTargets } from "../src/lib/supabase-monitor";
+
+test("L’export Supabase utilise le certificat du pooler et maintient la vérification TLS", async t => {
+  const original = process.env.VIGIE_SUPABASE_BACKUP_CA;
+  t.after(() => {
+    if (original === undefined) delete process.env.VIGIE_SUPABASE_BACKUP_CA;
+    else process.env.VIGIE_SUPABASE_BACKUP_CA = original;
+  });
+  const workflow = parse(readFileSync(".github/workflows/vigie-vercel-fleet-backups.yml", "utf8"));
+  const step = workflow.jobs.collect.steps.find((s: { run?: string }) => s.run?.includes("backup-vercel-components.ts"));
+  assert.match(step.env.SUPABASE_CA, /vars\.VIGIE_NES_SUPABASE_CA/);
+  assert.match(step.run, /export VIGIE_SUPABASE_BACKUP_CA="\$private\/supabase.crt"/);
+  for (const ca of ["", "/tmp/test.crt"]) {
+    process.env.VIGIE_SUPABASE_BACKUP_CA = ca;
+    await postgresComponent(".", undefined, {target: supabaseTargets[0], password: "test"}, async (_, db, env) => {
+      assert.equal(env?.PGSSLMODE, "verify-full");
+      assert.equal(env?.PGSSLROOTCERT, ca || "system");
+      return { file: db.file, tableDataEntries: 1 };
+    });
+  }
+});
 
 test("La qualification SQL utilise le même relais WordPress signé que la maintenance", () => {
   for (const [file, command] of [["database-checks", "check-production-databases"], ["updates", "update-worker"]]) {

@@ -65,6 +65,7 @@ jobs:
           VIGIE_BACKUP_S3_REGION: ${{ secrets.VIGIE_BACKUP_S3_REGION }}
           VIGIE_BACKUP_S3_SECRET: ${{ secrets.VIGIE_BACKUP_S3_SECRET }}
           VIGIE_VERCEL_FILES_ONLY_PROJECTS: ${{ vars.VIGIE_VERCEL_FILES_ONLY_PROJECTS }}
+          SUPABASE_CA: ${{ vars.VIGIE_NES_SUPABASE_CA }}
           VIGIE_SUPABASE_TOKOIA_PASSWORD: ${{ secrets.VIGIE_SUPABASE_TOKOIA_PASSWORD }}
           VIGIE_SUPABASE_LES_CABINES_PASSWORD: ${{ secrets.VIGIE_SUPABASE_LES_CABINES_PASSWORD }}
           VIGIE_SUPABASE_LES_CABINES_STORAGE_KEY: ${{ secrets.VIGIE_SUPABASE_LES_CABINES_STORAGE_KEY }}
@@ -76,6 +77,11 @@ jobs:
           trap 'if mountpoint -q "$private"; then sudo umount "$private"; fi; rmdir "$private"' EXIT
           sudo mount -t tmpfs -o "noswap,nodev,nosuid,noexec,mode=0700,uid=$(id -u),gid=$(id -g),size=3G" tmpfs "$private"
           export VIGIE_BACKUP_SCRATCH_DIRECTORY="$private"
+          if [[ -n "$SUPABASE_CA" ]]; then
+            printf '%s\n' "$SUPABASE_CA" > "$private/supabase.crt"
+            export VIGIE_SUPABASE_BACKUP_CA="$private/supabase.crt"
+          fi
+          unset SUPABASE_CA
           result=0
           node --import tsx scripts/backup-vercel-fleet.ts "$MODE" || result=1
           node --import tsx scripts/backup-vercel-components.ts "$MODE" || result=1
