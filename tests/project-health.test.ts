@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { projectHealth } from "../src/lib/project-health";
+import { controlSource } from "../src/lib/automatic-control-state";
 import { productionVersions } from "../src/lib/production-observation";
 import { ProjectHealthSummary, ProjectMaintenanceSummary } from "../src/components/project-health-summary";
 import { healthCheck, healthFixture, healthRelease, healthUpdates, healthAt } from "./project-health-fixture";
@@ -146,6 +147,16 @@ test("Résumé projet : Vercel distingue la branche Node du correctif exact et l
   assert.equal(managedHealth.security.length,1,"le correctif de sécurité Node reste signalé");
   assert.ok(managedHealth.manualUpdates.some(item=>item.reason.includes("Runtime géré par Vercel")));
   assert.ok(managedHealth.updates.some(item=>item.includes("24.22.1 → 24.22.2")));
+  const cdn = "Frontend · chart.js 4.4.4 → 4.6.3 (catalogue npm)";
+  const target = state.runs[0].targets[0];
+  state.targets = [target];
+  state.automaticControls = [{ targetId: target.id, identity: controlSource(target, detail)!.identity,
+    checkedAt: healthAt, attemptedAt: healthAt, checks: [], warnings: [], coverage: "partial", updates: [cdn],
+    securityCoverage: { scope: "sources", packages: 1, limitations: [], staticSite: { languages: [], resourceWarnings: [], packageStatus: "" } } }];
+  const withBrowserLibrary = projectHealth(detail, state);
+  assert.ok(withBrowserLibrary.manualUpdates.some(item => item.label === cdn && item.reason.includes("CDN")));
+  assert.equal(withBrowserLibrary.unvalidatedUpdates, managedHealth.unvalidatedUpdates);
   detail.vercel![0].production!.commit="b".repeat(40);
+  assert.ok(!projectHealth(detail, state).updates.includes(cdn));
   assert.equal(projectHealth(detail,state).securityKnown,false,"un nouveau commit ne réutilise pas la preuve précédente");
 });

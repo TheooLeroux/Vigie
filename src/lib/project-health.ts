@@ -206,7 +206,14 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
     if (fresh && control.identity !== "unavailable") report.packages(target.id, control.securityCoverage?.deprecatedPackages || []);
     if (!fresh) incomplete = true;
     if (control.warnings.length) incomplete = true;
-    if (fresh) for (const [index, update] of control.updates.entries()) setUpdate(`automatic:${target.id}:${index}`, update, target.id);
+    if (fresh) for (const [index, update] of control.updates.entries()) {
+      const key = `automatic:${target.id}:${index}`;
+      setUpdate(key, update, target.id);
+      if (target.provider === "vercel" && control.securityCoverage?.staticSite) {
+        manualUpdates.set(key, { label: update,
+          reason: "Bibliothèque chargée par le navigateur. Vérifier la disponibilité du fichier sur le CDN et tester les pages concernées avant tout remplacement." });
+      }
+    }
     const checks = fresh ? control.checks : control.checks.filter(check => check.findings.length > 0);
     return [{ target, automatic: true, result: { targetId: target.id, name: target.name, checks, warnings: control.warnings, stage: "completed" as const, message: "Contrôle automatique" } }];
   });

@@ -19,6 +19,7 @@ function fixture() {
     file: async (url: URL) => url.hostname === host ? Buffer.from(html) : cdn,
     digest: async () => createHash("sha256").update(cdn).digest("base64"),
     query: async () => [],
+    latest: async () => "2.5.1",
   };
 }
 
@@ -48,9 +49,28 @@ test("seuls les octets livrés et reconnus sont envoyés à OSV", async () => {
       query: async () => { throw Error("unexpected OSV call"); },
     });
     assert.equal(partial.checks.length, 0);
+    assert.deepEqual(partial.updates, []);
     assert.equal(partial.securityCoverage?.inventory?.length, 0);
     assert.match(partial.securityCoverage!.staticSite!.resourceWarnings[0], missing ? /HTTP 404/ : /non confirmé/);
   }
+});
+
+test("Catalogue CDN limité aux octets confirmés, sans rétrogradation ni perte du contrôle OSV", async () => {
+  const io = fixture(), site = { ...target, name: "Site" };
+  const report = await scanPublishedStaticSite(site, deploymentId, host, { ...io, latest: async name => {
+    assert.equal(name, "jspdf"); return "4.2.1";
+  } });
+  assert.deepEqual(report.updates, ["Site · jspdf 2.5.1 → 4.2.1 (catalogue npm)"]);
+  assert.equal(report.coverage, "partial");
+  for (const version of ["2.5.1", "2.0.0"]) {
+    const current = await scanPublishedStaticSite(site, deploymentId, host, { ...io, latest: async () => version });
+    assert.deepEqual(current.updates, []);
+  }
+  const failed = await scanPublishedStaticSite(site, deploymentId, host, { ...io, latest: async () => { throw Error("offline"); } });
+  assert.equal(failed.checks.length, 1);
+  assert.equal(failed.sourceDigest, report.sourceDigest);
+  assert.deepEqual(failed.updates, []);
+  assert.match(failed.warnings.join(" "), /stable non confirmée/);
 });
 
 test("les références locales sont résolues depuis la base HTML et comparées aux fichiers vérifiés", async () => {
