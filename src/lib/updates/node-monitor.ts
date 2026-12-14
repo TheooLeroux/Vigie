@@ -6,7 +6,7 @@ import { gt, valid } from "semver";
 import { ApiError } from "../http";
 import { githubRequest, githubUpdateToken, GitHubAccessError } from "./github";
 import { scanNodeSources, securityCheck } from "./security";
-import { latestPackageVersion } from "./versions";
+import { DeprecatedLatest, latestPackageVersion } from "./versions";
 import { mapConcurrent, withPlanningSession } from "./planning";
 import type { UpdateTarget } from "./types";
 import { npmWorkspaceVersions } from "./npm-workspace-versions";
@@ -120,7 +120,12 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
       try {
         const latest = await dependencies.latest(name, transport);
         return installed.filter(version => gt(latest, version)).map(version => `${target.name} · ${name} ${version} → ${latest} : version stable disponible, compatibilité à valider.`);
-      } catch { warnings.push(`${name} : catalogue des mises à jour indisponible.`); return []; }
+      } catch (error) {
+        warnings.push(error instanceof DeprecatedLatest
+          ? `${name} · Dernière version npm ${error.version} déclarée obsolète. Vérifier le remplacement du paquet.`
+          : `${name} · Catalogue des mises à jour indisponible.`);
+        return [];
+      }
     }));
     const securityCoverage: SecurityCoverageDetails = { scope: "dependencies", packages: packages.length, limitations: [], lockVersions };
     return { sourceQualification, checks: [securityCheck("OSV", "before", target.root || "racine", findings.map(finding => ({ ...finding, scope: target.root, usage: npmDependencyUsage(npmLock, finding.package, finding.version) })))], updates: updates.flat(), warnings, securityCoverage };
