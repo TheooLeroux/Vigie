@@ -98,7 +98,7 @@ export async function reviewBlockedService(run: UpdateRun, target: UpdateTarget,
     } else if (source.commit && source.deploymentId) {
       const branch = detail.vercel?.find(v => v.id === target.remoteId && v.connectionId === target.connectionId)?.production?.nodeBranch;
       const trials = await isolatedReviews(target, source.commit, source.deploymentId, branch ?? undefined, result.catalogSelection?.changes ??
-        directOffers(target.name,control.updates,sc.directVersions ?? {}));
+        directOffers(target.name,control.updates,sc.directVersions ?? {}),result.review);
       if (trials.length) {
         result.review.trials = trials;
         result.message = result.message.replace(" Aucune compilation lancée.", "").replace(" Sélection isolée non vérifiée.", "");

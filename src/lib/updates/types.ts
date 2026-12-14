@@ -68,6 +68,7 @@ export type ManagedNode = { provider: "vercel"; version: string; latestLts: stri
 export type UpdateResult = {
   preflightOnly?: true;
   review?: { kind: "catalog" | "sources" | "postgres" | "wordpress"; blocker: string; offers: string[];
+    decision?: {selected:string[]; deferred:{change:string;reason:string}[]; attempts:number; limited:boolean};
     trials?: { scope: string; status: "passed" | "blocked" | "incomplete"; message: string }[] };
   catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number };
   stopPhase?: "before" | "after";

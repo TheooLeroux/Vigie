@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, copyFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { valid, gt, satisfies, major } from "semver";
+import { chooseTrials, exactLock, intermediate, reuseTrial, screened, trialKey } from "./trial-decision";
 import { z } from "zod";
 import { parse } from "yaml";
 import { githubUpdateToken, repositoryAllowed } from "./github";
@@ -89,7 +90,7 @@ export function trialChanges(pkg: { dependencies?: Record<string,string>; devDep
 }
 
 // No source files, repository configuration, tokens or executable hooks enter the online container.
-async function install(prepared: string, profile: Profile, update: boolean, workspace: boolean) {
+async function install(prepared: string, profile: Profile, update: boolean, workspace: boolean, image:string) {
   const npm = "npm ci --ignore-scripts --no-audit --no-fund --include=dev";
   const refresh = "npm install --package-lock-only --ignore-scripts --no-audit --no-fund --strict-peer-deps";
   const command = profile.pnpm
@@ -98,7 +99,7 @@ async function install(prepared: string, profile: Profile, update: boolean, work
     : (workspace ? "npm update --workspace=" + profile.member + " --package-lock-only --ignore-scripts --no-audit --no-fund && " :
        update ? refresh + " && " : "") + npm;
   await runCommand("docker", [...hardening,"--user="+process.getuid!()+":"+process.getgid!(),"-w","/prepared",
-    ...mount(prepared,"/prepared",false),"node:"+profile.node+"-bookworm","sh","-ec",command], {timeout: 240_000});
+    ...mount(prepared,"/prepared",false),image,"sh","-ec",command], {timeout: 240_000});
 }
 
 export function publicLock(raw: string) {
@@ -151,7 +152,7 @@ export function railwayActivity(raw: unknown, deployment: string, scheduled: boo
     " (Paris). "+(active.instances.some(i=>i.status==="RUNNING")?"Traitement en cours.":"Tâche au repos.")+" Le résultat métier reste à vérifier."};
 }
 
-export async function isolatedReviews(target: UpdateTarget, commit: string, deployment: string, branch: string | undefined, changes: string[]) {
+export async function isolatedReviews(target: UpdateTarget, commit: string, deployment: string, branch: string | undefined, changes: string[], review?: UpdateResult["review"]) {
   const kind = trialKind(target), trials: Trial[] = [];
   if (!kind) return trials;
   const repo = target.repository;
@@ -202,44 +203,65 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     if (artifacts && !publicLock(artifacts)) return [...trials,unavailable("Le fichier "+lock+" contient un format ou une source de paquets à qualifier.")];
     const manifests = git ? files.filter(f=>f==="package.json" || /^[\w-]+(?:\/[\w-]+)+\/package\.json$/.test(f)) : ["package.json"];
     if (manifests.length > 80 || git && !manifests.includes(member+"/package.json")) return [unavailable("Périmètre du workspace non vérifié.")];
-    let last = -1;
-    for (const mode of ["baseline","full","compatible"]) {
-      if (mode !== "baseline" && (!manifest || git || !changes.length)) break;
-      const prepared = join(work,mode);
-      await mkdir(prepared);
-      const args = offlineArguments(source,prepared,profile);
-      const pkg = manifest && JSON.parse(manifest);
-      const chosen = mode === "baseline" ? [] : trialChanges(pkg,changes,mode === "compatible");
-      if (mode !== "baseline" && (!chosen.length || chosen.length === last)) continue;
-      last = chosen.length;
-      const scope = git ? "Candidat du workspace" : chosen.length ? "Candidat · "+chosen.length+" changement(s)" : "Sources déployées";
-      if (manifest) {
-        stage = "Préparation des dépendances";
-        for (const name of manifests) {
-          const value = name === "package.json" && !git ? pkg : JSON.parse(await readFile(join(source,name),"utf8"));
-          for (const field of ["dependencies","devDependencies","optionalDependencies","peerDependencies"]) {
-            if (Object.values(value[field] || {}).some(v=>typeof v!=="string" || /[:/\\]/.test(v) && !/^(?:workspace:[*^~]|npm:(?:@[\w.-]+\/)?[\w.-]+@[\w.*^~+-]+)$/.test(v)))
-              return [...trials,unavailable("Dépendance externe au registre npm à qualifier.")];
+    stage = "Confirmation du conteneur Node";
+    const tag = "node:"+node+"-bookworm";
+    offlineArguments(source,work,profile);
+    await runCommand("docker",["pull",tag],{timeout:120000});
+    const image=(await runCommand("docker",["image","inspect","--format={{.Id}}",tag])).trim();
+    if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error("Image non confirmée");
+    const worker=await readFile(join(process.cwd(),"scripts/isolated-review.cjs"),"utf8");
+    let runtime = node;
+    const attempt = async (chosen:string[]):Promise<Trial> => {
+      const prepared = await mkdtemp(join(work,"prepared-"));
+      try {
+        const args = offlineArguments(source,prepared,profile).map(a=>a===tag ? image : a);
+        const pkg = manifest && JSON.parse(manifest);
+        if (chosen.length && trialChanges(pkg,chosen,false).length!==chosen.length) return unavailable("Contraintes du manifeste non confirmées.");
+        const scope = git ? "Candidat du workspace" : chosen.length ? "Candidat · "+chosen.length+" changement(s)" : "Sources déployées";
+        if (manifest) {
+          stage = "Préparation des dépendances";
+          for (const name of manifests) {
+            const value = name === "package.json" && !git ? pkg : JSON.parse(await readFile(join(source,name),"utf8"));
+            for (const field of ["dependencies","devDependencies","optionalDependencies","peerDependencies"]) {
+              if (Object.values(value[field] || {}).some(v=>typeof v!=="string" || /[:/\\]/.test(v) && !/^(?:workspace:[*^~]|npm:(?:@[\w.-]+\/)?[\w.-]+@[\w.*^~+-]+)$/.test(v)))
+                return unavailable("Dépendance externe au registre npm à qualifier.");
+            }
+            if (value.workspaces && (!Array.isArray(value.workspaces) ||
+                value.workspaces.some((w:unknown)=>typeof w!=="string" || !/^[\w-]+(?:\/[\w-]+)*\/(?:\*|[\w-]+)$/.test(w))))
+              return unavailable("Racines du workspace à vérifier.");
+            await mkdir(join(prepared,name,".."),{recursive:true});
+            if (chosen.length && name === "package.json") await writeFile(join(prepared,name),JSON.stringify(value));
+            else await copyFile(join(source,name),join(prepared,name));
           }
-          if (value.workspaces && (!Array.isArray(value.workspaces) ||
-              value.workspaces.some((w:unknown)=>typeof w!=="string" || !/^[\w-]+(?:\/[\w-]+)*\/(?:\*|[\w-]+)$/.test(w))))
-            return [...trials,unavailable("Racines du workspace à vérifier.")];
-          await mkdir(join(prepared,name,".."),{recursive:true});
-          if (chosen.length && name === "package.json") await writeFile(join(prepared,name),JSON.stringify(value));
-          else await copyFile(join(source,name),join(prepared,name));
+          await copyFile(join(source,lock),join(prepared,lock));
+          try { await install(prepared,profile,!!chosen.length,git,image); }
+          catch { return {scope,status:"incomplete",message:"Installation isolée du verrou non confirmée. Scripts d’installation désactivés."}; }
         }
-        await copyFile(join(source,lock),join(prepared,lock));
-        try { await install(prepared,profile,!!chosen.length,git); }
-        catch { trials.push({scope,status:"incomplete",message:"Installation isolée du verrou non confirmée. Scripts d’installation désactivés."}); continue; }
-      }
-      stage = "Exécution sans réseau";
-      const outcome = trialReport(scope,await runCommand("docker",args,{timeout:660_000}),node,engine || undefined);
+        const resolved=manifest ? await readFile(join(prepared,lock),"utf8") : "";
+        if (chosen.length && (!publicLock(resolved) || !exactLock(resolved,chosen)))
+          return unavailable("Versions réellement résolues différentes ou registre non confirmé.");
+        stage = "Exécution sans réseau";
+        const key=trialKey([target.id,repo,target.root,commit,deployment,branch,profile,image,worker,artifacts,resolved,pkg,chosen]);
+        return await reuseTrial(key,async()=>JSON.stringify(report.parse(JSON.parse(await runCommand("docker",args,{timeout:660_000})))),
+          raw=>{ const result=trialReport(scope,raw,node,engine || undefined); runtime=JSON.parse(raw).node; return result; });
+      } catch {
+        return unavailable(stage+" non confirmée.");
+      } finally { await rm(prepared,{recursive:true,force:true}); }
+    };
+    const baseline=await attempt([]);
+    trials.push(baseline);
+    if (!manifest || git || !changes.length || !review || baseline.status!=="passed") return trials;
+    const pkg=JSON.parse(manifest);
+    stage="Contrôle des alertes des versions proposées";
+    const allowed=await screened(trialChanges(JSON.parse(manifest),changes,false));
+    review.decision=await chooseTrials(changes,allowed,trialChanges(JSON.parse(manifest),allowed,true),async group=>{
+      const outcome=await attempt(group);
       trials.push(outcome);
-      if (chosen.length && outcome.status === "passed") {
-        outcome.message += " Versions testées dans la copie temporaire · " + chosen.join(", ") + ".";
-        break;
-      }
-    }
+      return outcome;
+    },change=>{
+      const name=change.split(" · ")[0];
+      return intermediate(change,pkg.dependencies?.[name] ?? pkg.devDependencies?.[name],runtime);
+    },8,Date.now()+480000);
     return trials;
   } catch {
     return [...trials,unavailable(stage+" non confirmée. Aucun changement appliqué.")];
