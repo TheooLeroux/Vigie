@@ -1,4 +1,5 @@
 import { readBrowserHosts } from "./browser-test-storage";
+import { deploymentNodePin } from "./preview-targets";
 import { backupRevision, readProjectRepairs } from "./project-repair";
 import { recordedNpmDeployments } from "./npm-release-source";
 import { readStandalonePnpm } from "./standalone-pnpm";
@@ -144,6 +145,8 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
         reason:"Les tests navigateur s’exécutent en environnement isolé avant la publication des dépendances sur Vercel.",
       } : observedCapability;
       const sibling = !workspace && capability.status === "automatic" && suspendedVercelSibling(target, fleet);
+      const nodePin = v && !workspace && !displaced && !sibling && deploymentNodePin(target, v, cached);
+      if (nodePin) target = { ...target, nodePin };
       return { ...target, ...(browserValidation && { browserValidation }), ...(repair && { sourceBlock: repair }), ...(workspace && { sharedLock: workspace }), ...(archive && { vercelArchive: archive }), ...(independent && { standalonePnpm: independent }), capability, unavailable: project.lifecycle !== "active" ? "Projet archivé." : displaced ? "Ce service ne correspond plus à la destination publique confirmée." : repair ? repair : archiveReason ? archiveReason : capability.status !== "automatic" ? capability.reason : sibling ? `Publication suspendue. La branche déploie aussi ${sibling.name} sur Vercel.` : target.unavailable || (!target.url && capability.adapter !== "node-worker" && capability.adapter !== "railway-image" ? "Renseignez une URL pour vérifier le site après publication." : !target.configured ? "Configurez l’accès de mise à jour une première fois." : target.mode === "git" ? !target.branch && !fromNpmArchive && !workspace ? "Synchronisez l’hébergement pour identifier la branche de production." : !browserValidation && !(target.provider === "vercel" && capability.adapter === "node-static") && (!repositoryAllowed(target.repository!) || !githubUpdateToken(target.repository!)) ? "Autorisez ce dépôt dans les accès de mise à jour GitHub." : null : target.mode === "archive" && !configured.has(target.id) ? "Ajoutez les sources du projet une première fois." : null) };
     });
   }

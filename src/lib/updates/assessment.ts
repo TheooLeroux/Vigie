@@ -1,4 +1,4 @@
-import { controlSource } from "../automatic-control-state";
+import { automaticControlFresh, controlSource } from "../automatic-control-state";
 import type { ProjectObservationDetail } from "../types";
 import { verifiedImageNoChange } from "./image-policy";
 import { remainingNpmFindings, type UpdateResult, type UpdateRun, type UpdateState, type UpdateTarget } from "./types";
@@ -25,6 +25,11 @@ export function currentAssessmentEvidence(detail: ProjectObservationDetail, stat
   return run.results.filter(result => {
     const target = state!.targets.find(target => target.id === result.targetId);
     if (!target || !run.assessmentSources?.[target.id]) return false;
+    if (result.review) {
+      const control = state!.automaticControls?.find(c => c.targetId === target.id);
+      if (!run.reviewOnlyIds?.includes(target.id) || !control || control.identity !== run.assessmentSources[target.id] ||
+          !automaticControlFresh(control, now) || result.review.blocker !== target.unavailable) return false;
+    }
     if (state!.runs.some(update => Date.parse(update.updatedAt) > Date.parse(run.createdAt) && update.targets.some(selected => selected.id === target.id))) return false;
     const source = controlSource(target, detail, now);
     if (result.assessment?.sourceCommit && target.repository && source?.commit !== result.assessment.sourceCommit) return false;
@@ -33,7 +38,7 @@ export function currentAssessmentEvidence(detail: ProjectObservationDetail, stat
 }
 
 export function currentAssessmentResults(detail: ProjectObservationDetail, state?: UpdateState | null, now = Date.now()) {
-  return currentAssessmentEvidence(detail, state, now).filter(result => result.stage === "completed" && result.assessment);
+  return currentAssessmentEvidence(detail, state, now).filter(result => result.stage === "completed" && !result.preflightOnly && !result.review && result.assessment);
 }
 
 export function failedWordPressInspections(detail: ProjectObservationDetail, state: UpdateState) {
@@ -62,6 +67,7 @@ export function nodeAssessmentChanges(target: UpdateTarget, before: Record<strin
 }
 
 export function assessmentResultIsSafe(result: UpdateResult) {
+  if (result.preflightOnly || result.review) return false;
   if (result.assessment?.changes.length === 0 && verifiedImageNoChange(result)) return true;
   const finalScans = new Map(result.checks?.filter(check => check.phase === "candidate" && ["OSV", "Trivy"].includes(check.tool)).map(check => [check.tool, check]));
   return result.stage === "completed" && !!result.assessment && !result.commit && !result.deploymentId && !result.backup

@@ -30,6 +30,31 @@ function api(detail: object = preview, settings: object = project, events = logs
     return events;
   };
 }
+test("Dérogation Node limitée au build actif, sans réglage de projet ni promotion en cas de dérive", async () => {
+  const pin = { active: "26.x", configured: "22.x", deployment: base.id, request: "old", digest: "a".repeat(64), manager: "npm" as const };
+  const active = { ...base, projectSettings: { nodeVersion: pin.active }, meta: { ...base.meta, vigieRequest: pin.request, vigieDependencyMode: "npm" } };
+  const read: PreviewApi = async path => path.startsWith("/v9/") ? { ...project, nodeVersion: pin.configured } : active;
+  const source = await confirmedSource(scope, read, undefined, undefined, undefined, pin);
+  assert.equal(source.nodeVersion, pin.active);
+  for (const bad of [{ request: "other" }, { deployment: "other" }, { configured: "24.x" }, { active: "24.x" }])
+    await assert.rejects(confirmedSource(scope, read, undefined, undefined, undefined, { ...pin, ...bad }), /configuration Node/);
+  await submitProductionBuild(scope, { ...source, configuredNode: pin.configured }, "bundle", run.requestId, async (path, method, raw) => {
+    const body = raw as { autoAssignCustomDomains: boolean; projectSettings: { installCommand: string; nodeVersion: string } };
+    assert.equal(method, "POST");
+    assert.match(path, /^\/v13\/deployments/);
+    assert.equal(body.autoAssignCustomDomains, false);
+    assert.equal(body.projectSettings.nodeVersion, pin.active);
+    assert.match(body.projectSettings.installCommand, /process\.versions\.node.*26/);
+    return { id: "dpl_candidate" };
+  }, undefined, undefined, undefined, true);
+  const result = await inspectDependencyBuild(scope, { ...run, environment: "production", autoPromote: true,
+    deploymentId: preview.id, nodeVersion: pin.active, configuredNode: pin.configured },
+    api({ ...preview, target: "production", readySubstate: "STAGED", projectSettings: { nodeVersion: pin.active } },
+      { ...project, nodeVersion: "24.x" }));
+  assert.equal(result.state, "failed");
+  assert.match(result.message, /Promotion suspendue/);
+});
+
 test("Le candidat Vercel exige la branche Node effectivement déployée", async () => {
   const withNode = (nodeVersion: string): PreviewApi => async path => path.startsWith("/v9/") ? { ...project, nodeVersion } :
     { ...base, projectSettings: { nodeVersion: "24.x" } };

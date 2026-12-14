@@ -13,6 +13,8 @@ import { productionVersions } from "../src/lib/production-observation";
 import { controlSource } from "../src/lib/automatic-control-state";
 import { failedWordPressInspections } from "../src/lib/updates/assessment";
 import { projectUpdateActions } from "../src/lib/updates/project-actions";
+import { reviewBlockedService } from "../src/lib/updates/review-assessment";
+import { repairReasons } from "../src/lib/updates/project-repair";
 
 function component(slug: string, version: string, latestVersion = version): WordPressComponent {
   return { file: slug + "/main.php", slug, name: slug, version, latestVersion, updateState: version === latestVersion ? "current" : "available", updateCheckedAt: healthAt, updateSource: "wordpress", active: true, mustUse: false, autoUpdate: false, requiresPhp: null, requiresWordPress: null, template: null };
@@ -54,6 +56,28 @@ function wordpressFixture() {
   state.runs[0].results[0].warnings = ["private-pro : catalogue privé, non identifié ou fermé ; extension conservée, couverture de sécurité limitée."];
   return { detail, inventory, state };
 }
+
+test("Une sauvegarde bloquée autorise uniquement une inspection WordPress sans installation", async () => {
+  const { detail, state } = wordpressFixture();
+  const run = state.runs[0], result = run.results[0];
+  const target = { ...run.targets[0], root: detail.hosting![0].documentRoot, provider: "o2switch" as const,
+    unavailable: repairReasons.backup, sourceBlock: repairReasons.backup };
+  run.targets = [target]; run.purpose = "assessment"; run.reviewOnlyIds = [target.id];
+  const identity = controlSource(target, detail)!.identity;
+  run.assessmentSources = { [target.id]: identity };
+  await reviewBlockedService(run, target, result, detail, { targetId: target.id, identity, attemptedAt: healthAt,
+    checkedAt: healthAt, warnings: [], checks: [], updates: [], securityCoverage: { scope: "wordpress", packages: 2, limitations: [] } }, {
+    wordpress: async (_site, inspection, _runId, assessment) => {
+      assert.equal(assessment, true);
+      inspection.stage = "completed";
+      inspection.assessment = { changes: ["offre"] };
+    },
+  });
+  assert.deepEqual(result.review?.offers, ["offre"]);
+  assert.equal(result.preflightOnly, true);
+  assert.equal(result.assessment, undefined);
+  assert.equal(projectUpdateActions({ ...state, targets: [target] }).reasons.get(target.id), repairReasons.backup);
+});
 
 test("WordPress : seule une offre contrôlée du même thème remplace l’attente de confirmation", () => {
   const { state, detail, inventory } = wordpressFixture();

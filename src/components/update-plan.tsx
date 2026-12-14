@@ -38,6 +38,7 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
     return <div key={target.id} className="update-plan-service">
       <strong>{target.name}</strong><small>{route}</small>
       <span>{status}</span>
+      {target.nodePin && <p>Node {target.nodePin.active} conservé pour ce déploiement. Le réglage du projet reste à {target.nodePin.configured}.</p>}
       {current?.stage === "failed" && <p className="maintenance-warning">{current.message}</p>}
       {current?.preflightOnly && <p>{current.message}</p>}
       {!!current?.catalogSelection?.changes.length && <details>
@@ -78,11 +79,22 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
         </div>
       </div>)}
     </fieldset>}
-    {blocked.map(t => <div key={t.id} className="update-plan-block">
+    {blocked.map(t => {
+      const result = evidence.find(r => r.targetId === t.id && r.stage === "completed" && r.preflightOnly && r.review);
+      return <div key={t.id} className="update-plan-block">
       <strong>{t.name}</strong> · {state.failedInspectionIds?.includes(t.id) ? "Inspection en échec" :
         t.capability?.status === "manual" ? "Intervention manuelle" : "Installation indisponible"}
       {!notices.some(n => n.targetId === t.id && n.action === reasons.get(t.id)) && <p>{reasons.get(t.id)}</p>}
-    </div>)}
+      {result?.review && <>
+        <strong>Bilan sans installation</strong>
+        <p>{result.message}</p>
+        {!!result.review.offers.length && <details>
+          <summary>Détail du contrôle ({result.review.offers.length})</summary>
+          <ul>{result.review.offers.map((offer, i) => <li key={i}>{offer}</li>)}</ul>
+        </details>}
+      </>}
+    </div>;
+    })}
     {active.some(t => t.mode === "wordpress") && <p className="updates-note">Le cœur WordPress conserve sa version. Les composants privés ou sans offre compatible restent à traiter séparément.</p>}
   </div>;
 }

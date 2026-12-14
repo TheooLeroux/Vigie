@@ -39,6 +39,13 @@ export function DailyUpdateAssessment({ detail, state }: { detail: ProjectDetail
     {!run.results.length && !active && <p>{noTarget ? noAssessmentTargetMessage : run.stage === "failed" ? run.message : "Aucun bloc n’a pu être validé dans ce bilan."}</p>}
     {run.results.map(result => <section className="updates-target" key={result.targetId}>
       <strong>Bloc : {result.name}</strong>
+      {preliminary.has(result.targetId) && result.review && <>
+        <p>Installation suspendue · {result.review.blocker}</p>
+        {!!result.review.offers.length && !result.catalogSelection && <details>
+          <summary>Éléments examinés ({result.review.offers.length})</summary>
+          <ul>{result.review.offers.map((item, index) => <li key={index}>{item}</li>)}</ul>
+        </details>}
+      </>}
       <p>{activeUpdateStages.includes(result.stage) ? "Vérification en cours." : result.stage === "completed" && !verified.has(result.targetId) && !preliminary.has(result.targetId) ? "Ce bilan ne confirme plus l’état actuel du bloc : date, déploiement ou sources à actualiser." : result.message}</p>
       {!activeUpdateStages.includes(result.stage) && <RemainingNpmFindings result={result} proposal={run.assessmentOrigin !== "maintenance" || !verified.has(result.targetId)} />}
       {verified.has(result.targetId) && <>

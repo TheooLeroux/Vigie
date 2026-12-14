@@ -60,7 +60,8 @@ export async function proposeObservedNpm(
   journal: string,
   transport: typeof fetch = fetch,
   failureEvidence: FailureEvidence[] = [],
-  verifiedNodeTypesVersion?: string
+  verifiedNodeTypesVersion?: string,
+  limits: Record<string, string> = {}
 ) {
   const started = performance.now();
   const metrics = { npmRequests: 0, osvRequests: 0, solverCalls: 0, reusedDecisions: 0 };
@@ -79,7 +80,7 @@ export async function proposeObservedNpm(
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
     db.prepare("DELETE FROM observed_npm_plans WHERE created<=?").run(cutoff);
     const verifiedNodeTypesTarball = !!verifiedNodeTypesVersion && before["@types/node"] === verifiedNodeTypesVersion;
-    const key = hash(JSON.stringify(["maintained-first-v1", context, runtime, before, failureEvidence, verifiedNodeTypesTarball]));
+    const key = hash(JSON.stringify(["maintained-first-v1", context, runtime, before, failureEvidence, verifiedNodeTypesTarball, limits]));
     return await withPlanningSession(async () => {
       const seen = new Map<string, Checked[number]>();
       async function screen(items: PackageIdentity[]) {
@@ -132,7 +133,7 @@ export async function proposeObservedNpm(
           runtime,
           catalogs.transport,
           {},
-          {},
+          limits,
           {
             migrateNode: false,
             verifiedNodeTypesTarball,

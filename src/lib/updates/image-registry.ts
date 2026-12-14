@@ -65,6 +65,17 @@ const imageConfig = z.object({
 
 export async function readRailwayPostgresImage(digest: string, transport: typeof fetch = fetch) {
   if (!digestPattern.test(digest)) throw new ApiError("Empreinte PostgreSQL Railway invalide.", 502);
+  return readPostgresReference(digest, transport);
+}
+
+export async function readRailwayPostgresBranch(major: string, transport: typeof fetch = fetch) {
+  if (!/^\d{2}$/.test(major)) throw new ApiError("Branche PostgreSQL invalide.", 502);
+  const result = await readPostgresReference(major, transport);
+  if (!result.version.startsWith(major + ".")) throw new ApiError("Branche PostgreSQL non confirmée.", 502);
+  return result;
+}
+
+async function readPostgresReference(digest: string, transport: typeof fetch) {
   const registry = "https://ghcr.io";
   const tokenUrl = new URL("/token", registry);
   tokenUrl.searchParams.set("service", "ghcr.io");
@@ -87,7 +98,8 @@ export async function readRailwayPostgresImage(digest: string, transport: typeof
       response = await transport(cdn, { redirect: "error", signal });
     }
     const bytes = await bounded(response);
-    if ("sha256:" + createHash("sha256").update(bytes).digest("hex") !== reference) {
+    const expected = kind === "manifests" && /^\d{2}$/.test(reference) ? response.headers.get("docker-content-digest") : reference;
+    if ("sha256:" + createHash("sha256").update(bytes).digest("hex") !== expected) {
       throw new ApiError("L’empreinte de l’image PostgreSQL Railway ne correspond pas.", 502);
     }
     return JSON.parse(bytes.toString("utf8"));

@@ -43,8 +43,13 @@ export async function assessHosted(target: UpdateTarget, result: UpdateResult, i
   const versions = git ? coverage?.directVersions : recorded &&
     Object.entries(recorded).every(([name, version]) => pairs.has(name + "@" + version)) ? recorded : undefined;
   const node = build?.node ?? (git ? catalogNode : undefined);
-  if (versions && node) {
-    const report = await readers.propose(versions, node, scope.productionId, ":memory:").catch(error => {
+  if (versions && node) return assessCatalog(result, versions, node, scope.productionId, !build || manager === "pnpm", readers.propose);
+  preliminary(result, `Source et configuration Vercel vérifiées. La sélection des versions ${manager} et les tests restent à effectuer lors de la mise à jour.`);
+}
+
+export async function assessCatalog(result: UpdateResult, versions: Record<string, string>, node: string, deploymentId: string,
+  simulated: boolean, propose = proposeObservedNpm, limits: Record<string, string> = {}) {
+    const report = await propose(versions, node, deploymentId, ":memory:", fetch, [], undefined, limits).catch(error => {
       if (error instanceof CompatibilitySelectionError && error.message.includes("Aucune version admissible pour @types/node.") &&
           versions["@types/node"] && versions["@types/node"].split(".")[0] !== node.split(".")[0]) return;
       throw error;
@@ -52,12 +57,11 @@ export async function assessHosted(target: UpdateTarget, result: UpdateResult, i
     if (!report) return preliminary(result, `Types Node ${versions["@types/node"]} et Node ${node} de versions majeures différentes. Vérification du verrou et du paquet requise avant de retenir une combinaison.`);
     const changes = Object.entries(report.proposed).filter(([name, v]) => versions[name] !== v);
     const selection = result.catalogSelection = { examined: Object.keys(versions).length, node,
-      simulated: !build || manager === "pnpm", residual: report.proposedAlerts.length,
+      simulated, residual: report.proposedAlerts.length,
       changes: changes.map(([name, v]) => `${name} · ${versions[name]} → ${v}`) };
     result.warnings.push(...report.warnings, ...selection.changes.map(change => change + " (à tester)"));
+    result.warnings.push(...report.proposedAlerts.map(a => `${a.name} ${a.version} · ${a.id} · alerte résiduelle`));
     return preliminary(result, `Vercel · ${selection.simulated ? "Simulation" : "Catalogue"} Node ${node} · ${selection.examined} dépendances directes examinées, ${changes.length} changement(s) à tester. ${selection.residual} alerte(s) résiduelle(s) sur les dépendances directes. Aucune compilation lancée.`);
-  }
-  preliminary(result, `Source et configuration Vercel vérifiées. La sélection des versions ${manager} et les tests restent à effectuer lors de la mise à jour.`);
 }
 
 const npmReport = z.object({

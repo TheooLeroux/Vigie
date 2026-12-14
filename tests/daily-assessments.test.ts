@@ -124,6 +124,23 @@ test("Un nouveau bilan du parc reste sans installation et possède une clé par 
   assert.equal(new Set(seen).size, 4);
 });
 
+test("La reprise des exclusions cible uniquement les projets concernés et reste sans installation", async () => {
+  const projects = ["ok", "empty", "mixed"].map(id => ({ ...healthFixture().project, id }));
+  const run = fixture().state.assessment!;
+  const seen: string[] = [];
+  await planDailyAssessments({ projects: async () => projects, expire: async () => {},
+    start: async (raw, _dispatch, options) => {
+      assert.equal(options?.assessment, true);
+      seen.push((raw as { projectId: string }).projectId);
+      return run;
+    } }, undefined, "123", true, async () => new Map([
+      ["ok", { runs: [], assessment: run }],
+      ["mixed", { runs: [], assessment: { ...run, excludedTargets: [{ targetId: "x", name: "x", reason: "bloqué" }] } }],
+      ["empty", { runs: [], assessment: { ...run, results: [], targets: [] } }],
+    ]));
+  assert.deepEqual(seen, ["empty", "mixed"]);
+});
+
 test("Bilan historique sans cible : le résultat affiche le périmètre à qualifier", () => {
   const { detail, state } = fixture();
   state.assessment!.targets = [];

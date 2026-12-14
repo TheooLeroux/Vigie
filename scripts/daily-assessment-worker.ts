@@ -9,7 +9,8 @@ async function main() {
   const project = process.env.VIGIE_ASSESSMENT_PROJECT?.trim();
   const batch = process.env.VIGIE_ASSESSMENT_BATCH;
   const result = await planDailyAssessments(undefined, project ? z.uuid().parse(project) : undefined,
-    batch ? z.string().regex(/^[1-9]\d{0,19}$/).parse(batch) : undefined);
+    batch ? z.string().regex(/^[1-9]\d{0,19}$/).parse(batch) : undefined,
+    process.env.VIGIE_ASSESSMENT_EXCLUDED === "1");
   await appendFile(process.env.GITHUB_OUTPUT, `runs=${JSON.stringify(result.runs)}\n`);
   console.log(JSON.stringify({ queued: result.runs.length, noEligibleTarget: result.noEligibleTarget, deferred: result.deferred, failed: result.failed }));
   if (result.failed) console.error("Certains projets n’ont pas pu être préparés ; les autres bilans seront exécutés.");
