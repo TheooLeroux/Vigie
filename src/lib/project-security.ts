@@ -103,7 +103,7 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
     : undefined);
   const scope = railpackReport ? (railpackReport.caddy === "minimal-static" ? "Dépendances verrouillées et image statique déployée" : "Dépendances verrouillées et paquets de l’image Railpack") : control?.securityCoverage?.scope === "sources" ? "Sources récupérées, dépendances et bibliothèques identifiables" : target.mode === "wordpress" ? "Cœur, extensions et thèmes WordPress identifiables" : image ? "Paquets de l’image déployée" : "Dépendances verrouillées du commit déployé";
   const npmAudit = control?.securityCoverage?.npmAudit;
-  const evidence = (npmAudit || control?.securityCoverage?.vercelBuild) && (!controlMatches(control, target, detail) || !automaticControlFresh(control)) ? undefined : control?.securityCoverage;
+  const evidence = (npmAudit || control?.securityCoverage?.vercelBuild || control?.securityCoverage?.reproducedLock) && (!controlMatches(control, target, detail) || !automaticControlFresh(control)) ? undefined : control?.securityCoverage;
   const base = { id: target.id, name: target.name, provider: target.provider,
     scope: evidence?.craSite ? "Composants servis par Create React App et dépendances du verrou" :
       evidence?.viteSite ? "Build Vite, composants des fichiers servis et dépendances analysées" :
@@ -158,6 +158,9 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
   });
   if (evidence?.npmAudit && !evidence.nextSite && !evidence.viteSite && !evidence.craSite) return outcome("partial", "Audit npm effectué à la publication.", "", {
     ...last, limitations: evidence.limitations,
+  });
+  if (evidence?.reproducedLock) return outcome("partial", "Verrou reproduit et vérifié par empreinte. Installations du build initial non confirmées.", "", {
+    ...last, scope: "Verrou npm du déploiement actif", limitations: evidence.limitations, packages: evidence.packages,
   });
   if (evidence?.staticSite) {
     const checkedFiles = !!evidence.files && evidence.filesRead?.length === evidence.files;
@@ -253,11 +256,11 @@ export function projectSecurity(detail: ProjectObservationDetail, state?: Update
   const status: CoverageStatus = known ? "covered" : partial ? "partial" : detail.unavailableProviders?.length || services.some(item => item.status === "error") ? "error" : services.some(item => item.status === "stale") ? "stale" : services.some(item => item.status === "missing") || !services.length ? "missing" : services.some(item => item.status === "unsupported") ? "unsupported" : "pending";
   const checkedAt = known ? services.map(item => item.checkedAt!).sort()[0] : undefined;
   const buildAudits = services.flatMap(service => {
-    const audit = service.evidence?.npmAudit ?? service.evidence?.vercelBuild?.publicationAudit;
+    const audit = service.evidence?.npmAudit ?? service.evidence?.vercelBuild?.publicationAudit ?? service.evidence?.reproducedLock?.publicationAudit;
     return audit ? [{ name: service.name, audit }] : [];
   });
   const auditOnly = buildAudits.length > 0 && buildAudits.length === analyzedServices &&
-    !services.some(service => service.evidence?.vercelBuild || service.evidence?.nextSite || service.evidence?.viteSite || service.evidence?.craSite);
+    !services.some(service => service.evidence?.vercelBuild || service.evidence?.reproducedLock || service.evidence?.nextSite || service.evidence?.viteSite || service.evidence?.craSite);
   const lastKnown = !known && !partial ? lastRecordedSecurity(detail.project.id, targets, state) : undefined;
   const scopedLabel = known && services.length === 1 ? services[0].statusLabel : undefined;
   const label = scopedLabel ?? (!services.length && publicHosting(detail.routing)?.provider === "Shopify" ? "Sécurité Shopify non couverte" :

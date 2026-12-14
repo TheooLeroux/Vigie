@@ -74,6 +74,9 @@ export async function scanPublishedStaticSite(target: UpdateTarget, deploymentId
     throw new ApiError("Les fichiers de cette publication ne correspondent plus au profil statique vérifié.", 422);
 
   const languages = new Set<string>(), resourceWarnings = new Set<string>();
+  const verifiedFiles: { path: string; sha256: string; bytes: number }[] = [];
+  const local = new Set<string>();
+  const paths = new Set(snapshot.files.map(file => "/" + file.path));
   const refs = new Map<string, string>();
   const fingerprint = createHash("sha256");
   for (const { path, content } of snapshot.files) {
@@ -81,7 +84,9 @@ export async function scanPublishedStaticSite(target: UpdateTarget, deploymentId
     const url = new URL(pathname, "https://" + host);
     const bytes = await io.file(url, 6_000_000);
     if (!bytes.equals(Buffer.from(content))) throw new ApiError("Les fichiers servis diffèrent des sources du déploiement statique.", 409);
-    fingerprint.update(JSON.stringify([path, createHash("sha256").update(bytes).digest("hex")]));
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    fingerprint.update(JSON.stringify([path, sha256]));
+    verifiedFiles.push({ path, sha256, bytes: bytes.length });
     if (/\.css$/i.test(path)) languages.add("CSS");
     else if (/\.[cm]?js$/i.test(path)) languages.add("JavaScript");
     else {
@@ -89,10 +94,21 @@ export async function scanPublishedStaticSite(target: UpdateTarget, deploymentId
       languages.add(doc.modern ? "HTML moderne (doctype HTML5)" : "HTML (doctype moderne non identifié)");
       if (doc.css) languages.add("CSS");
       if (doc.js) languages.add("JavaScript");
+      const base = doc.baseHref === undefined ? url : URL.parse(doc.baseHref, url);
+      if (!base) resourceWarnings.add("Base des ressources illisible.");
       for (const ref of doc.references) {
-        const external = URL.parse(ref, url);
+        const external = base && URL.parse(ref, base);
         if (!external) { resourceWarnings.add("Référence de ressource illisible."); continue; }
-        if (external.origin === url.origin || external.hostname === "fonts.googleapis.com") continue;
+        if (external.origin === url.origin) {
+          let relative: string;
+          try { relative = decodeURIComponent(external.pathname); }
+          catch { resourceWarnings.add("Chemin de ressource locale illisible."); continue; }
+          if (!paths.has(relative) || external.search || external.username || external.password)
+            resourceWarnings.add("Une ressource locale référencée ne correspond pas aux fichiers vérifiés.");
+          else local.add(relative);
+          continue;
+        }
+        if (external.hostname === "fonts.googleapis.com") continue;
         if (!refs.has(external.href)) refs.set(external.href, path);
       }
     }
@@ -138,6 +154,7 @@ export async function scanPublishedStaticSite(target: UpdateTarget, deploymentId
   return { coverage: "partial", checks, updates: [], warnings: limitations, sourceDigest: fingerprint.digest("hex"),
     securityCoverage: { scope: "sources", source: "vercel", deploymentId, files: snapshot.files.length, filesRead: snapshot.files.map(f => f.path),
       packages: packages.length, inventory: packages, limitations, observations: [packageStatus],
-      staticSite: { languages: [...languages].sort(), resourceWarnings: [...resourceWarnings], packageStatus } } };
+      staticSite: { languages: [...languages].sort(), resourceWarnings: [...resourceWarnings], packageStatus,
+        verifiedFiles, localReferences: local.size, externalReferences: refs.size } } };
 }
 

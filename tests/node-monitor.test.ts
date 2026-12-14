@@ -39,6 +39,8 @@ test("Sonde Node : analyse en lecture seule du commit déployé, sans exécuter 
     { name: "library", version: "1.0.0" }, { name: "transitive", version: "1.1.0" }, { name: "transitive", version: "2.0.0" },
   ]);
   assert.equal(calls.length, 3); assert.equal(scanned.length, 1);
+  const railway = await scanCurrentNode({ ...target, provider: "railway" }, commit, dependencies);
+  assert.deepEqual(railway.securityCoverage.lockVersions, result.securityCoverage.lockVersions);
   assert.equal(result.checks[0].findings[0].scope, "backend");
   assert.match(result.updates[0], /1.0.0 → 2.0.0/);
   await assert.rejects(access(folder), "les sources temporaires sont supprimées");

@@ -3,6 +3,7 @@ import type { ProjectObservationDetail } from "@/lib/types";
 import { automaticControlFresh, controlMatches } from "@/lib/automatic-control-state";
 import type { UpdateState } from "@/lib/updates/types";
 import { productionVersions } from "@/lib/production-observation";
+import { projectCollection } from "@/lib/project-collection";
 import { formatDate } from "./ui";
 import type { SecurityCoverageDetails } from "@/lib/automatic-control-state";
 
@@ -81,6 +82,7 @@ function NextVersions({ site, lock, packages, shared }: { site: NonNullable<Secu
 
 export function ProjectVersions({ detail, updates }: { detail: ProjectObservationDetail; updates?: UpdateState | null }) {
   const services = productionVersions(detail);
+  const collection = projectCollection(detail, updates);
   const reports = new Map(updates?.automaticControls?.map(report => [report.targetId, report]));
   const inventories = new Map((updates?.targets || []).flatMap(target => {
     const report = reports.get(target.id);
@@ -91,7 +93,9 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
   }));
   if (!services.length) return null;
   return <details className="panel project-section">
-    <summary>Versions relevées</summary>
+    <summary>Versions relevées · Collecte technique {collection.collected}/{collection.total}</summary>
+    {!!collection.held && <p>{collection.held} destination(s) hors production, exclue(s) du décompte.</p>}
+    {collection.gaps.map(gap => <p key={gap}>{gap}</p>)}
     <div className="project-hosting-list">{services.map(service => {
       const report = inventories.get(service.id);
       const inventory = report?.coverage;
@@ -116,6 +120,11 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
       </div>}
       {inventory?.staticSite && <div>
         <p>Langages servis · {inventory.staticSite.languages.join(", ")}</p>
+        {inventory.staticSite.verifiedFiles && <details>
+          <summary>{inventory.staticSite.verifiedFiles.length} fichiers HTML, CSS et JavaScript vérifiés sur le domaine</summary>
+          <p>Références locales vérifiées · {inventory.staticSite.localReferences}. Références externes examinées hors polices Google · {inventory.staticSite.externalReferences}.</p>
+          <ul>{inventory.staticSite.verifiedFiles.map(f => <li key={f.path}>{f.path} · {f.bytes} octets · <code title={f.sha256}>SHA-256 {f.sha256.slice(0,12)}</code></li>)}</ul>
+        </details>}
         <p>Aucune fonction serveur Vercel sur ce déploiement.</p>
         <p>{inventory.staticSite.packageStatus}</p>
         {inventory.staticSite.resourceWarnings.map(warning => <p key={warning}>{warning}</p>)}
@@ -147,6 +156,7 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
       {inventory?.vercelBuild && !!inventory.inventory?.length && <LockList items={inventory.inventory}
         title={`Build Vercel · ${inventory.inventory.length} couples paquet/version`}
         source={`${inventory.vercelBuild.instances} installations avec ${inventory.vercelBuild.manager} et Node ${inventory.vercelBuild.node}. Le contenu livré peut différer.`} />}
+      {inventory?.reproducedLock && <p>Verrou npm reproduit à l’identique · {inventory.reproducedLock.entries} entrées · <code title={inventory.reproducedLock.digest}>SHA-256 {inventory.reproducedLock.digest.slice(0,12)}</code>. Les paquets physiquement installés lors du build initial restent à confirmer.</p>}
       {!bundle && !inventory?.vercelBuild && !!inventory?.inventory?.length && <details><summary>{inventory.inventory.length} dépendance(s) identifiée(s)</summary>
         {report?.checkedAt && <small>Analysées le {formatDate(report.checkedAt)}</small>}
         <ul>{inventory.inventory.map(component => <li key={JSON.stringify(component)}>{component.name} <strong>{component.version}</strong> · {component.origin}</li>)}</ul>

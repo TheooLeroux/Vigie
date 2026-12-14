@@ -1,5 +1,6 @@
 import { publishedNpmVersions } from "./vercel-npm-audit";
 import { observeInstalledBuild } from "./updates/vercel-build-observation";
+import { observeReproducedLock } from "./updates/reproduced-lock";
 import { vercelUpdateRequest } from "./updates/providers";
 import { auditCabinesFunction } from "./updates/function-audit";
 import { cabinesProject } from "./updates/fastify-function-inventory";
@@ -183,6 +184,11 @@ async function scanVercelBuildAudit(target: UpdateTarget, source: NonNullable<Re
       if (audit) installed.securityCoverage.vercelBuild.publicationAudit = audit;
       return { ...installed, ...(qualification && { sourceQualification: qualification }) };
     }
+    if (audit && receipt.manager === "npm" && audit.lockDigest === receipt.lockDigest) {
+      const verified = await observeReproducedLock(expected, receipt.lockDigest, target.root);
+      if (verified) return { ...verified, securityCoverage: { ...verified.securityCoverage,
+        reproducedLock: { ...verified.securityCoverage.reproducedLock, publicationAudit: audit } } };
+    }
   }
   if (!audit) return null;
   return {
@@ -259,7 +265,7 @@ async function scanTargetSources(target: UpdateTarget, source: NonNullable<Retur
     if (source.dependencyBuild) {
       // A repository lock can describe different dependencies from this build.
       const audit = await scanVercelBuildAudit(target, source, readers);
-      if (audit?.securityCoverage?.vercelBuild) return audit;
+      if (audit?.securityCoverage?.vercelBuild || audit?.securityCoverage?.reproducedLock) return audit;
       if (audit && source.dependencyBuild.audit) {
         const evidence = source.dependencyBuild.audit;
         if (Date.now() - Date.parse(evidence.checkedAt) >= controlRenewalInterval) {

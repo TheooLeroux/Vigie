@@ -176,7 +176,12 @@ function needsInfo(p: Project, services: Service[]) {
 }
 function Status({ project, data }: { project: Project; data: WorkspaceData }) {
   const { summary, loading } = useProjectSummary(project.id);
-  if (summary?.observed) return <span className="badge sage">Relevé technique enregistré</span>;
+  const collection = summary?.collection;
+  if (collection && (collection.total || collection.gaps.length)) return <span
+    title={collection.gaps.join("\n") || "Inventaire technique des services en production"}
+    className={collection.complete ? "badge sage" : "badge neutral"}>
+    Collecte {collection.collected}/{collection.total}{!collection.complete && " · À vérifier"}
+  </span>;
   if (loading) return <span className="badge neutral">Inventaire en cours…</span>;
   if (!summary?.inventoryKnown) return <span className="badge neutral">Inventaire non vérifiable</span>;
   const serviceIds = new Set(

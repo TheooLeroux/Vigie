@@ -44,12 +44,15 @@ test("Scanner image : lecture distante sans Docker ni secrets, fin de support di
     assert.equal(args[args.indexOf("--scanners") + 1], "vuln");
     assert.deepEqual(Object.keys(options!.env!).sort(), ["DOCKER_CONFIG", "HOME", "NODE_ENV", "PATH", "TMPDIR"]);
     folder = options!.cwd!;
-    await writeFile(args[args.indexOf("--output") + 1], JSON.stringify({ SchemaVersion: 2, Metadata: { OS: { Family: "debian", EOSL: true } }, Results: [{ Target: "debian", Vulnerabilities: [{ VulnerabilityID: "CVE-2026-1111", PkgName: "openssl", InstalledVersion: "3.0.0", Severity: "HIGH" }] }] }));
+    assert.ok(args.includes("--list-all-pkgs"));
+    await writeFile(args[args.indexOf("--output") + 1], JSON.stringify({ SchemaVersion: 2, Metadata: { OS: { Family: "debian", EOSL: true } }, Results: [{ Target: "debian", Packages: [{Name:"libc",Version:"2.4"}, {Name:"libc",Version:"2.4"}, {Name:"openssl",Version:"3.0.0"}], Vulnerabilities: [{ VulnerabilityID: "CVE-2026-1111", PkgName: "openssl", InstalledVersion: "3.0.0", Severity: "HIGH" }] }] }));
     return "";
   };
   const result = await scanDeployedImage(image, execute);
   assert.equal(result.checks[0].findings.length, 2);
   assert.equal(result.securityCoverage?.scope, "image");
+  assert.equal(result.securityCoverage?.packages, 2);
+  assert.equal(result.securityCoverage?.inventory?.[0].name, "libc");
   await assert.rejects(access(folder));
   await assert.rejects(scanDeployedImage("postgres:latest", execute), /empreinte/);
   await assert.rejects(scanDeployedImage(image, async (_command, args) => { await writeFile(args[args.indexOf("--output") + 1], "{}"); return ""; }), /rapport/);

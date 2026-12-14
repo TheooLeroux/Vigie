@@ -14,7 +14,7 @@ import { transaction, log, get } from "./db";
 import { ApiError } from "./http";
 import { sealConnectorSecret, openConnectorSecret } from "./connector-secrets";
 import { cpanelReadClient } from "./connectors/cpanel-read";
-import { collectWordPressFiles } from "./connectors/wordpress-files";
+import { collectMissingMetadata, collectWordPressFiles } from "./connectors/wordpress-files";
 import { collectObserver } from "./connectors/wordpress-observer";
 import { refreshExpiredWordPressCatalogs } from "./connectors/wordpress-catalog";
 import { enrichPhpRelease } from "./connectors/php-releases";
@@ -170,7 +170,10 @@ export async function collectHostingInventories(
               }
               if (latest.inventory?.error && (!snapshot.observedAt || snapshot.collectionMode === "early"))
                 throw new ApiError("Le connecteur répond, mais l’inventaire WordPress complet reste indisponible.", 502);
-              if (snapshot.source === "wordpress-observer") snapshot = await refreshExpiredWordPressCatalogs(snapshot, catalogTransport);
+              if (snapshot.source === "wordpress-observer") {
+                await collectMissingMetadata(client, item.documentRoot, snapshot);
+                snapshot = await refreshExpiredWordPressCatalogs(snapshot, catalogTransport);
+              }
               snapshot = await enrichPhpRelease(snapshot, catalogTransport);
             } catch (e) {
               // The relay owns the failure record when a direct attempt can still be recovered.

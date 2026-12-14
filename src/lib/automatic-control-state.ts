@@ -10,6 +10,7 @@ import { controlInterval, observationIsFresh, wordpressObservationLifetime } fro
 export { controlInterval };
 export const controlRenewalInterval = controlInterval - 10 * 60_000;
 export type SecurityCoverageDetails = {
+  reproducedLock?: { digest: string; entries: number; publicationAudit?: import("./vercel-npm-audit").VercelNpmAudit };
   vercelBuild?: { manager: "npm" | "pnpm"; node: string; instances: number; publicationAudit?: import("./vercel-npm-audit").VercelNpmAudit };
   functionAudit?: { versions: number; sharedOnly: number };
   functionPackages?: import("./updates/vercel-function-packages").FunctionPackages[];
@@ -21,7 +22,8 @@ export type SecurityCoverageDetails = {
   files?: number;
   filesRead?: string[];
   inventory?: { name: string; version: string; origin: string }[];
-  staticSite?: { languages: string[]; resourceWarnings: string[]; packageStatus: string };
+  staticSite?: { languages: string[]; resourceWarnings: string[]; packageStatus: string;
+    verifiedFiles?: { path: string; sha256: string; bytes: number }[]; localReferences?: number; externalReferences?: number };
   astroSite?: {
     host: string; pages: number; languages: string[]; stylesheets: number; scripts: number;
     components: { name: string; version: string; origin: string; advisories: number }[];

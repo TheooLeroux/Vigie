@@ -90,18 +90,18 @@ export async function scanCurrentNode(target: UpdateTarget, commit: string | nul
     for (const { name, version } of packages) {
       if (version && valid(version)) locked.set(name + "@" + version, { name, version });
     }
-    const lockVersions = target.provider === "vercel" ? [...locked.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)) : undefined;
+    const lockVersions = [...locked.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
     const warnings = ["Analyse des dépendances verrouillées du commit déployé ; l’image système, les secrets et le code applicatif ne sont pas analysés."];
     if (shared || sourceQualification.sharedLock) {
       let workspaceLock: SecurityCoverageDetails["workspaceLock"];
-      if (target.provider === "vercel" && lock === "pnpm-lock.yaml") {
+      if (lock === "pnpm-lock.yaml") {
         const directory = workspaceRoot ? target.root.slice(0, -workspaceRoot.length).replace(/\/$/, "") : target.root;
         workspaceLock = await pnpmWorkspaceVersions(lockBytes.toString("utf8"), workspaceRoot || ".", manifest, async relative => {
           const path = [directory, relative === "." ? "" : relative].filter(Boolean).join("/");
           try { return JSON.parse((await sourceFile(path, "package.json")).toString("utf8")); }
           catch { return undefined; }
         });
-      } else if (target.provider === "vercel" && workspaceRoot && npmLock) {
+      } else if (workspaceRoot && npmLock) {
         workspaceLock = npmWorkspaceVersions(npmLock, workspaceRoot);
       }
       warnings.push(workspaceLock

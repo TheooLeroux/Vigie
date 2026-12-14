@@ -47,6 +47,7 @@ export type UpdateInfo = {
   updateSource: "wordpress" | "wordpress.org" | null;
 };
 export type WordPressComponent = UpdateInfo & {
+  metadataSha256?: string;
   updateOrigin?: import("./wordpress-component-policy").WordPressUpdateOrigin;
   file: string;
   slug: string;
