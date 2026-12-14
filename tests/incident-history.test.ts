@@ -13,6 +13,8 @@ import { resolveTailscaleCandidates } from "../src/lib/updates/image-registry";
 import { verifyDuringDeployment } from "../src/lib/updates/installed-retry";
 import { WordPressOperationError } from "../src/lib/updates/wordpress-agent";
 import { recordWatchFailure } from "../src/lib/watch-incident";
+import { waitForSelfInventory } from "../src/lib/updates/self-assessment";
+import { vigieInstalledTarget } from "../src/lib/vercel-installed-packages";
 import { ApiError } from "../src/lib/http";
 
 const at = (minute: number) => new Date(Date.UTC(2026,1,1,0,minute)).toISOString();
@@ -150,6 +152,23 @@ test("Un 503 répété reste borné à une heure sauf instruction explicite du s
   }
   assert.equal(Date.parse(recordWatchFailure(prev,"HTTP 503",0,7200_000).incident.retryAt),7200_000);
   assert.match(new WordPressOperationError("command_failed","inspect",17).message,/command_failed · inspection après 17 s/);
+});
+
+test("Vigie attend son propre inventaire avant le bilan, sans ralentir les autres projets", async () => {
+  const sha="a".repeat(40);
+  const self=vigieInstalledTarget.projectId;
+  let polls=0, waited=0;
+  const ready=async (commit:string)=>{ assert.equal(commit,sha); return ++polls===3; };
+  const sleep=async (ms:number)=>{ waited+=ms; };
+  await waitForSelfInventory(randomUUID(),sha,ready,sleep);
+  await waitForSelfInventory(self,undefined,ready,sleep);
+  assert.equal(polls,0);
+  await waitForSelfInventory(self,sha,ready,sleep);
+  assert.equal(polls,3);
+  assert.equal(waited,30_000);
+  waited=0;
+  await waitForSelfInventory(self,sha,async()=>false,sleep);
+  assert.equal(waited,90_000);
 });
 
 test("Une seule reprise de la preuve Vercel, aucune après une erreur de signature", async () => {
