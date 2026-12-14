@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { hostingStorage } from "../hosting-storage";
 import { checkPackageVersions, packageIdentity, safeVersions } from "./advisories";
 import { packageCatalog } from "./versions";
+import { mapConcurrent } from "./planning";
 import type { Trial } from "./isolated-review";
 import type { UpdateResult } from "./types";
 
@@ -30,12 +31,24 @@ export async function screened(changes: string[]) {
   return changes.filter((_,i)=>clean.has(packageIdentity(items[i])));
 }
 
-export async function intermediate(change: string, range: string, node: string) {
+export async function intermediate(change: string, range: string, node: string, selected:string[],
+  catalog=packageCatalog, screen=safeVersions) {
   const [name,before,after] = split(change);
-  const versions = (await packageCatalog(name)).filter(v=>gt(v.version,before) && lt(v.version,after) &&
-    satisfies(v.version,range) && (!v.engines?.node || satisfies(node,v.engines.node)));
-  const [best] = await safeVersions(name,versions.slice(0,20));
-  return best && name+" · "+before+" → "+best.version;
+  const peers=await mapConcurrent(selected.slice(0,32),4,async item=>{
+    const [consumer,,version]=split(item);
+    try {
+      const peer=(await catalog(consumer)).find(v=>v.version===version)?.peerDependencies?.[name];
+      if (peer && typeof peer==="string" && /^[0-9xXvV.*^~<>=| +\-]{1,120}$/.test(peer)) return {consumer,version,peer};
+    } catch { /* The package manager still enforces the actual graph on every attempt. */ }
+  });
+  const reasons=peers.flatMap(p=>p && !satisfies(after,p.peer) ?
+    [p.consumer+"@"+p.version+" exige "+name+" "+p.peer+"."] : []).slice(0,3);
+  const versions = (await catalog(name)).filter(v=>gt(v.version,before) && lt(v.version,after) &&
+    peers.every(p=>!p || satisfies(v.version,p.peer)) && (!v.engines?.node || satisfies(node,v.engines.node)));
+  const pool=[...new Set([...versions.slice(0,16),...versions.filter(v=>satisfies(v.version,range)).slice(0,4)])];
+  const safe=pool.length ? await screen(name,pool) : [];
+  const options=[...new Set([safe[0],safe.find(v=>satisfies(v.version,range))])].flatMap(v=>v?[name+" · "+before+" → "+v.version]:[]);
+  return {options,reasons};
 }
 
 // Try a consumer and the peer it now requires together before cutting either out.
@@ -66,7 +79,7 @@ export async function peerGroups(group:string[], catalog=packageCatalog) {
 
 // Grow one verified set. Never take the union of two independent successes.
 export async function chooseTrials(offers: string[], allowed: string[], conservative: string[],
-  attempt: (candidate:string[])=>Promise<Trial>, fallback: (change:string)=>Promise<string|undefined>,
+  attempt: (candidate:string[])=>Promise<Trial>, fallback: (change:string,selected:string[])=>Promise<{options:string[];reasons:string[]}|undefined>,
   budget=8, until=Infinity, cluster?:(group:string[])=>Promise<string[][]>): Promise<Decision> {
   const decision: Decision = {selected:[],deferred:[],attempts:0,limited:false};
   const reasons = new Map<string,string>();
@@ -103,8 +116,14 @@ export async function chooseTrials(offers: string[], allowed: string[], conserva
         groups.push(group.slice(0,half),group.slice(half));
       } else {
         const change=group[0];
-        const alternative=await fallback(change).catch(()=>undefined);
-        if (alternative) await test([alternative]);
+        const alternative=await fallback(change,decision.selected).catch(()=>undefined);
+        if (!alternative) continue;
+        const notes=[reasons.get(change),...alternative.reasons];
+        for (const option of alternative.options) {
+          if (await test([option])) break;
+          if (reasons.has(option)) notes.push(option+" · "+reasons.get(option));
+        }
+        reasons.set(change,notes.join(" "));
       }
     }
   }
