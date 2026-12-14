@@ -41,6 +41,11 @@ export function DailyUpdateAssessment({ detail, state }: { detail: ProjectDetail
       <strong>Bloc : {result.name}</strong>
       {preliminary.has(result.targetId) && result.review && <>
         <p>Installation suspendue · {result.review.blocker}</p>
+          {!!result.review.trials?.length && <ul>
+            {result.review.trials.map(({ scope, status, message }, i) => <li key={i}>
+              <strong>{scope} · {status === "passed" ? "Vérifié" : status === "blocked" ? "Bloqué" : "À confirmer"}</strong> — {message}
+            </li>)}
+          </ul>}
         {!!result.review.offers.length && !result.catalogSelection && <details>
           <summary>Éléments examinés ({result.review.offers.length})</summary>
           <ul>{result.review.offers.map((item, index) => <li key={index}>{item}</li>)}</ul>

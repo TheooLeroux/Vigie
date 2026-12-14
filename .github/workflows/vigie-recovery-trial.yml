@@ -1,0 +1,72 @@
+name: Vigie · Essai de récupération
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: Copie à contrôler dans un environnement temporaire
+        type: choice
+        options: [postgres, wordpress]
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: recovery-trial-${{ inputs.kind }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: ${{ inputs.kind == 'postgres' && 'vigie-nes-backups' || 'vigie-backups' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      proof: ${{ steps.check.outputs.proof }}
+      evidence: ${{ steps.check.outputs.evidence }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Vérifier la copie hors production
+        id: check
+        env:
+          TRIAL_KIND: ${{ inputs.kind }}
+          DATABASE_URL: ${{ inputs.kind == 'postgres' && secrets.VIGIE_LINKED_BACKUP_DATABASE_URL || secrets.VIGIE_BACKUP_DATABASE_URL }}
+          VIGIE_BACKUP_S3_BUCKET: ${{ secrets.VIGIE_BACKUP_S3_BUCKET }}
+          VIGIE_BACKUP_S3_ENDPOINT: ${{ secrets.VIGIE_BACKUP_S3_ENDPOINT }}
+          VIGIE_BACKUP_S3_KEY_ID: ${{ secrets.VIGIE_BACKUP_S3_KEY_ID }}
+          VIGIE_BACKUP_S3_REGION: ${{ secrets.VIGIE_BACKUP_S3_REGION }}
+          VIGIE_BACKUP_S3_SECRET: ${{ secrets.VIGIE_BACKUP_S3_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export TRIAL_DIR=$(mktemp -d)
+          trap 'if mountpoint -q "$TRIAL_DIR"; then sudo umount "$TRIAL_DIR"; fi; rmdir "$TRIAL_DIR"' EXIT
+          sudo mount -t tmpfs -o "noswap,nodev,nosuid,noexec,mode=0700,uid=$(id -u),gid=$(id -g),size=4G" tmpfs "$TRIAL_DIR"
+          node --import tsx scripts/recovery-trial.ts check
+  record:
+    needs: check
+    environment: vigie-maintenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Rattacher la preuve à la même archive
+        run: node --import tsx scripts/recovery-trial.ts record
+        env:
+          TRIAL_KIND: ${{ inputs.kind }}
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+          PROOF: ${{ needs.check.outputs.proof }}
+          EVIDENCE: ${{ needs.check.outputs.evidence }}
