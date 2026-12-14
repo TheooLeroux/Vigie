@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { collectInstalledBuildLog } from "./collect-installed-build-log.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { satisfies, valid, validRange } from "semver";
@@ -73,7 +74,7 @@ function auditIds(version: string) {
 
 type PreparedBuild = { sha: string; version: string; manifestHash: string; lockHash: string; originalLockHash: string; starting: Versions; versions: Versions };
 
-function finishBuild(prepared: PreparedBuild, sha: string, version: string) {
+async function finishBuild(prepared: PreparedBuild, sha: string, version: string) {
   const { manifestHash, lockHash, starting, versions } = prepared;
   const checkWorkspace = preserveWorkspaceSettings("pnpm-workspace.yaml");
   function verify() {
@@ -93,6 +94,8 @@ function finishBuild(prepared: PreparedBuild, sha: string, version: string) {
   console.log("VIGIE_BASE_LOCK " + prepared.originalLockHash);
   console.log("VIGIE_NPM_LOCK " + lockHash);
   console.log("VIGIE_NPM_OK");
+  if (process.env.VIGIE_BUILD_PROVIDER !== "railway")
+    await collectInstalledBuildLog().catch(() => console.warn("Vigie · relevé des paquets du build incomplet."));
 }
 
 // pnpm may add release-age exceptions while solving a candidate. Discard that
@@ -190,6 +193,6 @@ async function main() {
   if ([...auditIds(version)].some(id => !baselineAlerts.has(id))) throw new Error("Nouvelle alerte sur le verrou pnpm candidat.");
   const prepared = { sha, version, manifestHash, lockHash, originalLockHash: digest(raw), starting, versions };
   if (hosted) writeFileSync(receipt, JSON.stringify(prepared), { mode: 0o600 });
-  else finishBuild(prepared, sha, version);
+  else await finishBuild(prepared, sha, version);
 }
 if (require.main === module) withPlanningSession(main).catch(error => { console.error(error.message); process.exitCode = 1; });

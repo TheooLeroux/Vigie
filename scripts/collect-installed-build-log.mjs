@@ -90,7 +90,7 @@ async function assertInventory(manager, cwd, packages, seen) {
     if (sbom.bomFormat !== "CycloneDX" || !Array.isArray(sbom.components)) throw new Error("SBOM npm non reconnu.");
     const expected = new Set(sbom.components.map(npmPackageId));
     if (expected.size !== packages.size || [...packages.keys()].some(key => !expected.has(key))) {
-      throw new Error("Le SBOM npm et les manifestes installés divergent.");
+      return "divergent";
     }
     return;
   }
@@ -117,23 +117,26 @@ async function assertInventory(manager, cwd, packages, seen) {
   for (const project of projects) await check(project);
 }
 
-async function installedInventory(cwd, manager) {
+async function installedInventory(cwd, manager, allowPartial = false) {
   const version = execFileSync(manager, ["--version"], { cwd, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
   if (!versionPattern.test(version)) throw new Error("Version du gestionnaire non reconnue.");
   const { packages, installedCount, seen } = await collect(cwd, manager);
+  let graph;
   try {
-    await assertInventory(manager, cwd, packages, seen);
+    graph = await assertInventory(manager, cwd, packages, seen);
+    if (graph && !allowPartial) throw new Error("Le SBOM npm et les manifestes installés divergent.");
   } catch (error) {
     if (!Array.isArray(error?.output) && !["ENOENT", "ETIMEDOUT", "ENOBUFS"].includes(error?.code)) throw error;
     // The dependency graph command can refuse peer conflicts or configured workspace selectors.
     // The completed filesystem traversal remains the source for every materialized package.
     console.log("Vigie · inventaire des manifestes installés · contrôle du graphe indisponible.");
+    if (allowPartial) graph = "unavailable";
   }
-  return { builtAt: new Date().toISOString(), nodeVersion: process.versions.node, manager, managerVersion: version, installedCount,
+  return { ...(graph && { graph }), builtAt: new Date().toISOString(), nodeVersion: process.versions.node, manager, managerVersion: version, installedCount,
     packages: [...packages.entries()].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0).map(([, item]) => item) };
 }
 
-function writeBuildLog(manifest, key = recipient) {
+export function writeBuildLog(manifest, key = recipient, emit = console.log) {
   const compressed = gzipSync(JSON.stringify(manifest));
   if (compressed.length > 60_000 || manifest.packages.length > 5000) throw new Error("Inventaire trop volumineux.");
   const salt = randomBytes(12);
@@ -146,8 +149,8 @@ function writeBuildLog(manifest, key = recipient) {
     cipher.update(compressed), cipher.final(), cipher.getAuthTag()]).toString("base64url");
   const digest = createHash("sha256").update(sealed).digest("hex");
   const chunks = sealed.match(/.{1,900}/g);
-  chunks.forEach((part, index) => console.log(`VIGIE_INSTALLED_V2 ${digest} ${index + 1}/${chunks.length} ${part}`));
-  console.log(`Vigie · ${manifest.packages.length} couples nom/version relevés sur ${manifest.installedCount} paquets installés avec ${manifest.manager}.`);
+  chunks.forEach((part, index) => emit(`VIGIE_INSTALLED_V2 ${digest} ${index + 1}/${chunks.length} ${part}`));
+  emit(`Vigie · ${manifest.packages.length} couples nom/version relevés sur ${manifest.installedCount} paquets installés avec ${manifest.manager}.`);
 }
 
 export async function collectInstalledBuildLog() {
@@ -159,7 +162,7 @@ export async function collectInstalledBuildLog() {
   }
   const cwd = resolve(".");
   const manager = userAgent?.startsWith("pnpm/") || await realpath(join(cwd, "node_modules", ".pnpm")).then(() => true).catch(() => false) ? "pnpm" : "npm";
-  writeBuildLog({ schema: "vigie-build-installed-v2", projectId, deploymentId, commit, environment, ...await installedInventory(cwd, manager) });
+  writeBuildLog({ schema: "vigie-build-installed-v2", projectId, deploymentId, commit, environment, ...await installedInventory(cwd, manager, true) });
 }
 
 export async function collectRailwayInstalledBuildLog(requestId, lockName, key) {

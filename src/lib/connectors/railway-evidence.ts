@@ -91,7 +91,9 @@ export function deploymentEvidence(
             : "runtime",
       });
   }
+  const builder = match(object(object(meta.serviceManifest).build).builder, /^(RAILPACK|NIXPACKS|DOCKERFILE)$/);
   const result: RailwayDeploymentEvidence = {
+    ...(builder && { builder }),
     repository: githubRepository(meta.repo),
     branch: match(meta.branch, /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/, 250),
     commit: match(meta.commitHash, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i),

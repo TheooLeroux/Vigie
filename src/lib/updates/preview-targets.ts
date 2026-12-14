@@ -47,14 +47,23 @@ export function applySourceBlocks(targets: UpdateState["targets"], remotes: read
   for (const target of targets) {
     if (target.provider !== "vercel") continue;
     const row = saved.find(s => s.connection_id === target.connectionId && s.remote_id === target.remoteId);
-    if (!row) continue;
     const remote = remotes.find(r => r.connectionId === target.connectionId && r.id === target.remoteId);
-    const reason = sourceBlock(JSON.parse(row.data), remote?.production?.commit, remote?.production?.id);
+    const reason = (row && sourceBlock(JSON.parse(row.data), remote?.production?.commit, remote?.production?.id)) ||
+      (!target.sharedLock && remote && buildConfigurationConflict(remote));
     if (reason) { target.sourceBlock = reason; target.unavailable = reason; }
   }
 }
 
-function reason(project: Project, remote: VercelProjectView, staticFramework?: string, archive = false) {
+export function buildConfigurationConflict(remote: Pick<VercelProjectView, "nodeBranch" | "production" | "requiresBuildQualification">) {
+  if (remote.requiresBuildQualification || remote.production?.requiresBuildQualification)
+    return "Le script build:vercel doit être qualifié séparément avant de lancer un candidat de production.";
+  const active = remote.production?.nodeBranch;
+  return active && remote.nodeBranch && active !== remote.nodeBranch
+    ? `Node ${active} en production et ${remote.nodeBranch} dans les paramètres Vercel. Alignez les versions puis actualisez le relevé.`
+    : undefined;
+}
+
+function reason(project: Project, remote: VercelProjectView, staticFramework?: string, archive = false, assessment = false) {
   if (project.lifecycle !== "active") return "Projet archivé.";
   if (!remote.configured || remote.missingSince || remote.connectionError) return "Connexion Vercel à actualiser.";
   const framework = remote.framework ?? remote.production?.framework;
@@ -65,15 +74,17 @@ function reason(project: Project, remote: VercelProjectView, staticFramework?: s
   if (remote.rootDirectory || remote.customBuildSettings && !mixed) return "Configuration de build personnalisée à qualifier.";
   if (remote.production?.state !== "READY" || (!archive && (!remote.production.commit || !remote.repository ||
       remote.repository.toLowerCase() !== remote.production.repository?.toLowerCase()))) return "Source de la production à confirmer dans Vercel.";
-  if (process.env.VIGIE_UPDATES_ENABLED !== "1") return "Mises à jour désactivées.";
+  const conflict = buildConfigurationConflict(remote);
+  if (conflict) return conflict;
+  if (!assessment && process.env.VIGIE_UPDATES_ENABLED !== "1") return "Mises à jour désactivées.";
   return "";
 }
 
-export function previewTargets(project: Project, detail: ProjectObservationDetail | null, updates: Pick<UpdateState, "targets"> | null, includeStatic = false): PreviewTarget[] {
+export function previewTargets(project: Project, detail: ProjectObservationDetail | null, updates: Pick<UpdateState, "targets"> | null, includeStatic = false, assessment = false): PreviewTarget[] {
   const staticTarget = (id: string, connection: string) => includeStatic && updates?.targets.find(t => t.remoteId === id && t.connectionId === connection && !t.unavailable && t.capability?.adapter === "node-static")?.capability?.staticFramework || undefined;
   return (detail?.vercel ?? []).filter(remote => !remote.excluded && updates?.targets.some(t =>
     t.remoteId === remote.id && t.connectionId === remote.connectionId && t.provider === "vercel" &&
     !t.sharedLock && t.capability?.family === "node" && (t.capability.workload === "web" || staticTarget(remote.id, remote.connectionId))))
     .map(remote => ({ remoteId: remote.id, connectionId: remote.connectionId, name: remote.name,
-      reason: updates?.targets.find(t => t.provider === "vercel" && t.remoteId === remote.id && t.connectionId === remote.connectionId)?.sourceBlock || (detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote, staticTarget(remote.id, remote.connectionId), updates?.targets.some(t => t.connectionId === remote.connectionId && t.remoteId === remote.id && t.vercelArchive?.kind === "vite"))) }));
+      reason: updates?.targets.find(t => t.provider === "vercel" && t.remoteId === remote.id && t.connectionId === remote.connectionId)?.sourceBlock || (detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote, staticTarget(remote.id, remote.connectionId), updates?.targets.some(t => t.connectionId === remote.connectionId && t.remoteId === remote.id && t.vercelArchive?.kind === "vite"), assessment)) }));
 }

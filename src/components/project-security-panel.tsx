@@ -14,7 +14,7 @@ type ExplainRemediation = (item: ProjectVulnerability) => RemediationReason | un
 
 function sourceDescription(evidence: NonNullable<ServiceCoverage["evidence"]>) {
   switch (evidence.source) {
-    case "vercel": return evidence.npmAudit ? "audit npm du build Vercel" : "fichiers du déploiement Vercel";
+    case "vercel": return evidence.vercelBuild ? "paquets installés pendant le build Vercel" : evidence.npmAudit ? "audit npm du build Vercel" : "fichiers du déploiement Vercel";
     case "railway": return {
       runtime: "dépendances du conteneur Railway actif",
       build: "inventaire des paquets installés pendant le build Railway",

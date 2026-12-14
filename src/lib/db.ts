@@ -286,7 +286,16 @@ export async function createProject(
   return p;
 }
 export const visibleActivity = "COALESCE(json_extract(data,'$.action'),'') NOT IN ('updates.assessment_started', 'updates.assessed')";
-export const activityDetail = "CASE WHEN json_extract(data,'$.action')='updates.assessment_failed' THEN 'Consultez le bilan dans la fiche du projet.' ELSE json_extract(data,'$.detail') END";
+// Never expose raw runner output from failed assessments. Classify known
+// failures with fixed, searchable guidance, including historical records.
+export const activityDetail = `CASE WHEN json_extract(data,'$.action')='updates.assessment_failed' THEN CASE
+  WHEN json_extract(data,'$.detail') LIKE '%constructeur actif NIXPACKS%' THEN 'Railway utilise NIXPACKS en production. Vérifiez la migration vers RAILPACK.'
+  WHEN json_extract(data,'$.detail') LIKE '%source ou la branche du déploiement actif%' THEN 'Railway ne confirme pas la source Git. Vérifiez le reçu du déploiement actif.'
+  WHEN json_extract(data,'$.detail') LIKE '%source de ce déploiement statique%' THEN 'Vérifiez le dépôt et le commit de la production statique Vercel.'
+  WHEN json_extract(data,'$.detail') LIKE '%runtime Node restent suspendues%' THEN 'Utilisez le contrôle des dépendances hébergées sur Vercel. Le runtime Node est géré séparément.'
+  WHEN json_extract(data,'$.detail') LIKE '%sortie hébergée contient%' THEN 'Vérifiez les fonctions et le routage du site avant le bilan statique.'
+  WHEN json_extract(data,'$.detail') LIKE '%configuration Vercel personnalisée%' THEN 'Vérifiez les règles de routage et la commande de build Vercel.'
+  ELSE 'Consultez le bilan dans la fiche du projet.' END ELSE json_extract(data,'$.detail') END`;
 
 export function readActivity({ data, detail }: { data: string; detail: string }) {
   return { ...JSON.parse(data) as Activity, detail };

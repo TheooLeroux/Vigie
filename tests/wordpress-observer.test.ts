@@ -214,6 +214,23 @@ test("observateur : HTTPS public, IP privées et redirections bloquées ; répon
     /redirige/,
   );
 });
+test("observateur : une seule reprise normale sur 503 sans délai, avec une nouvelle signature", async () => {
+  const dns = (async () => [{ address: "109.234.161.69", family: 4 }]) as any;
+  const nonces = new Set<string>();
+  const transport: typeof fetch = async (_, options) => {
+    assert.deepEqual(JSON.parse(String(options?.body)), { refresh: true });
+    const nonce = (options!.headers as Record<string, string>)["X-Vigie-Nonce"];
+    nonces.add(nonce);
+    return nonces.size === 1 ? new Response(null, { status: 503 }) : Response.json({ ...payload(), nonce });
+  };
+  assert.equal((await collectObserver("https://site.example.org/", root, secret, transport, dns)).collectionMode, "normal");
+  assert.equal(nonces.size, 2);
+  let calls = 0;
+  await assert.rejects(collectObserver("https://site.example.org/", root, secret, async () => {
+    calls++; return new Response(null, { status: 503 });
+  }, dns), /503/);
+  assert.equal(calls, 2);
+});
 test("observateur : un HTTP 503 avec Retry-After reporte aussi le repli signé", async () => {
   const dns = (async () => [{ address: "109.234.161.69", family: 4 }]) as any;
   for (const header of ["120", new Date(Date.now() + 120_000).toUTCString()]) {

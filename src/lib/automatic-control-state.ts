@@ -10,6 +10,7 @@ import { controlInterval, observationIsFresh, wordpressObservationLifetime } fro
 export { controlInterval };
 export const controlRenewalInterval = controlInterval - 10 * 60_000;
 export type SecurityCoverageDetails = {
+  vercelBuild?: { manager: "npm" | "pnpm"; node: string; instances: number; publicationAudit?: import("./vercel-npm-audit").VercelNpmAudit };
   functionAudit?: { versions: number; sharedOnly: number };
   functionPackages?: import("./updates/vercel-function-packages").FunctionPackages[];
   scope: "dependencies" | "wordpress" | "image" | "sources";
@@ -88,6 +89,18 @@ export function deploymentSecurityPending(target: UpdateTarget, detail: ProjectO
     return target.mode === "git" && railwayPublicationHandoff(service, now) && !controlSource(target, detail, now);
   }
   return false;
+}
+
+export function unavailableControlReason(target: UpdateTarget, detail: ProjectObservationDetail, now = Date.now()) {
+  if (target.provider === "railway") {
+    const service = observedRailwayService(target, detail, now);
+    if (service?.activeDeployments.some(d => d.status === "CRASHED")) {
+      return service.cronSchedule
+        ? "Railway signale un arrêt en erreur de la tâche planifiée (CRASHED). Vérifiez son journal et le résultat de la dernière exécution."
+        : "Railway signale un arrêt en erreur (CRASHED). Vérifiez le journal du déploiement actif.";
+    }
+  }
+  return "Le relevé de l’hébergeur ou l’inventaire actuel est manquant, périmé ou non vérifiable.";
 }
 
 // Include deployment IDs as well as commits: redeploying the same sources also

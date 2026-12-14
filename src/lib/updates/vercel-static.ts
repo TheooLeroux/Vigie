@@ -118,7 +118,8 @@ export async function buildStaticCandidate(folder: string, target: UpdateTarget,
     }
     await validatePreparedNodeSources(temporary, [target.root], names, nodeVersion, new Set(), checks(temporary, [target.root]), runtime);
     await changedSources(temporary, before, new Set());
-    for (const path of [".vercel", "api", "functions", "server"]) if (await lstat(join(temporary, target.root, path)).catch(() => null)) return fail("Le build a généré une sortie de serveur ou un déploiement particulier hors du dossier statique.");
+    // This directory is created in the runner's temp folder, never bundled.
+    for (const path of [".vercel", "api", "functions", "server"]) if (await lstat(join(/* turbopackIgnore: true */ temporary, target.root, path)).catch(() => null)) return fail("Le build a généré une sortie de serveur ou un déploiement particulier hors du dossier statique.");
     const build = await inspectStaticOutput(join(temporary, target.root, profile.output), profile, nodeVersion);
     await changedSources(folder, before, new Set());
     return build;
@@ -127,7 +128,12 @@ export async function buildStaticCandidate(folder: string, target: UpdateTarget,
 
 export function assertStaticDeployment(deployment: any, target: UpdateTarget, reference: { deploymentId: string; commit?: string }, hostedCra = false) {
   if (deployment.id !== reference.deploymentId || deployment.projectId !== target.remoteId || deployment.readyState !== "READY" || deployment.target !== "production" || reference.commit && deployment.meta?.githubCommitSha !== reference.commit || normalize(deployment.projectSettings?.rootDirectory) !== target.root) return fail("Le déploiement statique ne correspond pas au projet, à la racine et au commit attendus.");
-  if (target.mode === "git" && (`${deployment.meta?.githubCommitOrg}/${deployment.meta?.githubCommitRepo}`.toLowerCase() !== target.repository?.toLowerCase() || deployment.meta?.githubCommitRef !== target.branch)) return fail("La source de ce déploiement statique n’est pas celle du service sélectionné.");
+  // A build submitted by SHA has a detached ref. Only accept that exact
+  // revision when both GitHub and the active deployment attest it.
+  const ref = deployment.meta?.githubCommitRef;
+  const pinned = !!reference.commit && /^[a-f0-9]{40}$/.test(reference.commit) &&
+    ref === reference.commit && deployment.gitSource?.type === "github" && deployment.gitSource.sha === reference.commit;
+  if (target.mode === "git" && (`${deployment.meta?.githubCommitOrg}/${deployment.meta?.githubCommitRepo}`.toLowerCase() !== target.repository?.toLowerCase() || (!pinned && ref !== target.branch))) return fail("La source de ce déploiement statique n’est pas celle du service sélectionné.");
   if (!Array.isArray(deployment.lambdas) || deployment.lambdas.length > 100 || deployment.lambdas.some((build: any) => build.readyState !== "READY" || !Array.isArray(build.output) || (build.output.some((output: any) => output.type !== "file") && !(hostedCra && hostedCraRoutes(deployment) !== undefined))) || runtimeEvidence(deployment.meta?.lambdaRuntimeStats).length || deployment.crons?.length || deployment.functions && Object.keys(deployment.functions).length) return fail("La sortie hébergée contient des fonctions, tâches ou éléments dont le caractère statique n’est pas confirmé.");
   if (typeof deployment.url !== "string" || !/^[a-zA-Z0-9-]+\.vercel\.app$/.test(deployment.url)) return fail("Le domaine immuable du déploiement statique n’est pas qualifié.");
   return new URL(`https://${deployment.url}/`);

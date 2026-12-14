@@ -65,6 +65,7 @@ export type WordPressMaintenanceSettings = {
 export type WordPressManualUpdate = { package: string; version: string; target?: string; reason: string; action: string; closed?: true };
 export type ManagedNode = { provider: "vercel"; version: string; latestLts: string; branchLatest?: string; migrationAvailable?: boolean; updatePending: boolean; securityUpdate: boolean | null; checkedAt: string };
 export type UpdateResult = {
+  preflightOnly?: true;
   stopPhase?: "before" | "after";
   assessment?: { changes: string[]; limitation?: string; sourceCommit?: string };
   targetId: string;

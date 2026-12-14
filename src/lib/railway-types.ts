@@ -23,6 +23,7 @@ export type RailwayPackage = {
   release?: SoftwareRelease;
 };
 export type RailwayDeploymentEvidence = {
+  builder?: string;
   repository: string | null;
   branch: string | null;
   commit: string | null;

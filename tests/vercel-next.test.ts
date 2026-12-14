@@ -31,6 +31,17 @@ function fixture() {
   };
   return { baseline, io };
 }
+test("Next.js distingue la détection initiale du compilateur installé uniquement sur le même build", async () => {
+  const { baseline, io } = fixture();
+  const reader = { ...io, api: async (target: UpdateTarget, path: string) => path.startsWith("/v3")
+    ? [{ text: "Detected Next.js version: 16.3.2" }, { text: "▲ Next.js 16.5.1" }] : io.api(target, path) };
+  const proof = { ...baseline, securityCoverage: { ...baseline.securityCoverage, deploymentId: deployment,
+    vercelBuild: { manager: "npm" as const, node: "24.0.0", instances: 1 },
+    inventory: [{ name: "next", version: "16.5.1", origin: "build" }] } };
+  assert.equal((await scanVercelNext(target, deployment, commit, host, proof, reader)).securityCoverage?.nextSite?.components[0].version, "16.5.1");
+  proof.securityCoverage.deploymentId = "dpl_other";
+  await assert.rejects(scanVercelNext(target, deployment, commit, host, proof, reader), /ambiguë/);
+});
 test("les preuves du build, du navigateur et du verrou coexistent avec un seul avis par paquet et version", async () => {
   const { baseline, io } = fixture();
   const observation = await scanVercelNext(target, deployment, commit, host, baseline, io);

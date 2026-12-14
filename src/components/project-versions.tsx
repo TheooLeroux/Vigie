@@ -144,7 +144,10 @@ export function ProjectVersions({ detail, updates }: { detail: ProjectObservatio
       {!bundle && !inventory?.nextSite && !!inventory?.lockVersions?.length && <LockList items={inventory.lockVersions}
         title={`Verrou du commit${report?.shared ? " partagé" : ""} · ${inventory.packages ?? inventory.lockVersions.length} paquets analysés`}
         source="Versions relevées dans le verrou Git au commit déployé." />}
-      {!bundle && !!inventory?.inventory?.length && <details><summary>{inventory.inventory.length} dépendance(s) identifiée(s)</summary>
+      {inventory?.vercelBuild && !!inventory.inventory?.length && <LockList items={inventory.inventory}
+        title={`Build Vercel · ${inventory.inventory.length} couples paquet/version`}
+        source={`${inventory.vercelBuild.instances} installations avec ${inventory.vercelBuild.manager} et Node ${inventory.vercelBuild.node}. Le contenu livré peut différer.`} />}
+      {!bundle && !inventory?.vercelBuild && !!inventory?.inventory?.length && <details><summary>{inventory.inventory.length} dépendance(s) identifiée(s)</summary>
         {report?.checkedAt && <small>Analysées le {formatDate(report.checkedAt)}</small>}
         <ul>{inventory.inventory.map(component => <li key={JSON.stringify(component)}>{component.name} <strong>{component.version}</strong> · {component.origin}</li>)}</ul>
       </details>}

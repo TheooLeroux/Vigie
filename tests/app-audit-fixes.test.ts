@@ -43,6 +43,30 @@ test("Historique serveur : caractères LIKE littéraux et date civile de Paris s
   await assert.rejects(activityPage({ since: "2026-02-30" }, "live"), /invalide/);
 });
 
+test("Activité conserve les incidents rétablis dans le journal et isole les domaines et les comptes", async () => {
+  const p = await project("Reprises WP");
+  const entries = [
+    ["hosting.inventory_failed", "Collecte impossible sur wp.example : HTTP 503"],
+    ["hosting.inventory_failed", "Collecte impossible sur wp.example.fr : HTTP 503"],
+    ["hosting.inventory_recovered", "Inventaire WordPress relevé sur wp.example : 3 extensions, 1 thèmes."],
+    ["hosting.inventory_failed", "Collecte impossible sur wp.example : HTTP 502"],
+    ["hosting.inventory_failed", "Collecte impossible sur test.example : HTTP 503"],
+    ["hosting.inventory_recovered", "Inventaire WordPress rétabli sur test.example."],
+    ["hosting.failed", "Connexion « QA-Recette 2 » refusée ou indisponible (api)."],
+    ["hosting.failed", "Connexion « QA-Recette » refusée ou indisponible (api)."],
+    ["hosting.control_recovered", "Découverte o2switch rétablie sur QA-Recette."],
+  ];
+  for (const [i, [action, detail]] of entries.entries()) {
+    const projectId = i < 6 ? p.id : null;
+    await save("activity", "live", { id: randomUUID(), projectId, projectName: p.name, action, detail,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString() }, projectId);
+  }
+  const focus = await activityPage({ query: p.name, view: "focus" }, "live");
+  assert.deepEqual(focus.items.map(i => i.detail), [entries[6][1], entries[3][1], entries[1][1]]);
+  const history = await activityPage({ query: p.name, view: "complete" }, "live");
+  assert.deepEqual(history.items.filter(i => i.action.startsWith("hosting.")).map(i => i.detail), entries.map(e => e[1]).reverse());
+});
+
 test("Activité et historique : seuls les bilans en échec et les nouvelles propositions sont affichés", async () => {
   const p = await project("Maintenance history fixture");
   const actions = ["updates.assessment_started", "updates.assessed", "updates.assessment_failed", "updates.assessment_changed", "updates.completed", "updates.failed", "project.updated"];

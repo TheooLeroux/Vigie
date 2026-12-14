@@ -36,6 +36,7 @@ export const installedManifest = installedDeployment.extend({
   ...installedInventory.shape, schema: z.literal("vigie-npm-installed-v1"), npmVersion: installedVersion,
 }).strict().refine(installedCountsMatch, "Inventaire npm incohérent.");
 export const installedBuildManifest = installedDeployment.extend({
+  graph: z.enum(["divergent", "unavailable"]).optional(),
   ...installedInventory.shape, schema: z.literal("vigie-build-installed-v2"), manager: z.enum(["npm", "pnpm"]),
   managerVersion: installedVersion, environment: z.enum(["production", "preview"]),
 }).strict().refine(installedCountsMatch, "Inventaire du build incohérent.");
