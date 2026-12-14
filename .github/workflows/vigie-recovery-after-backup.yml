@@ -52,5 +52,6 @@ jobs:
       matrix:
         kind: ${{ fromJSON(needs.plan.outputs.pending) }}
     uses: ./.github/workflows/vigie-recovery-trial.yml
+    secrets: inherit
     with:
       kind: ${{ matrix.kind }}

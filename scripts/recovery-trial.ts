@@ -52,7 +52,10 @@ async function trial(kind:typeof kinds[number]) {
   const projectId = wp ? "abdacd4b-5854-4329-aa96-d46db4a89e26" : pg.projectId;
   const remoteId = wp ? "71df70d3-d20f-4904-b3c2-d11a9d25ac61" : kind==="secondary"?secondaryPostgresId:pg.serviceId;
   const source = wp ? "o2switch:"+remoteId : kind==="secondary"?"railway:"+pg.railwayProjectId+":postgres":"project:"+projectId;
+  stage="connexion à l’inventaire";
+  if (!process.env.DATABASE_URL) throw Error();
   const row = await latestRecoveryArchive(projectId,source);
+  stage="sélection de la copie qualifiée";
   if (process.argv[2] === "plan" && !row) return false;
   if (!row || (wp && row.source_name !== "francofil.fr") || Number(row.bytes)>2_400_000_000) throw Error();
   const identity = {projectId,remoteId,kind,archiveId:row.id,sha256:row.sha256};
