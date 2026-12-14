@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { runCommand } from "../src/lib/updates/process";
+import { trialDirectory } from "../src/lib/updates/isolated-review";
 import { parse } from "yaml";
 import { offlineArguments, publicLock, trialChanges, trialReport, trialKind } from "../src/lib/updates/isolated-review";
 import { recoverySource } from "../src/lib/updates/recovery-review";
@@ -17,10 +18,11 @@ const { exercise } = createRequire(import.meta.url)("../scripts/isolated-review.
 
 test("Un service autonome peut exécuter ses tests en conteneur sans variables de production", {skip: process.env.VIGIE_TEST_DOCKER !== "1"}, async()=>{
   const folder=mkdtempSync(join(tmpdir(),"review-docker-"));
-  const source=join(folder,"source"), prepared=join(folder,"prepared");
+  const source=join(folder,"source"), prepared=await trialDirectory(folder);
   try {
     mkdirSync(source,{mode:0o755});
-    mkdirSync(prepared,{mode:0o755});
+    writeFileSync(join(source,"package.json"),JSON.stringify({scripts:{test:"node --test probe.test.mjs"}}));
+    writeFileSync(join(prepared,"package.json"),readFileSync(join(source,"package.json")));
     writeFileSync(join(source,"probe.test.mjs"),'import assert from "node:assert/strict";assert.equal(process.env.DATABASE_URL,undefined)',{mode:0o644});
     const args=offlineArguments(source,prepared,{node:"24",custom:false,git:false,pnpm:false,member:""});
     const raw=await runCommand("docker",args,{timeout:240000});
