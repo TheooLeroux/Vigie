@@ -87,6 +87,15 @@ test("Sortie statique : ressources locales manquantes, fichiers privés et liens
   } finally { await rm(folder, { recursive: true, force: true }); }
 });
 
+test("Un déploiement statique détaché exige le SHA complet attendu et la même source GitHub", () => {
+  const pinned = { ...deployment(), meta: { ...deployment().meta, githubCommitRef: commit }, gitSource: { type: "github", sha: commit } };
+  const ref = { deploymentId: pinned.id, commit };
+  assert.equal(assertStaticDeployment(pinned, target, ref).hostname, pinned.url);
+  assert.throws(() => assertStaticDeployment(pinned, target, { deploymentId: pinned.id }));
+  assert.throws(() => assertStaticDeployment({ ...pinned, gitSource: { type: "github", sha: "a".repeat(40) } }, target, ref));
+  assert.throws(() => assertStaticDeployment({ ...pinned, meta: { ...pinned.meta, githubCommitRepo: "other" } }, target, ref));
+});
+
 test("Déploiement statique : identité, commit et absence explicite de fonctions sont obligatoires", () => {
   const reference = { deploymentId: "dpl_static", commit };
   assert.equal(assertStaticDeployment(deployment(), target, reference).hostname, "static-fixture.vercel.app");

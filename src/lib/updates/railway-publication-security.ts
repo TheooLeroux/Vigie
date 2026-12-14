@@ -15,7 +15,7 @@ const readers = { release: activeNpmReleaseSource, runtime: readRailwayRuntimeNp
   advisories: packageAdvisories, details: queryKnownPackages, build: collectNpmReleaseBuild, caddy: readRailwayCaddyInventory };
 type PublicationReaders = Omit<typeof readers, "build" | "caddy"> & Partial<Pick<typeof readers, "build" | "caddy">>;
 
-async function publicationFindings(packages: BrowserPackage[], ecosystem: "Go" | "npm", root: string, read: PublicationReaders) {
+export async function publicationFindings(packages: BrowserPackage[], ecosystem: "Go" | "npm", root: string, read: Pick<PublicationReaders, "advisories" | "details"> = readers) {
   const matches = (await read.advisories(packages, undefined, ecosystem)).filter(item => item.ids.length);
   const batches: BrowserPackage[][] = [];
   for (let offset = 0; offset < matches.length; offset += 250) {

@@ -1,4 +1,4 @@
-import { assessmentHasNoTarget, currentAssessmentResults, noAssessmentTargetMessage } from "@/lib/updates/assessment";
+import { assessmentHasNoTarget, currentAssessmentEvidence, noAssessmentTargetMessage } from "@/lib/updates/assessment";
 import { activeUpdateStages, type UpdateCheck, type UpdateState } from "@/lib/updates/types";
 import type { ProjectDetail } from "@/lib/types";
 import { formatDate } from "./ui";
@@ -26,10 +26,12 @@ export function DailyUpdateAssessment({ detail, state }: { detail: ProjectDetail
   if (!run) return <small>Bilan quotidien des versions stables : premier résultat attendu.</small>;
   const active = activeUpdateStages.includes(run.stage);
   const noTarget = assessmentHasNoTarget(run);
-  const verified = new Set(currentAssessmentResults(detail, state).map(result => result.targetId));
+  const current = currentAssessmentEvidence(detail, state);
+  const verified = new Set(current.filter(r => r.stage === "completed" && r.assessment).map(r => r.targetId));
+  const preliminary = new Set(current.filter(r => r.preflightOnly).map(r => r.targetId));
   const proposals = run.results.filter(result => verified.has(result.targetId) && result.assessment!.changes.length > 0).length;
-  const stale = run.results.some(result => result.stage === "completed" && !verified.has(result.targetId));
-  const status = active ? "En cours" : noTarget ? "Aucun service admissible" : stale ? "À actualiser" : run.stage === "failed" && !verified.size ? "Bilan bloqué" : run.stage !== "completed" || run.excludedTargets?.length ? "Bilan partiel" : proposals ? `${proposals} bloc(s) avec proposition validée` : "Aucune meilleure version validée";
+  const stale = run.results.some(result => result.stage === "completed" && !verified.has(result.targetId) && !preliminary.has(result.targetId));
+  const status = active ? "En cours" : noTarget ? "Aucun service admissible" : stale ? "À actualiser" : run.stage === "failed" && !verified.size ? "Bilan bloqué" : run.stage !== "completed" || run.excludedTargets?.length ? "Bilan partiel" : preliminary.size ? "Contrôles préalables" : proposals ? `${proposals} bloc(s) avec proposition validée` : "Aucune meilleure version validée";
   return <details className="updates-details daily-assessment" open={active}>
     <summary>{run.assessmentOrigin === "maintenance" ? "Bilan après maintenance" : "Bilan quotidien"} · {status} · {formatDate(run.updatedAt)}</summary>
     <p>Recherche de versions stables et contrôles avant maintenance. Aucune installation ni publication automatique.</p>
@@ -37,7 +39,7 @@ export function DailyUpdateAssessment({ detail, state }: { detail: ProjectDetail
     {!run.results.length && !active && <p>{noTarget ? noAssessmentTargetMessage : run.stage === "failed" ? run.message : "Aucun bloc n’a pu être validé dans ce bilan."}</p>}
     {run.results.map(result => <section className="updates-target" key={result.targetId}>
       <strong>Bloc : {result.name}</strong>
-      <p>{activeUpdateStages.includes(result.stage) ? "Vérification en cours." : result.stage === "completed" && !verified.has(result.targetId) ? "Ce bilan ne confirme plus l’état actuel du bloc : date, déploiement ou sources à actualiser." : result.message}</p>
+      <p>{activeUpdateStages.includes(result.stage) ? "Vérification en cours." : result.stage === "completed" && !verified.has(result.targetId) && !preliminary.has(result.targetId) ? "Ce bilan ne confirme plus l’état actuel du bloc : date, déploiement ou sources à actualiser." : result.message}</p>
       {!activeUpdateStages.includes(result.stage) && <RemainingNpmFindings result={result} proposal={run.assessmentOrigin !== "maintenance" || !verified.has(result.targetId)} />}
       {verified.has(result.targetId) && <>
         {!!result.assessment!.changes.length && <ul>{result.assessment!.changes.map(change => <li key={change}>{change}</li>)}</ul>}

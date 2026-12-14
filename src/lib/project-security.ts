@@ -103,12 +103,13 @@ function serviceCoverage(target: UpdateTarget, detail: ProjectObservationDetail,
     : undefined);
   const scope = railpackReport ? (railpackReport.caddy === "minimal-static" ? "Dépendances verrouillées et image statique déployée" : "Dépendances verrouillées et paquets de l’image Railpack") : control?.securityCoverage?.scope === "sources" ? "Sources récupérées, dépendances et bibliothèques identifiables" : target.mode === "wordpress" ? "Cœur, extensions et thèmes WordPress identifiables" : image ? "Paquets de l’image déployée" : "Dépendances verrouillées du commit déployé";
   const npmAudit = control?.securityCoverage?.npmAudit;
-  const evidence = npmAudit && (!controlMatches(control, target, detail) || !automaticControlFresh(control)) ? undefined : control?.securityCoverage;
+  const evidence = (npmAudit || control?.securityCoverage?.vercelBuild) && (!controlMatches(control, target, detail) || !automaticControlFresh(control)) ? undefined : control?.securityCoverage;
   const base = { id: target.id, name: target.name, provider: target.provider,
     scope: evidence?.craSite ? "Composants servis par Create React App et dépendances du verrou" :
       evidence?.viteSite ? "Build Vite, composants des fichiers servis et dépendances analysées" :
       evidence?.nextSite ? "Versions observées sur le déploiement Next.js et dépendances analysées" :
-      evidence?.astroSite ? "Verrou du commit et générateurs identifiés dans le HTML et le CSS servis" : evidence?.npmAudit ? "Dépendances npm du déploiement publié" : scope, limitations: [] as string[],
+      evidence?.astroSite ? "Verrou du commit et générateurs identifiés dans le HTML et le CSS servis" :
+      evidence?.vercelBuild ? "Paquets installés pendant le build Vercel" : evidence?.npmAudit ? "Dépendances npm du déploiement publié" : scope, limitations: [] as string[],
     repository: target.repository, commit: controlSource(target, detail)?.commit, evidence,
     railpackImageCheckedAt: imageCheckedAt, minimalStaticImage: railpackReport?.caddy === "minimal-static" };
   const outcome = (status: CoverageStatus, reason: string, action: string, extra: Partial<ServiceCoverage> = {}): ServiceCoverage => ({ ...base, status, reason, action, ...extra });
@@ -251,9 +252,12 @@ export function projectSecurity(detail: ProjectObservationDetail, state?: Update
   const partial = !known && analyzedServices > 0;
   const status: CoverageStatus = known ? "covered" : partial ? "partial" : detail.unavailableProviders?.length || services.some(item => item.status === "error") ? "error" : services.some(item => item.status === "stale") ? "stale" : services.some(item => item.status === "missing") || !services.length ? "missing" : services.some(item => item.status === "unsupported") ? "unsupported" : "pending";
   const checkedAt = known ? services.map(item => item.checkedAt!).sort()[0] : undefined;
-  const buildAudits = services.flatMap(service => service.evidence?.npmAudit ? [{ name: service.name, audit: service.evidence.npmAudit }] : []);
+  const buildAudits = services.flatMap(service => {
+    const audit = service.evidence?.npmAudit ?? service.evidence?.vercelBuild?.publicationAudit;
+    return audit ? [{ name: service.name, audit }] : [];
+  });
   const auditOnly = buildAudits.length > 0 && buildAudits.length === analyzedServices &&
-    !services.some(service => service.evidence?.nextSite || service.evidence?.viteSite || service.evidence?.craSite);
+    !services.some(service => service.evidence?.vercelBuild || service.evidence?.nextSite || service.evidence?.viteSite || service.evidence?.craSite);
   const lastKnown = !known && !partial ? lastRecordedSecurity(detail.project.id, targets, state) : undefined;
   const scopedLabel = known && services.length === 1 ? services[0].statusLabel : undefined;
   const label = scopedLabel ?? (!services.length && publicHosting(detail.routing)?.provider === "Shopify" ? "Sécurité Shopify non couverte" :

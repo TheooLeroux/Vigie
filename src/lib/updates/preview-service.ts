@@ -209,11 +209,11 @@ export async function reconcileDependencyBuilds() {
   }));
 }
 
-export async function hostedDependencyPreflight(key: Key) {
+export async function hostedDependencyPreflight(key: Key, assessment = false) {
   const project = await requireProject(key.projectId, "live");
   const projects = await list<Project>("projects", "live");
   const observation = (await readProjectObservationBatch([project], projects)).get(key.projectId);
-  const target = previewTargets(project, observation?.detail ?? null, observation?.updates ?? null, true)
+  const target = previewTargets(project, observation?.detail ?? null, observation?.updates ?? null, true, assessment)
     .find(t => t.connectionId === key.connectionId && t.remoteId === key.remoteId);
   if (!target || target.reason) throw new ApiError(target?.reason || "Ce service ne propose pas de mise à jour Node.", 409);
   const remote = observation!.detail.vercel!.find(p => p.id === key.remoteId && p.connectionId === key.connectionId)!;
@@ -238,12 +238,19 @@ export async function hostedDependencyPreflight(key: Key) {
     const staticSite = staticFramework && await staticPreflight(service, { deploymentId: scope.productionId, commit: scope.commit }, undefined, staticFramework === "create-react-app");
     const framework = remote.framework ?? remote.production?.framework;
     const mixed = framework === "vite" || framework === "create-react-app";
-    if (!staticFramework && mixed && !archive && profile?.framework !== framework) throw new ApiError("Le framework du verrou actif ne correspond pas au déploiement.", 409);
-    const web = archive ? { framework: "vite", scripts: archive.scripts || [] } : !staticFramework && framework && profile ? { framework, scripts: control!.sourceQualification!.scripts } : undefined;
+    const build = remote.production?.dependencyBuild;
+    const requestId = build?.requestId;
+    const receipt = !profile && (requestId ? await publishedDependencyReceipt(key, requestId) : await current(key));
+    const previous = receipt && receipt.environment === "production" && receipt.state === "ready" &&
+      receipt.deploymentId === scope.productionId && receipt.commit === scope.commit ? receipt : undefined;
+    const renewedMixed = mixed && !profile && !!requestId && previous?.requestId === requestId &&
+      previous.productionId === build.baselineId && !!previous.runtimeProfile && previous.manager === "npm" &&
+      /^[a-f0-9]{64}$/.test(previous.lockDigest ?? "") && (!build.audit || previous.lockDigest === build.audit.lockDigest);
+    if (!staticFramework && mixed && !archive && !renewedMixed && profile?.framework !== framework) throw new ApiError("Le framework du verrou actif ne correspond pas au déploiement.", 409);
+    const web = archive ? { framework: "vite", scripts: archive.scripts || [] } : !staticFramework && framework && (profile || renewedMixed) ? { framework, scripts: control?.sourceQualification?.scripts ?? [] } : undefined;
     const source = { ...await confirmedSource(scope, api, staticFramework, web, archive?.tree), workspaceHash: service.standalonePnpm?.workspaceHash };
-    const receipt = !profile && await current(key);
-    const previousManager = receipt && receipt.state === "ready" && receipt.deploymentId === scope.productionId && receipt.commit === scope.commit ? receipt.manager : undefined;
-    return { scope, source, framework: staticFramework || framework, manager: profile?.manager ?? previousManager ?? "npm", staticFramework, hostedRoutes: staticSite?.hostedRoutes };
+    if (renewedMixed && source.runtimeProfile !== previous.runtimeProfile) throw new ApiError("Les fonctions Vercel ont changé depuis le reçu de production.", 409);
+    return { scope, source, framework: staticFramework || framework, manager: profile?.manager ?? previous?.manager ?? "npm", staticFramework, hostedRoutes: staticSite?.hostedRoutes };
   });
 }
 

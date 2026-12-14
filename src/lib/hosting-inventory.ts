@@ -153,6 +153,7 @@ export async function collectHostingInventories(
                     throw new ApiError("Inventaire direct incomplet.");
                   }
                 } catch (error) {
+                  if (error instanceof ApiError && (error.status === 429 || error.status === 503)) throw error;
                   // A database registration does not prove that a restored site still has our file.
                   // Repair only linked active sites; ownership/hash checks still apply before writing.
                   if (options.readOnlyProjectId || !item.project || item.project.lifecycle !== "active") throw error;

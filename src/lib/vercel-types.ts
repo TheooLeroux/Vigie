@@ -33,6 +33,7 @@ export type VercelDeployment = {
   analysis?: VercelAnalysis;
   publication?: "published" | "pending";
   prebuilt?: true;
+  requiresBuildQualification?: true;
   dependencyBuild?: { requestId: string; baselineId: string; audit?: import("./vercel-npm-audit").VercelNpmAudit };
   rootDirectory?: string | null;
 };
@@ -47,6 +48,7 @@ export type VercelProject = {
   rootDirectory: string | null;
   repository: string | null;
   customBuildSettings?: boolean;
+  requiresBuildQualification?: true;
   productionBranch: string | null;
   domains: {
     name: string;

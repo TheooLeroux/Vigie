@@ -223,7 +223,8 @@ export async function collectObserver(
   transport: typeof fetch = fetch,
   resolve = lookup,
   early = false,
-    options?: { refresh: boolean; signal: AbortSignal },
+  options?: { refresh: boolean; signal: AbortSignal },
+  retriedUnavailable = false,
 ): Promise<SiteInventory> {
   options?.signal.throwIfAborted();
   const target = await observerUrl(url, resolve),
@@ -335,6 +336,13 @@ export async function collectObserver(
       );
       if (retryRequested) error.retryAfter = Date.now() + Math.min(seconds, (8e15 - Date.now()) / 1000) * 1000;
       throw error;
+    }
+    // Retry a transient outage once in normal mode. The per-address queue
+    // paces production requests and a server Retry-After always wins above.
+    if (response.status === 503 && !early) {
+      await response.body?.cancel();
+      if (!retriedUnavailable) return collectObserver(url, root, secret, transport, resolve, false, options, true);
+      throw new ApiError("Le connecteur WordPress est indisponible (HTTP 503). Le dernier relevé est conservé.", 503);
     }
     if (response.status >= 500 && !early) {
       let failure: SiteInventory["loadFailure"];

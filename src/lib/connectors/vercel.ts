@@ -79,6 +79,8 @@ export function vercelDeployment(raw: unknown): VercelDeployment {
     state,
     publication: publication(d),
     ...(d.prebuilt === true && { prebuilt: true as const }),
+    ...((settings.buildCommand === "npm run build:vercel" || object(d.meta).vigieBuildScript === "build:vercel") &&
+      { requiresBuildQualification: true as const }),
     ...(object(d.meta).vigieDependencyMode === "npm" && {
       dependencyBuild: { requestId: text(object(d.meta).vigieRequest, 100) ?? "", baselineId: text(object(d.meta).vigieBaseline, 100) ?? "" },
     }),
@@ -130,6 +132,7 @@ function projectBase(
         ? githubRepository(`${link.org}/${link.repo}`)
         : null,
     customBuildSettings: !!(p.installCommand || p.buildCommand || p.commandForIgnoringBuildStep || p.outputDirectory),
+    ...(p.buildCommand === "npm run build:vercel" && { requiresBuildQualification: true as const }),
     productionBranch: excluded ? null : text(link.productionBranch),
     domains: [],
     production: null,

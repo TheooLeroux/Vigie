@@ -25,23 +25,37 @@ const collectionKey = `COALESCE(
 function unresolvedServiceControl() {
   const recovery = "json_extract(recovered.data,'$.detail')";
   const failure = "json_extract(activity.data,'$.detail')";
+  const recoveredSubject = (start: string, end: string, before: string, after: string) => {
+    const name = `SUBSTR(${recovery}, ${start.length + 1}, LENGTH(${recovery}) - ${start.length + end.length})`;
+    const prefix = `('${before}' || ${name} || '${after}')`;
+    return `(CASE WHEN LENGTH(${recovery}) > ${start.length + end.length}
+      AND SUBSTR(${recovery}, 1, ${start.length}) = '${start}'
+      AND SUBSTR(${recovery}, LENGTH(${recovery}) - ${end.length - 1}) = '${end}'
+      THEN SUBSTR(${failure}, 1, LENGTH(${prefix})) = ${prefix} ELSE FALSE END)`;
+  };
   const matchingService = [
     ["Contrôle rétabli sur ", "."],
     ["Sources de ", " à nouveau lisibles. Analyse de sécurité limitée."],
-  ].map(([start, end]) => {
-    const name = `SUBSTR(${recovery}, ${start.length + 1}, LENGTH(${recovery}) - ${start.length + end.length})`;
-    const prefix = `('Contrôle impossible sur ' || ${name} || ' : ')`;
-    return `(LENGTH(${recovery}) > ${start.length + end.length}
-      AND SUBSTR(${recovery}, 1, ${start.length}) = '${start}'
-      AND SUBSTR(${recovery}, LENGTH(${recovery}) - ${end.length - 1}) = '${end}'
-      AND SUBSTR(${failure}, 1, LENGTH(${prefix})) = ${prefix})`;
-  }).join(" OR ");
-  return `(${actionCode}<>'hosting.control_failed' OR NOT EXISTS (
+  ].map(([start, end]) => recoveredSubject(start, end, "Contrôle impossible sur ", " : ")).join(" OR ");
+  const domain = `SUBSTR(${failure}, LENGTH('Collecte impossible sur ') + 1,
+    ${isPostgres() ? "STRPOS" : "INSTR"}(${failure}, ' : ') - LENGTH('Collecte impossible sur ') - 1)`;
+  // Match the exact subject, including legacy recovery messages. A later
+  // success on another site of the same project cannot close this incident.
+  return `(${actionCode} NOT IN ('hosting.control_failed','hosting.inventory_failed','hosting.failed') OR NOT EXISTS (
     SELECT 1 FROM activity recovered WHERE recovered.workspace=activity.workspace
-    AND recovered.project_id=activity.project_id
-    AND json_extract(recovered.data,'$.action')='hosting.control_recovered'
+    AND (recovered.project_id=activity.project_id OR (recovered.project_id IS NULL AND activity.project_id IS NULL))
     AND json_extract(recovered.data,'$.createdAt')>json_extract(activity.data,'$.createdAt')
-    AND (${matchingService})
+    AND CASE json_extract(activity.data,'$.action')
+      WHEN 'hosting.control_failed' THEN json_extract(recovered.data,'$.action')='hosting.control_recovered' AND (${matchingService})
+      WHEN 'hosting.inventory_failed' THEN CASE WHEN ${failure} LIKE 'Collecte impossible sur % : %' THEN
+        json_extract(recovered.data,'$.action')='hosting.inventory_recovered' AND (
+          ${recovery}='Inventaire WordPress rétabli sur ' || ${domain} || '.' OR
+          SUBSTR(${recovery},1,LENGTH('Inventaire WordPress relevé sur ' || ${domain} || ' : '))='Inventaire WordPress relevé sur ' || ${domain} || ' : '
+        ) ELSE FALSE END
+      WHEN 'hosting.failed' THEN
+        json_extract(recovered.data,'$.action')='hosting.control_recovered' AND
+        ${recoveredSubject("Découverte o2switch rétablie sur ", ".", "Connexion « ", " » refusée ou indisponible (")}
+      ELSE FALSE END
   ))`;
 }
 

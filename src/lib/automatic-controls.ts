@@ -1,4 +1,6 @@
 import { publishedNpmVersions } from "./vercel-npm-audit";
+import { observeInstalledBuild } from "./updates/vercel-build-observation";
+import { vercelUpdateRequest } from "./updates/providers";
 import { auditCabinesFunction } from "./updates/function-audit";
 import { cabinesProject } from "./updates/fastify-function-inventory";
 import { productionFunctionPackages } from "./updates/vercel-function-packages";
@@ -17,7 +19,7 @@ import { prepareUpdateTargets, updateTargets } from "./updates/targets";
 import { readConfiguredUpdateTargets } from "./updates/storage";
 import { currentWordPressSecurity } from "./updates/wordpress-current-security";
 import { scanCurrentDependencies } from "./updates/source-monitor";
-import { automaticControlDue, controlRenewalInterval, controlSource, deploymentSecurityPending } from "./automatic-control-state";
+import { automaticControlDue, controlRenewalInterval, controlSource, deploymentSecurityPending, unavailableControlReason } from "./automatic-control-state";
 import type { UpdateTarget } from "./updates/types";
 import { mapConcurrent } from "./updates/planning";
 import { readAutomaticControl, readAutomaticControls, readAutomaticControlSchedules, writeAutomaticControl, claimAutomaticControl } from "./automatic-control-storage";
@@ -157,13 +159,13 @@ export async function publishedStaticQualification(target: UpdateTarget, commit:
 
 async function scanVercelBuildAudit(target: UpdateTarget, source: NonNullable<ReturnType<typeof controlSource>>, readers: typeof sourceReaders): Promise<ControlObservation | null> {
   const build = source.dependencyBuild;
-  if (!build?.audit || !source.deploymentId) return null;
+  if (!build || !source.deploymentId) return null;
   const { requestId, baselineId, audit } = build;
   const { publishedDependencyReceipt } = await import("./updates/preview-service");
   const receipt = await publishedDependencyReceipt(target, requestId);
   if (receipt?.environment !== "production" || receipt.requestId !== requestId || receipt.state === "failed" ||
       receipt.deploymentId !== source.deploymentId || receipt.productionId !== baselineId ||
-      receipt.commit !== source.commit || (receipt.lockDigest && receipt.lockDigest !== audit.lockDigest)) return null;
+      receipt.commit !== source.commit || (audit && receipt.lockDigest && receipt.lockDigest !== audit.lockDigest)) return null;
   // The audit describes the installed lock. The static framework and build script
   // describe the immutable repository revision and are needed by the next update.
   const commit = source.commit;
@@ -171,6 +173,18 @@ async function scanVercelBuildAudit(target: UpdateTarget, source: NonNullable<Re
     ? await publishedStaticQualification(target, commit, receipt.staticFramework, (await readAutomaticControl(target.id))?.sourceQualification,
         async () => (await readers.dependencies(target, commit)).sourceQualification).catch(() => undefined)
     : undefined;
+  if (receipt.state === "ready" && receipt.lockDigest && commit) {
+    const expected = { deploymentId: source.deploymentId, projectId: target.remoteId, commit };
+    const installed = await vercelUpdateRequest(target, "/v3/deployments/" + source.deploymentId + "/events?direction=forward&limit=1000&builds=1")
+      .then(events => observeInstalledBuild(events, expected, receipt.lockDigest!, target.root))
+      .catch(() => undefined);
+    if (installed?.securityCoverage?.vercelBuild) {
+      // Keep the dated publication audit separate from the current inventory scan.
+      if (audit) installed.securityCoverage.vercelBuild.publicationAudit = audit;
+      return { ...installed, ...(qualification && { sourceQualification: qualification }) };
+    }
+  }
+  if (!audit) return null;
   return {
     ...(qualification && { sourceQualification: qualification }),
     checks: [{
@@ -229,7 +243,7 @@ async function scanSite(target: UpdateTarget, source: NonNullable<ReturnType<typ
   try { return await scan.read(baseline); }
   catch (error) {
     const warning = "Relevé de la publication " + scan.name + " incomplet. " + (error instanceof ApiError ? error.message : "Lecture indisponible.");
-    if (!baseline.checks.length) throw new ApiError(warning);
+    if (!baseline.checks.length && !baseline.securityCoverage?.vercelBuild) throw new ApiError(warning);
     return { ...baseline, coverage: "partial", warnings: [...baseline.warnings, warning],
       securityCoverage: baseline.securityCoverage && { ...baseline.securityCoverage, limitations: [...baseline.securityCoverage.limitations, warning] } };
   }
@@ -245,6 +259,7 @@ async function scanTargetSources(target: UpdateTarget, source: NonNullable<Retur
     if (source.dependencyBuild) {
       // A repository lock can describe different dependencies from this build.
       const audit = await scanVercelBuildAudit(target, source, readers);
+      if (audit?.securityCoverage?.vercelBuild) return audit;
       if (audit && source.dependencyBuild.audit) {
         const evidence = source.dependencyBuild.audit;
         if (Date.now() - Date.parse(evidence.checkedAt) >= controlRenewalInterval) {
@@ -340,7 +355,7 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
           let infrastructure = false;
           try {
             if (target.mode !== "wordpress" && !target.repository && !source?.image && !source?.deploymentId && !source?.hosting) throw new CoverageLimit(["database", "network", "image"].includes(target.capability?.family || "") ? "Image externe : une image publique accessible et une empreinte identique sur les déploiements actifs sont nécessaires au contrôle." : "Sources non disponibles ; relier un dépôt ou un inventaire vérifiable au déploiement.");
-            if (!source) throw new ApiError("Le relevé de l’hébergeur ou l’inventaire actuel est manquant, périmé ou non vérifiable.");
+            if (!source) throw new ApiError(unavailableControlReason(target, detail));
             const observation = await controls.scan(target, source);
             // A deployment or inventory may change while the scanner is running.
             infrastructure = true;
@@ -353,7 +368,7 @@ export async function reconcileAutomaticControls(options: { force?: boolean; for
             const current = currentTargets.find(item => item.id === target.id);
             if (current && (productionTargetHeld(fresh, current.provider, current.remoteId) || deploymentSecurityPending(current, fresh))) { result.deferred++; continue; }
             if (fresh.project.lifecycle !== "active" || !current || controlSource(current, fresh)?.identity !== identity) throw new ApiError("Le déploiement a changé pendant le contrôle. Une reprise automatique est prévue.");
-            const sourcesRead = !!observation.sourceDigest && !!observation.securityCoverage?.files;
+            const sourcesRead = !!observation.securityCoverage?.vercelBuild || !!observation.sourceDigest && !!observation.securityCoverage?.files;
             if (previous?.error && observation.coverage === "partial" && !observation.checks.length && !sourcesRead && !observation.securityCoverage?.functionPackages?.length)
               throw new CoverageLimit(observation.warnings[0] || "Contrôle encore incomplet.");
             infrastructure = true;

@@ -3,7 +3,7 @@ import type { Activity } from "./types";
 export const inventoryActivity = "hosting.inventory";
 export const assessmentChangeActivity = "updates.assessment_changed";
 export const automaticControlActivity = "hosting.automatic_control";
-export const repeatableActivityFailures = ["hosting.inventory_failed", "hosting.agent_failed"] as const;
+export const repeatableActivityFailures = ["hosting.inventory_failed", "hosting.agent_failed", "updates.assessment_failed", "updates.failed", "updates.vercel.failed"] as const;
 export const activityViews = ["focus", "complete"] as const;
 export type ActivityView = (typeof activityViews)[number];
 const parisDay = new Intl.DateTimeFormat("fr-CA", {
@@ -22,7 +22,7 @@ export const activityCategories = {
   "Mises à jour": ["updates."],
   "Ajouts": ["creat", "ajout", "cré", "import"],
   "Revues": ["review", "relu", "revue"],
-  "Connexions & relevés": ["connect", "synch", "relev", "collect", "rattach", "invent"],
+  "Connexions & relevés": ["connect", "synch", "relev", "collect", "rattach", "invent", "hosting."],
   "Modifications": [],
 };
 export function activityCategory(action: string) {
@@ -46,6 +46,7 @@ const activityTitles: Record<string, string> = {
   "updates.closed": "Mise à jour clôturée",
   "updates.source_configured": "Accès de mise à jour configuré",
   "hosting.inventory_recovered": "Inventaire WordPress rétabli",
+  "hosting.failed": "Connexion o2switch indisponible",
   "hosting.control_failed": "Incident de surveillance ouvert",
   "hosting.control_recovered": "Contrôle rétabli",
   "hosting.inventory_failed": "Collecte WordPress en échec",

@@ -108,15 +108,19 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
   if (!options.assessment && !updatesEnabled()) throw new ApiError("Le service de mise à jour n’est pas encore activé.", 503);
   await refreshProjectHosting(input.projectId);
   const { targets: all, detail } = await projectTargetSnapshot(input.projectId);
-  if (!options.assessment && all.some(t => t.provider === "vercel"))
+  if (all.some(t => t.provider === "vercel"))
     applySourceBlocks(all, detail.vercel, await savedPreviews([input.projectId]));
+  const hosted = options.assessment ? previewTargets(detail.project, detail, { targets: all }, true, true) : [];
+  const hostedAssessment = (t: UpdateRun["targets"][number]) => t.provider === "vercel" && !t.sharedLock && !t.sourceBlock &&
+    t.unavailable === vercelNodeSuspended && hosted.some(h => h.connectionId === t.connectionId && h.remoteId === t.remoteId && !h.reason);
   const targets = input.targetIds ? input.targetIds.map(id => {
     const target = all.find(target => target.id === id);
     if (!target) throw new ApiError("Ce service ne fait pas partie de ce projet.", 404);
     return target;
-  }) : all.filter(allowsAutomaticMaintenance);
+  }) : all.filter(t => allowsAutomaticMaintenance(t) || hostedAssessment(t));
   if (!options.assessment && !targets.length && all.length === 1 && all[0].unavailable) throw new ApiError(all[0].unavailable, 409);
-  if ((!targets.length && !options.assessment) || targets.length > 30 || new Set(targets.map(target => target.id)).size !== targets.length || targets.some(target => target.unavailable)) throw new ApiError(targets.find(target => target.unavailable)?.unavailable || "Choisissez entre 1 et 30 services distincts pouvant être mis à jour.");
+  const blocked = targets.find(t => t.unavailable && !hostedAssessment(t));
+  if ((!targets.length && !options.assessment) || targets.length > 30 || new Set(targets.map(target => target.id)).size !== targets.length || blocked) throw new ApiError(blocked?.unavailable || "Choisissez entre 1 et 30 services distincts pouvant être mis à jour.");
   const now = new Date().toISOString();
   const candidate: UpdateRun = { ...(options.requestId && { requestId: options.requestId }), id: randomUUID(), projectId: input.projectId, stage: "queued", createdAt: now, updatedAt: now, actor: auditActor() || { name: "Équipe Vigie", email: "" }, targets, results: [], excludedTargets: all.filter(target => !targets.some(selected => selected.id === target.id)).map(target => ({ targetId: target.id, name: target.name, reason: target.unavailable || (input.targetIds ? "Service non sélectionné pour cette maintenance." : target.capability?.reason) || "Service non sélectionné." })), message: "La mise à jour des services compatibles va démarrer." };
   const db = await updateStorage();

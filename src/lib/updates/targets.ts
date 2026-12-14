@@ -131,7 +131,11 @@ export async function prepareUpdateTargets({ project, vercel = [], railway = [],
       } : target.capability || maintenanceCapability(target, target.mode === "wordpress" ? { installation: "wordpress" } : v ? { framework: v.production?.framework || v.framework, runtimes: v.production?.analysis?.status === "observed" && !v.production.analysis.truncated && !v.production.analysis.refreshFailed ? v.production.analysis.runtimes.map(item => item.name) : undefined, commit: v.production?.commit, source: independent ? { ...q, sharedLock: false } : q } : { framework: evidence?.framework, staticSite: evidence?.staticSite, image: r?.image, cron: r?.cronSchedule, commit: evidence?.commit, source: cached?.sourceQualification });
 
       const displaced = productionTargetHeld({ routing }, target.provider, target.remoteId);
-      const repair = repairs.get(target.id);
+      const builderConflict = active?.length === 1 && target.mode === "git" && r?.builder === "RAILPACK" &&
+        evidence?.builder === "NIXPACKS";
+      const repair = repairs.get(target.id) || (builderConflict
+        ? "Railway utilise NIXPACKS en production et RAILPACK pour le prochain build. Validez la migration ou réalignez les constructeurs avant la mise à jour."
+        : undefined);
       const browserValidation = browserHosts.has(target.id) && v?.production?.commit && !archive && !workspace && !independent &&
         (observedCapability.status === "automatic" || observedCapability.reason === vercelNodeSuspended) &&
         observedCapability.family === "node" ? { commit:v.production.commit, deployment:v.production.id } : undefined;

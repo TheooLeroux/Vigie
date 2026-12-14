@@ -1,4 +1,5 @@
 import { updateRailwayPnpm } from "./railway-pnpm";
+import { assessHosted, assessRailwayRelease } from "./dependency-assessment";
 import { activeNpmReleaseSource } from "./npm-release-source";
 import { sameBrowserInputs } from "./browser-test-proof";
 import { readBrowserTestProof } from "./browser-test-storage";
@@ -36,7 +37,7 @@ import { nodeCatalogState } from "./node-catalog-state";
 import { checkCurrentNodeConfiguration, nodeImageReceipt, nodePolicyHash, nodeReceiptDraft, nodeReceiptGroupCompleted, nodeReceiptValidations, nodeSecurityHash, nodeSourceHash, nodeTargetsHash, reusableNodeReceipt, sameNodeReceiptProof, unchangedNodeImages, unchangedNodeInputs } from "./node-current";
 import { refreshProjectHosting } from "./refresh-hosting";
 import { buildStaticCandidate, qualifyStaticSources, staticPreflight, vercelStaticTarget, verifyStaticDeployment, type StaticBuild, type StaticProfile } from "./vercel-static";
-import { executionGroup, sourceFamily, workerTarget } from "./capabilities";
+import { executionGroup, sourceFamily, workerTarget, vercelNodeSuspended } from "./capabilities";
 import { assertSourceImpact } from "./source-impact";
 import { executeRailwayImage } from "./railway-image";
 import { recordCompletedImageControls } from "./image-control";
@@ -774,7 +775,9 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
     await withAuditActor(run.actor, async () => {
       await progress("checking", "Vérification des accès et de la configuration du projet.");
       if (process.env.VIGIE_UPDATES_RUNNER_SETUP_OK !== undefined && process.env.VIGIE_UPDATES_RUNNER_SETUP_OK !== "true") throw new ApiError("L’installation vérifiée des outils de sécurité ou de déploiement a échoué. Aucun service n’a été modifié.", 503);
-      const controls = !executeGroup && !run.purpose ? await readAutomaticControls(run.targets.filter(t => t.mode === "git").map(t => t.id)) : new Map();
+      const controls = !executeGroup ? await readAutomaticControls(run.targets.filter(t => t.mode === "git").map(t => t.id)) : new Map();
+      const dependencyChecks = new Set(run.targets.filter(t => !executeGroup && run.purpose === "assessment" && !t.sharedLock &&
+        (t.provider === "vercel" || t.provider === "railway" && t.npmDeploymentId)).map(t => t.id));
       const hostedTargets = new Set(run.targets.filter(t => !executeGroup && !run.purpose && t.mode === "git" && (vercelStaticTarget(t) || !!t.browserValidation)).map(t => t.id));
       const pnpmTargets = new Set<string>();
       for (const target of run.targets) {
@@ -791,7 +794,7 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
       }).map(t => t.id));
       const groups = new Map<string, UpdateTarget[]>();
       for (const target of run.targets) {
-        const scope = target.sharedLock || npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedTargets.has(target.id) ? target.id : executionGroup(target);
+        const scope = target.sharedLock || dependencyChecks.has(target.id) || npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedTargets.has(target.id) ? target.id : executionGroup(target);
         groups.set(scope, [...groups.get(scope) || [], target]);
       }
       const failures: string[] = [];
@@ -802,7 +805,7 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
           const current = await updateTargets(run.projectId);
           for (const target of targets) {
             const next = current.find(item => item.id === target.id);
-            if (next?.unavailable) throw new ApiError(next.unavailable, 409);
+            if (next?.unavailable && !(dependencyChecks.has(target.id) && target.provider === "vercel" && next.unavailable === vercelNodeSuspended)) throw new ApiError(next.unavailable, 409);
             if (!next || JSON.stringify(next) !== JSON.stringify(target)) throw new ApiError("La configuration du service a changé. Rechargez sa fiche avant de relancer.", 409);
             const lock = await db.prepare("SELECT run_id FROM update_locks WHERE scope=?").get(updateScope(target)) as { run_id: string } | undefined;
             if (lock?.run_id !== id) throw new ApiError("Le verrou de mise à jour n’est plus détenu par ce traitement.", 409);
@@ -819,7 +822,15 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
             if (databaseBefore.status === "blocked") throw new DatabaseCheckError(databaseBefore, databaseBefore.scope);
             await persist();
           }
-          if (!executeGroup && targets[0].sharedLock) {
+          if (dependencyChecks.has(targets[0].id)) {
+            const target = targets[0];
+            if (target.provider === "vercel") await assessHosted(target, results[0], run.assessmentSources?.[target.id], controls.get(target.id));
+            else await assessRailwayRelease(target, results[0]);
+            if (results[0].preflightOnly) {
+              await persist();
+              continue;
+            }
+          } else if (!executeGroup && targets[0].sharedLock) {
             await maintainSharedLock(targets[0], results[0], run.purpose === "assessment");
           } else if (!executeGroup && targets[0].mode === "wordpress") {
             await runProductionWordPress(targets[0], results[0], run.id, run.purpose === "assessment", progress);

@@ -104,8 +104,15 @@ export async function scanVercelNext(target: UpdateTarget, deploymentId: string,
     const version = line.match(/^(?:Detected Next\.js version:|[▲△] Next\.js)\s+([^\s]+)(?:\s|$)/)?.[1];
     return version && valid(version) === version ? [version] : [];
   }));
-  if (nextVersions.size !== 1) throw new ApiError("Version Next.js du build absente ou ambiguë.");
-  const [next] = nextVersions;
+  // Detection precedes installation. Confirm a different compiler version
+  // only with a unique build banner and that deployment's installed packages.
+  const compiled = new Set(lines.flatMap(line => line.match(/^[▲△] Next\.js\s+([^\s]+)/)?.[1] ?? []));
+  const [banner] = compiled;
+  const proof = baseline.securityCoverage;
+  const confirmed = compiled.size === 1 && !baseline.coverage && proof?.vercelBuild && proof.deploymentId === deploymentId &&
+    nextVersions.has(banner) && proof.inventory?.some(p => p.name === "next" && p.version === banner);
+  if (!confirmed && nextVersions.size !== 1) throw new ApiError("Version Next.js du build absente ou ambiguë.");
+  const next = confirmed ? banner : [...nextVersions][0];
   const node: NextSite["node"] = {};
   const configured = deployment.projectSettings.nodeVersion;
   if (typeof configured === "string" && /^\d+\.x$/.test(configured)) node.configured = configured;
