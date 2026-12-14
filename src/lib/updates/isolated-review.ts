@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { valid, gt, satisfies, major } from "semver";
 import { z } from "zod";
+import { parse } from "yaml";
 import { githubUpdateToken, repositoryAllowed } from "./github";
 import { runCommand } from "./process";
 import { readRailwayInstance } from "./providers";
@@ -92,7 +93,7 @@ async function install(prepared: string, profile: Profile, update: boolean, work
   const npm = "npm ci --ignore-scripts --no-audit --no-fund --include=dev";
   const refresh = "npm install --package-lock-only --ignore-scripts --no-audit --no-fund --strict-peer-deps";
   const command = profile.pnpm
-    ? "npx --yes --ignore-scripts --package=pnpm@10 -- pnpm install --ignore-scripts " +
+    ? "npx --yes --ignore-scripts --package=pnpm@10 -- pnpm install --ignore-scripts --config.manage-package-manager-versions=false " +
       (update ? "--no-frozen-lockfile --strict-peer-dependencies" : "--frozen-lockfile")
     : (workspace ? "npm update --workspace=" + profile.member + " --package-lock-only --ignore-scripts --no-audit --no-fund && " :
        update ? refresh + " && " : "") + npm;
@@ -101,9 +102,27 @@ async function install(prepared: string, profile: Profile, update: boolean, work
 }
 
 export function publicLock(raw: string) {
-  if (!raw.trimStart().startsWith("{"))
-    return !/git\+|git:|github:|file:|link:|ssh:|https?:\/\/(?!registry\.npmjs\.org\/)/i.test(raw);
   try {
+    if (!raw.trimStart().startsWith("{")) {
+      // Package names like "write-file:" are YAML keys, not local URLs.
+      // Only accept a single importer and integrity-pinned registry artifacts.
+      const lock = parse(raw,{maxAliasCount:20,uniqueKeys:true});
+      if (String(lock?.lockfileVersion)!=="9.0" || Object.keys(lock.importers||{}).join()!=="." ||
+          !Object.keys(lock.packages||{}).length || lock.patchedDependencies) return false;
+      const importer=lock.importers["."];
+      for (const section of ["dependencies","optionalDependencies","devDependencies"]) {
+        for(const entry of Object.values(importer[section]||{}) as {version:string}[]) {
+          if (typeof entry.version!=="string" || /[:\\]/.test(entry.version)) return false;
+        }
+      }
+      return Object.entries(lock.packages).every(([name,pkg])=>{
+        const r=(pkg as {resolution?:Record<string,string>}).resolution;
+        return /^(?:@[\w.-]+\/)?[\w.-]+@[^:/\\]+$/.test(name) && !!r &&
+          Object.keys(r).every(k=>k==="integrity" || k==="tarball") &&
+          /^sha(?:1|256|384|512)-[a-zA-Z0-9+/]+=*$/.test(r.integrity) &&
+          (!r.tarball || /^https:\/\/registry\.npmjs\.org\/[a-zA-Z0-9@._%+/-]+$/.test(r.tarball));
+      });
+    }
     const lock = JSON.parse(raw);
     if (!lock.packages || ![2,3].includes(lock.lockfileVersion)) return false;
     for (const pkg of Object.values(lock.packages) as {resolved?:string;link?:boolean}[]) {
@@ -179,7 +198,8 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     }
     const lock = pnpm ? "pnpm-lock.yaml" : "package-lock.json";
     const artifacts = manifest ? await readFile(join(source,lock),"utf8").catch(()=>undefined) : undefined;
-    if (manifest && (!artifacts || !publicLock(artifacts))) return [...trials,unavailable("Verrou absent ou source de paquets non qualifiée.")];
+    if (manifest && !artifacts) return [...trials,unavailable("Le fichier "+lock+" est absent de la racine testée.")];
+    if (artifacts && !publicLock(artifacts)) return [...trials,unavailable("Le fichier "+lock+" contient un format ou une source de paquets à qualifier.")];
     const manifests = git ? files.filter(f=>f==="package.json" || /^[\w-]+(?:\/[\w-]+)+\/package\.json$/.test(f)) : ["package.json"];
     if (manifests.length > 80 || git && !manifests.includes(member+"/package.json")) return [unavailable("Périmètre du workspace non vérifié.")];
     let last = -1;

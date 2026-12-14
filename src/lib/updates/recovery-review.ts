@@ -34,7 +34,8 @@ export async function recoveryReview(target: UpdateTarget, image?: string, deplo
   try {
     const row = await latestRecoveryArchive(target.projectId,source);
     if (!row) return [{scope,status:"blocked",message:"Aucune copie de moins de huit jours avec empreinte retrouvée pour ce service."}];
-    const label = "Copie externe du " + row.created_at.slice(0,10) + " · " + Math.ceil(Number(row.bytes)/1048576) + " Mio. ";
+    const size = Number(row.bytes) < 1048576 ? Number(row.bytes).toLocaleString("fr-FR")+" octets" : Math.ceil(Number(row.bytes)/1048576)+" Mio";
+    const label = "Copie externe du " + row.created_at.slice(0,10) + " · " + size + ". ";
     const receipt = await database().prepare("SELECT data FROM wordpress_catalog WHERE cache_key=? AND expires_at>?")
       .get(recoveryKey(source,row),new Date().toISOString()) as {data:string}|undefined;
     const evidence = receipt && JSON.parse(receipt.data);

@@ -56,6 +56,13 @@ test("Un verrou externe ou local n’entre pas dans la préparation npm",()=>{
   for (const uri of ["file:../../app","git+ssh://example.org/a","https://example.org/a","https://registry.npmjs.org@bad.invalid/x"])
     assert.equal(publicLock(lock(uri)),false);
 });
+test("La lecture pnpm distingue un nom finissant en file des sources locales et des archives externes",()=>{
+  const yaml = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      write-file:\n        version: 1.0.0\npackages:\n  write-file@1.0.0:\n    resolution: {integrity: sha512-YWJj}\n";
+  assert.equal(publicLock(yaml),true);
+  assert.equal(publicLock(yaml.replace("version: 1.0.0","version: file:foo")),false);
+  assert.equal(publicLock(yaml.replace("integrity:","tarball: 'https://other.invalid/b.tgz', integrity:")),false);
+  assert.equal(publicLock(yaml.replace("integrity:","directory: foo, integrity:")),false);
+});
 test("Un échec de l’hébergeur reste distinct d’une erreur de compilation",()=>{
   const report=(reason:string)=>trialReport("essai",JSON.stringify({node:"24.1.0",passed:["git"],step:"vercel-build",reason}),"24");
   assert.equal(report("hosting").status,"incomplete");
