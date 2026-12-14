@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { Parser } from "htmlparser2";
+import { gt } from "semver";
+import { latestPackageVersion } from "./versions";
+import { mapConcurrent } from "./planning";
 import { ApiError } from "../http";
 import type { AutomaticControl } from "../automatic-control-state";
 import { browserDependencies, queryKnownPackages, type BrowserPackage } from "./browser-dependencies";
@@ -57,7 +60,8 @@ async function npmFileDigest(pkg: BrowserPackage, assetPath: string): Promise<st
   return manifest.files?.find((f: { name: string }) => f.name === assetPath)?.hash;
 }
 
-const defaults = { read: readVercelSources, api: vercelUpdateRequest, file: readStaticFile, digest: npmFileDigest, query: queryKnownPackages };
+const defaults = { read: readVercelSources, api: vercelUpdateRequest, file: readStaticFile, digest: npmFileDigest,
+  query: queryKnownPackages, latest: latestPackageVersion };
 type Observation = Pick<AutomaticControl, "checks" | "updates" | "warnings" | "securityCoverage" | "coverage" | "sourceDigest">;
 
 export async function scanPublishedStaticSite(target: UpdateTarget, deploymentId: string, host: string, io = defaults): Promise<Observation> {
@@ -145,13 +149,28 @@ export async function scanPublishedStaticSite(target: UpdateTarget, deploymentId
   // The dashboard matches finding scopes to the target root. The file of origin stays in the inventory.
   const checks = packages.length ? [securityCheck("OSV", "before", "Versions servies au navigateur",
     findings.map(finding => ({ ...finding, scope: target.root })))] : [];
+  // A verified npm identity does not prove that a newer release ships the
+  // same browser bundle. These are manual leads only, never installation plans.
+  const deadline = AbortSignal.timeout(20_000);
+  const transport: typeof fetch = (input, init) => fetch(input, { ...init,
+    signal: AbortSignal.any([deadline, ...(init?.signal ? [init.signal] : [])]) });
+  const updates = (await mapConcurrent([...new Set(packages.map(p => p.name))], 4, async name => {
+    try {
+      const latest = await io.latest(name, transport);
+      return packages.filter(p => p.name === name && gt(latest, p.version))
+        .map(p => `${target.name} · ${p.name} ${p.version} → ${latest} (catalogue npm)`);
+    } catch {
+      resourceWarnings.add(`${name} · Dernière version stable non confirmée. Vérification manuelle nécessaire.`);
+      return [];
+    }
+  })).flat();
   await checkAlias();
   const count = checks[0]?.findings.length ?? 0;
   const packageStatus = !packages.length ? "Aucune bibliothèque tierce versionnée confirmée dans les fichiers contrôlés." :
     count ? `${count} avis connu(s) sur les versions servies. L’applicabilité dépend de l’usage dans le navigateur.` :
     "Aucune faille connue sur les dépendances vérifiées.";
   const limitations = [...resourceWarnings, "Le contrôle par version couvre les bibliothèques identifiées. Le code personnalisé et les chargements dynamiques restent à examiner."];
-  return { coverage: "partial", checks, updates: [], warnings: limitations, sourceDigest: fingerprint.digest("hex"),
+  return { coverage: "partial", checks, updates, warnings: limitations, sourceDigest: fingerprint.digest("hex"),
     securityCoverage: { scope: "sources", source: "vercel", deploymentId, files: snapshot.files.length, filesRead: snapshot.files.map(f => f.path),
       packages: packages.length, inventory: packages, limitations, observations: [packageStatus],
       staticSite: { languages: [...languages].sort(), resourceWarnings: [...resourceWarnings], packageStatus,
