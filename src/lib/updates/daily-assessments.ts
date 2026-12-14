@@ -2,6 +2,7 @@ import { withAuditActor } from "../audit-context";
 import { list, log, requireProject, transaction } from "../db";
 import { ApiError } from "../http";
 import type { Project } from "../types";
+import { waitForSelfInventory } from "./self-assessment";
 import { startProjectUpdate } from "./service";
 import { readUpdateHistory, updateStorage } from "./storage";
 import type { UpdateRun } from "./types";
@@ -45,6 +46,7 @@ export async function planDailyAssessments(dependencies = dailyDependencies, pro
     const last = previous?.get(project.id)?.assessment;
     if (previous && !last?.excludedTargets?.length && !(last && assessmentHasNoTarget(last))) continue;
     try {
+      await waitForSelfInventory(project.id, process.env.GITHUB_SHA);
       // Replaying the same Actions run must not enqueue a second assessment.
       const run = await dependencies.start({ projectId: project.id }, async () => {}, {
         assessment: true, retryAssessment: Boolean(projectId), ...(batch && { requestId: `fleet-${batch}-${project.id}` }),

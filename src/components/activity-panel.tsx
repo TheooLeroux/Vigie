@@ -80,14 +80,15 @@ function IncidentDetails({ item }: { item: Activity }) {
   const elapsed = info.recoveredAt ? Math.max(1, Math.round((Date.parse(info.recoveredAt) - Date.parse(item.createdAt)) / 60000)) : 0;
   const duration = elapsed >= 60 ? Math.floor(elapsed / 60) + " h " + String(elapsed % 60).padStart(2, "0") : elapsed + " min";
   return <div className="incident-info">
-    <div><strong data-state={info.state}>{incidentLabels[info.state]}</strong>
+    <div><strong data-state={info.state}>{info.recoveredRead ? "Lecture rétablie" : incidentLabels[info.state]}</strong>
       <span>{info.origin}</span>
       {info.count > 1 && <span>{info.count} occurrences depuis le {formatDate(info.firstAt)}</span>}
       {item.focusClearedAt && <span>Acquitté</span>}
       {info.delayed && <span className="incident-delay">Sans reprise depuis plus d’une heure</span>}
     </div>
     {info.recoveredAt
-      ? <p>Reprise le {formatDate(info.recoveredAt)} · {duration} après le dernier échec.</p>
+      ? <p>Reprise le {formatDate(info.recoveredAt)} · {duration} après le dernier échec.
+        {info.recoveredRead && ` ${info.recoveredRead === "vercel" ? "Inventaire Vercel vérifié" : "Catalogue Tailscale consulté"}. Ce contrôle ne confirme aucune installation.`}</p>
       : <p>{info.advice}</p>}
   </div>;
 }

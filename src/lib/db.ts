@@ -291,6 +291,15 @@ export const visibleActivity = "COALESCE(json_extract(data,'$.action'),'') NOT I
 // Never expose raw runner output from failed assessments. Classify known
 // failures with fixed, searchable guidance, including historical records.
 export const activityDetail = `CASE WHEN json_extract(data,'$.action')='updates.assessment_failed' THEN CASE
+  WHEN json_extract(data,'$.detail') LIKE '%Le client Tailscale n’est pas connecté%' AND json_extract(data,'$.detail') LIKE '%Aucun parent stable compatible%' THEN 'Tailscale · connexion ou version du client non confirmée. Dépendances · aucune version parente compatible trouvée pour un autre service.'
+  WHEN json_extract(data,'$.detail') LIKE '%Le client Tailscale n’est pas connecté · service non démarré.%' THEN 'Tailscale · le service ne signale pas un état actif.'
+  WHEN json_extract(data,'$.detail') LIKE '%Le client Tailscale n’est pas connecté · instance hors ligne.%' THEN 'Tailscale · instance hors ligne.'
+  WHEN json_extract(data,'$.detail') LIKE '%Le client Tailscale n’est pas connecté%' THEN 'Tailscale · connexion ou version du client non confirmée.'
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · version du client non attestée.%' THEN 'Tailscale · version du client non attestée.'
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · état des pairs non vérifiable.%' THEN 'Tailscale · état des pairs non vérifiable.'
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · identité ou adresses du client non vérifiables.%' THEN 'Tailscale · identité ou adresses du client non vérifiables.'
+  WHEN json_extract(data,'$.detail') LIKE '%Tailscale · état du client non vérifiable.%' OR json_extract(data,'$.detail') LIKE '%Tailscale · état de connexion non vérifiable.%' THEN 'Tailscale · état de connexion non vérifiable.'
+  WHEN json_extract(data,'$.detail') LIKE '%Aucun parent stable compatible%' THEN 'Dépendances · aucune version parente stable compatible trouvée parmi les versions examinées.'
   WHEN json_extract(data,'$.detail') LIKE '%Tailscale · versions GitHub ·%Quota GitHub épuisé.%' THEN 'Tailscale · quota GitHub épuisé sur le serveur de bilan. Attendez son renouvellement.'
   WHEN json_extract(data,'$.detail') LIKE '%Tailscale · versions GitHub · HTTP 403.%' THEN 'Tailscale · HTTP 403 sur les versions GitHub. Vérifiez le quota et les droits de lecture du serveur.'
   WHEN json_extract(data,'$.detail') LIKE '%Tailscale · authentification Docker · HTTP 403.%' THEN 'Tailscale · HTTP 403 sur le service d’authentification Docker.'
