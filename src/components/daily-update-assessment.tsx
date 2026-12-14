@@ -41,6 +41,15 @@ export function DailyUpdateAssessment({ detail, state }: { detail: ProjectDetail
       <strong>Bloc : {result.name}</strong>
       {preliminary.has(result.targetId) && result.review && <>
         <p>Installation suspendue · {result.review.blocker}</p>
+        {result.review.decision && <details open>
+          <summary>Essais hors ligne · {result.review.decision.selected.length} changement(s) retenu(s) sur {result.review.decision.attempts} essai(s)</summary>
+          {result.review.decision.limited && <p>Recherche limitée au temps et au nombre d’essais disponibles. D’autres combinaisons restent à tester.</p>}
+          <ul>{result.review.decision.selected.map(item=><li key={item}>{item}</li>)}</ul>
+          {!!result.review.decision.deferred.length && <details>
+            <summary>Versions écartées ou à confirmer ({result.review.decision.deferred.length})</summary>
+            <ul>{result.review.decision.deferred.map(({change,reason})=><li key={change}>{change} — {reason}</li>)}</ul>
+          </details>}
+        </details>}
           {!!result.review.trials?.length && <ul>
             {result.review.trials.map(({ scope, status, message }, i) => <li key={i}>
               <strong>{scope} · {status === "passed" ? "Vérifié" : status === "blocked" ? "Bloqué" : "À confirmer"}</strong> — {message}
