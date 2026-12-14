@@ -16,6 +16,8 @@ export type AssessmentCounts = Record<"complete" | "limited" | "blocked" | "empt
 export async function incidentEvidence(workspace: Workspace, projectId?: string): Promise<Evidence[]> {
   if (workspace !== "live") return [];
   const db = await updateStorage();
+  // SQLite can drop the JSON subtype at a subquery boundary. Reapply
+  // json() so the outer object always contains arrays, not quoted strings.
   const projection = isPostgres() ? `jsonb_build_object(
     'targets', (SELECT jsonb_agg(t->>'id' ORDER BY ord) FROM jsonb_array_elements(d->'targets') WITH ORDINALITY AS targets(t,ord)),
     'results', (SELECT jsonb_agg(jsonb_build_object('id',r->>'targetId','stage',r->>'stage',
@@ -25,15 +27,15 @@ export async function incidentEvidence(workspace: Workspace, projectId?: string)
       'published',coalesce(r->>'deploymentId',r->>'commit',r->>'backup','') <> ''))
       FROM jsonb_array_elements(d->'results') AS results(r))
   )::text` : `json_object(
-    'targets',(SELECT json_group_array(json_extract(t.value,'$.id')) FROM json_each(d,'$.targets') t),
-    'results',(SELECT json_group_array(json_object('id',json_extract(r.value,'$.targetId'),'stage',json_extract(r.value,'$.stage'),
+    'targets',json((SELECT json_group_array(json_extract(t.value,'$.id')) FROM json_each(d,'$.targets') t)),
+    'results',json((SELECT json_group_array(json_object('id',json_extract(r.value,'$.targetId'),'stage',json_extract(r.value,'$.stage'),
       'blocked',coalesce(json_extract(r.value,'$.review.blocker'),'') <> '',
       'preliminary',json_extract(r.value,'$.preflightOnly') OR json_extract(r.value,'$.review') IS NOT NULL
         OR json_extract(r.value,'$.catalogSelection.simulated'),
       'limited',json_extract(r.value,'$.assessment.limitation') IS NOT NULL
         OR json_array_length(r.value,'$.warnings') > 0,
       'published',coalesce(json_extract(r.value,'$.deploymentId'),json_extract(r.value,'$.commit'),json_extract(r.value,'$.backup'),'') <> ''))
-      FROM json_each(d,'$.results') r))`;
+      FROM json_each(d,'$.results') r)))`;
   const rows = await db.prepare(`WITH runs AS MATERIALIZED (
     SELECT project_id,stage,${isPostgres() ? "data::jsonb" : "data"} AS d FROM update_runs
     WHERE stage IN ('completed','failed','attention') ${projectId ? "AND project_id=?" : ""}
