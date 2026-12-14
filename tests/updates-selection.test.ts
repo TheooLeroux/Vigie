@@ -101,6 +101,54 @@ test("Sélection : ne conserve pas silencieusement une dépendance quand toutes 
   await assert.rejects(compatibleVersions({ dependencies: { lib: "1.0.0" } }, "24.14.0", registry({ lib: [{ version: "2.0.0", deprecated: "unsafe" }, { version: "1.0.0", deprecated: "unsafe" }] })), CompatibilitySelectionError);
 });
 
+test("Sélection : remplacer une version obsolète prime sur deux dernières versions de pairs", async () => {
+  const manifest = { dependencies: { lib: "^1", a: "^1", b: "^1" } };
+  const peer = [{ version: "2.0.0" }, { version: "1.5.0" }];
+  const transport = registry({
+    lib: [{ version: "2.0.0", peerDependencies: { a: "^1", b: "^1" } },
+      { version: "1.0.0", deprecated: "private-message", peerDependencies: { a: "^2", b: "^2" } }],
+    a: peer, b: peer
+  });
+  const select = (a: string) => compatibleVersions(manifest, "24.14.0", transport, {}, {}, {
+    lockedVersions: { lib: "1.0.0", a }, retainLockedDeprecated: new Set(["lib"]),
+    screen: async items => new Set(items.map(packageIdentity))
+  });
+  assert.deepEqual((await select("1.0.0")).versions, { lib: "2.0.0", a: "1.5.0", b: "1.5.0" });
+  const held = await select("2.0.0");
+  assert.deepEqual(held.versions, { lib: "1.0.0", a: "2.0.0", b: "2.0.0" });
+  assert.match(held.warnings.join(" "), /lib@1.0.0.*obsolète/);
+  assert.doesNotMatch(held.warnings.join(" "), /private-message/);
+});
+
+test("Préparation npm : la version verrouillée prime sur le minimum déclaré dans le manifeste", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "vigie-floor-"));
+  const dependencies = { lib: "^1" };
+  try {
+    await writeFile(join(folder, "package.json"), JSON.stringify({ dependencies, scripts: { build: "test" } }));
+    const lock = JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies }, "node_modules/lib": { version: "1.8.0" } } });
+    await writeFile(join(folder, "package-lock.json"), lock);
+    await assert.rejects(prepareNodeSources(folder, [""], ["package.json", "package-lock.json"], "24.14.0",
+      registry({ lib: [{ version: "1.7.0" }] })), /verrouillées servent de minimum/);
+    assert.equal(await readFile(join(folder, "package-lock.json"), "utf8"), lock);
+  } finally { await rm(folder, { recursive: true, force: true }); }
+});
+
+test("Sélection : seule une correction précise, déclarée et contrôlée peut passer sous le verrou", async () => {
+  const api = registry({ parent: [{ version: "2.0.0" }, { version: "1.5.0" }, { version: "1.0.0" }] });
+  const screen = async (items: {name: string; version: string}[]) => new Set(items.map(packageIdentity));
+  const run = (range: string, repairs: string, check?: typeof screen) =>
+    compatibleVersions({ dependencies: { parent: range } }, "24.14.0", api, {}, { parent: "<2" }, {
+      lockedVersions: { parent: "2.0.0" }, remediationRanges: { parent: repairs }, screen: check,
+    });
+  await assert.rejects(run(">=1", "1.0.0"), CompatibilitySelectionError);
+  await assert.rejects(run("^2", "1.0.0", screen), CompatibilitySelectionError);
+  await assert.rejects(run(">=1", "^1", screen), CompatibilitySelectionError);
+  await assert.rejects(run(">=1", "1.0.0", async () => new Set()), CompatibilitySelectionError);
+  const exact = await run(">=1", "1.0.0", screen);
+  assert.equal(exact.versions.parent, "1.0.0");
+  assert.match(exact.warnings.join(" "), /Version antérieure retenue/);
+});
+
 test("Sélection : compare ses résultats à une énumération exhaustive de petits graphes", async () => {
   let seed = 7201;
   const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed; };

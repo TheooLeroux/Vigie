@@ -5,6 +5,7 @@ import { readRailwayCaddyInventory, readRailwayRuntimeNpm } from "../railway-ver
 import { packageAdvisories, packageIdentity } from "./advisories";
 import { queryKnownPackages, type BrowserPackage } from "./browser-dependencies";
 import { npmDependencyUsage } from "./dependency-usage";
+import { npmLockReport } from "./npm-maintenance";
 import { activeNpmReleaseSource, collectNpmReleaseBuild } from "./npm-release-source";
 import { mapConcurrent } from "./planning";
 import { mergeComponentFindings, securityCheck } from "./security";
@@ -65,9 +66,12 @@ export async function scanRailwayPublication(target: UpdateTarget, publication: 
       }
     }
     await verifiedRelease();
+    const deprecatedPackages = !target.sharedLock && ["package-lock.json", "npm-shrinkwrap.json"].includes(release.lockName)
+      ? npmLockReport(JSON.parse(release.files.manifest), release.files.lock, packages).deprecated : [];
     const scope = railwayCaddy ? "Paquets npm du build et modules Go de Caddy" : build ? "Paquets npm installés lors du build Railway" : "Paquets npm du conteneur Railway actif";
     return { checks: [securityCheck("OSV", "before", scope, findings)], updates: [], warnings: limitations,
       securityCoverage: { scope: "dependencies", source: "railway", railwayNpm: build ? "build" : "runtime", deploymentId,
+        ...(deprecatedPackages.length && { deprecatedPackages }),
         packages: inventory.length, inventory: inventory.slice(0, 2000), railwayCaddy, limitations } };
   }
 

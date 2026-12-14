@@ -50,16 +50,20 @@ function covers(baseline: Alert, candidate: Alert) {
     (baseline.usage === "production" || candidate.usage === "development")
   );
 }
-export function improves(best: Files, before: Alert[], next: Files, after: Alert[], baseline = before) {
+export function improves(best: Files, before: Alert[], next: Files, after: Alert[], baseline = before, initial = best) {
   if (after.some((alert) => !baseline.some((original) => covers(original, alert)))) return false;
+  const floor = versions(initial), proposed = versions(next);
+  if (Object.keys(floor).length !== Object.keys(proposed).length ||
+      Object.keys(floor).some(name => !Object.hasOwn(proposed, name) || compare(proposed[name], floor[name]) < 0)) return false;
+  const packages = JSON.parse(next.lock).packages;
+  if (Object.keys(proposed).some(name => proposed[name] !== floor[name] && packages["node_modules/" + name]?.deprecated)) return false;
   for (const level of levels)
     for (const exposure of ["production", "development"]) {
       const count = (items: Alert[]) => items.filter((a) => a.severity === level && a.usage === exposure).length;
       const difference = count(after) - count(before);
       if (difference) return difference < 0;
     }
-  const previous = versions(best),
-    proposed = versions(next);
+  const previous = versions(best);
   const changes = Object.keys(previous).map((name) => compare(proposed[name], previous[name]));
   if (changes.some((delta) => delta < 0)) return false;
   if (changes.some((delta) => delta > 0)) return true;
@@ -147,7 +151,7 @@ export async function propose(
   };
   for (const files of journal.validated()) {
     const checked = await audit(files);
-    if (improves(best, alerts, files, checked, baseline)) {
+    if (improves(best, alerts, files, checked, baseline, initial)) {
       best = files;
       alerts = checked;
       reusedBuilds++;
@@ -213,7 +217,7 @@ export async function propose(
         }
       }
       const riskLimit = Array.isArray(changes) && changes[1] ? alerts : baseline;
-      if (!improves(best, alerts, files, checked, riskLimit)) {
+      if (!improves(best, alerts, files, checked, riskLimit, initial)) {
         record("Aucun gain supplémentaire à risque égal ou moindre");
         return { accepted: false };
       }

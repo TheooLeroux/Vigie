@@ -154,6 +154,9 @@ test("Une erreur source confirmée bloque uniquement le code refusé et ne divul
   assert.equal(sourceBuildFailure([end, "Running TypeScript ...", ts]), undefined);
   assert.equal(sourceBuildFailure([end, "../../secrets.ts(2,1): error TS2345: text"]), undefined);
   assert.equal(sourceBuildFailure([ts]), undefined);
+  assert.match(sourceBuildFailure([end, ts.replace("TS2769", "TS2305")])!, /Export introuvable/);
+  assert.match(sourceBuildFailure([end, ts.replace("TS2769", "TS2339")])!, /Propriété introuvable/);
+  assert.doesNotMatch(sourceBuildFailure([end, ts.replace("TS2769", "TS2339")])!, /private-value/);
   const run = { state: "failed", environment: "production", commit: "a", sourceIncompatible: true, message } as PreviewRun;
   assert.equal(sourceBlock(run, "a"), message);
   assert.equal(sourceBlock(run, "b"), undefined);

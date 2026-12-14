@@ -14,6 +14,7 @@ import { searchIndirectCompatibility, maxIndirectAttempts, type IndirectEvaluati
 export { stableVersion } from "./versions";
 import { stableVersion } from "./versions";
 import { withPlanningSession } from "./planning";
+import { npmDirectVersions } from "./npm-maintenance";
 import { checkPackageVersions } from "./advisories";
 import { requireStrictYarnConfiguration } from "./manager-policy";
 import { minVersion, satisfies, validRange } from "semver";
@@ -288,7 +289,12 @@ async function prepareSources(folder: string, roots: string[], names: string[], 
     for (const [name, ranges] of Object.entries(learned)) limits[name] = Object.hasOwn(limits, name) ? [limits[name], ranges].flat() : ranges;
     const recovery = retry.preferences?.get(root);
     const planned = recovery || remediation.constraints.has(root) ? undefined : initialPreferences.get(root);
+    await remember(prefix + manager.lock);
+    const lockedVersions = manager.lock === "package-lock.json" || manager.lock === "npm-shrinkwrap.json"
+      ? npmDirectVersions(manifest, originalVersions.get(prefix + manager.lock) || "") : undefined;
     const select = (preferredRanges?: Record<string, string>) => compatibleVersions(manifest, nodeVersion, transport, extra, limits, {
+      lockedVersions, recoverPrereleaseTag: true,
+      remediationRanges: remediation.constraints.get(root) ?? (planned && preferredRanges === planned ? planned : undefined),
       screen: items => checkPackageVersions(items, transport), rejectedCombinations: retry.rejected!.get(root), preferredRanges, platform: { os: "linux", cpu: process.arch, libc: "glibc" },
     });
     let upgraded: Awaited<ReturnType<typeof compatibleVersions>>;
@@ -317,7 +323,6 @@ async function prepareSources(folder: string, roots: string[], names: string[], 
     warnings.push(`${root || "racine"} : sélection optimisée, priorité ${priority} ; ${upgraded.selection.screenedVersions} versions préanalysées, ${upgraded.selection.states} états explorés.`);
     const content = JSON.stringify(upgraded.manifest, null, 2) + "\n";
     await remember(path);
-    await remember(prefix + manager.lock);
     await writeFile(join(folder, path), content);
     intended.set(path, content);
     allowed.add(path);

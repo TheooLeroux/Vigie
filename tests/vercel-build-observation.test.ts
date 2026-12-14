@@ -35,6 +35,14 @@ test("Inventaire Vercel lié au dernier build validé, sans fragments issus des 
   assert.throws(() => readInstalledBuildLog(log, { ...expected, deploymentId: "dpl_other" }, "production"));
 });
 
+test("Avertissements npm du build limités à l’inventaire final sans contenu du journal", async () => {
+  const log = [{ text: "npm warn deprecated next@16.3.2: old\nnpm WARN deprecated next@16.5.1: private-text" },
+    {text: "npm warn deprecated foreign@1.2.3: ignored"}, ...confirmed, ...events("16.5.1")];
+  const report = await observeInstalledBuild(log, expected, lock, "", async () => []);
+  assert.deepEqual(report?.securityCoverage?.deprecatedPackages, [{ name: "next", version: "16.5.1", kind: "build" }]);
+  assert.doesNotMatch(JSON.stringify(report), /private-text/);
+});
+
 test("Vercel conserve les manifestes divergents sans les qualifier de preuve complète", async () => {
   const log = [...confirmed, ...events("16.5.1", "divergent")];
   assert.throws(() => readInstalledBuildLog(log, expected, "production"));

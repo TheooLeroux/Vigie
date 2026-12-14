@@ -30,6 +30,16 @@ function files(recharts: string, utility: string): Files {
   };
 }
 const original = files("3.7.0", "1.0.0");
+test("Une amélioration de l’audit ne suffit pas à autoriser une rétrogradation ou une version obsolète", () => {
+  const alert: Alert = { id: "fixture", name: "utility", usage: "production", severity: "high" };
+  assert.equal(improves(original, [alert], files("3.6.0", "1.1.0"), []), false);
+  const deprecated = files("3.8.0", "1.1.0");
+  const lock = JSON.parse(deprecated.lock);
+  lock.packages["node_modules/recharts"].deprecated = "private-text";
+  deprecated.lock = JSON.stringify(lock);
+  assert.equal(improves(original, [alert], deprecated, []), false);
+  assert.equal(improves(original, [alert], files("3.8.0", "1.1.0"), []), true);
+});
 const broken = ["3.11.3", "3.11.2", "3.11.1", "3.11.0", "3.10.1", "3.10.0"];
 const high: Alert = { id: "notice-1", name: "utility", usage: "production", severity: "high" };
 const residual: Alert = { id: "notice-2", name: "indirect", usage: "development", severity: "moderate" };

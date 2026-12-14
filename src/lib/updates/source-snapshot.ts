@@ -7,6 +7,7 @@ import type { AutomaticControl } from "../automatic-control-state";
 import type { SecurityFinding } from "./types";
 import { browserDependencies, queryKnownPackages, type BrowserPackage } from "./browser-dependencies";
 import { scanNodeSources, securityCheck } from "./security";
+import { npmLockReport } from "./npm-maintenance";
 import { scanDependencyFiles } from "./source-monitor";
 import { dependencyFiles, sourceSnapshotScopeLimitation } from "./source-files";
 export { inspectableSource } from "./source-files";
@@ -20,6 +21,7 @@ export async function scanSourceSnapshot(files: SourceFile[], options: { source:
   const browser = browserDependencies(files.filter(file => /\.(?:html?|[cm]?jsx?|tsx?|css)$/i.test(file.path)));
   const limitations = [...options.limitations || [], ...browser.limitations];
   const inventory: BrowserPackage[] = [...browser.inventory], resolved: BrowserPackage[] = [];
+  const deprecatedPackages: import("../automatic-control-state").DeprecatedPackage[] = [];
   const findings: SecurityFinding[] = [];
   let packageCount = 0, analyzed = false;
   const deadline = Date.now() + 120_000;
@@ -49,6 +51,7 @@ export async function scanSourceSnapshot(files: SourceFile[], options: { source:
           if (!verifiedEmpty) findings.push(...(await dependencies.node(folder, [root.replace(/\/$/, "")], names, undefined, async (_names, packages) => { packageCount += packages?.length || 0; resolved.push(...(packages || []).filter(p => p.version).map(p => ({ name: p.name, version: p.version!, origin: lock }))); })).map(finding => ({ ...finding, ...(shared ? { kind: "unconfirmed" as const, explanation: "Verrou partagé ; applicabilité au service à confirmer." } : {}) })));
           analyzed = true;
           if (shared) limitations.push(`${root || "racine"} : verrou partagé entre plusieurs applications.`);
+          else if (npm) deprecatedPackages.push(...npmLockReport(manifest, lockFile.content, resolved.filter(p => p.origin === lock)).deprecated);
         } catch (error) { limitations.push(`${lock} : ${error instanceof ApiError ? error.message : "analyse du verrou indisponible."}`); }
       } else if (!names.includes(root + "bun.lock")) {
         if (declared.length) limitations.push(`${file.path} : versions transitives inconnues en l’absence de verrou.`);
@@ -83,6 +86,8 @@ export async function scanSourceSnapshot(files: SourceFile[], options: { source:
     const fullInventory = [...new Map([...unique, ...resolved].map(item => [`${item.name}@${item.version}`, item])).values()];
     if (fullInventory.length > 2000) limitations.push("L’affichage de l’inventaire est limité à 2000 composants ; les alertes sont conservées intégralement.");
     const scopedFindings = options.root === undefined ? findings : findings.map(finding => ({ ...finding, scope: options.root }));
-    return { checks: analyzed ? [securityCheck("OSV", "before", options.deploymentId || options.source, scopedFindings)] : [], ...(!analyzed ? { coverage: "partial" as const } : {}), updates: [], warnings: [...new Set(limitations)], securityCoverage: { scope: "sources", source: options.source, deploymentId: options.deploymentId, files: files.length, filesRead: files.map(file => file.path), packages: packageCount, inventory: fullInventory.slice(0, 2000), observations: [`${files.length} fichier(s) de sources ou de dépendances lu(s).`, `${packageCount} entrée(s) de composants analysée(s).`], limitations: [...new Set(limitations)] } };
+    return { checks: analyzed ? [securityCheck("OSV", "before", options.deploymentId || options.source, scopedFindings)] : [], ...(!analyzed ? { coverage: "partial" as const } : {}), updates: [], warnings: [...new Set(limitations)], securityCoverage: {
+      ...(deprecatedPackages.length && { deprecatedPackages }),
+      scope: "sources", source: options.source, deploymentId: options.deploymentId, files: files.length, filesRead: files.map(file => file.path), packages: packageCount, inventory: fullInventory.slice(0, 2000), observations: [`${files.length} fichier(s) de sources ou de dépendances lu(s).`, `${packageCount} entrée(s) de composants analysée(s).`], limitations: [...new Set(limitations)] } };
   } finally { await rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
 }
