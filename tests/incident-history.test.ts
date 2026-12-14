@@ -93,6 +93,41 @@ test("Les bilans sans cible, partiels et bloqués sont séparés et les sorties 
   assert.equal((await read({since:"2026-02-02"})).assessments?.complete,0);
 });
 
+test("Une lecture rétablie ne vaut que pour la cible en échec et ne prouve aucune installation", async () => {
+  const { project, read, add } = await fixture();
+  const db = await updateStorage();
+  async function record(minute:number, stage:string, results:Record<string,unknown>[], message:string, install=false) {
+    const id = randomUUID();
+    await db.prepare("INSERT INTO update_runs(id,project_id,stage,data) VALUES(?,?,?,?)").run(id,project.id,stage,JSON.stringify({
+      id,projectId:project.id,stage,purpose:install ? undefined : "assessment",message,createdAt:at(minute),updatedAt:at(minute+2),
+      targets:results.map(r => ({id:r.targetId})),results,
+    }));
+    if(stage==="failed") await add(minute+1,install?"updates.failed":"updates.assessment_failed",message);
+  }
+  const stale="La récolte ne décrit plus la production Vercel active.";
+  const refused="Le registre officiel refuse la lecture de l’image (403).";
+  const failed={targetId:"web",stage:"failed",message:stale};
+  const web={targetId:"web",stage:"completed",message:"Vercel · Simulation Node 24",preflightOnly:true,catalogSelection:{simulated:true}};
+  const image={targetId:"vpn",stage:"completed",previousDeploymentId:"private-id",preflightOnly:true,
+    message:"Retour à l’image précédente confirmé. Aucune autre image admissible. Vérifier la cause du retour avant de réessayer cette version sur Railway."};
+  await record(1,"failed",[failed],stale);
+  await record(4,"failed",[web,{...failed,targetId:"vpn",message:refused}],refused);
+  await record(7,"completed",[web,{...image,targetId:"other"}],"");
+  await record(10,"failed",[{...failed,targetId:"wp",message:"command_failed"}],"command_failed",true);
+  const wp={targetId:"wp",stage:"completed",backup:"private-backup",message:"Aucune mise à jour compatible des extensions et thèmes."};
+  await record(13,"completed",[wp],"",true);
+  assert.equal((await read()).counts?.open,3);
+  await record(16,"completed",[{...web,previousDeploymentId:"private-id"}],"");
+  await record(19,"completed",[image],"");
+  const controls=await read();
+  assert.equal(controls.counts?.open,1);
+  assert.deepEqual(controls.items.filter(i=>i.incident?.recoveredRead).map(i=>[i.incident?.recoveredRead,i.incident?.recoveredAt]),
+    [["tailscale",at(21)],["vercel",at(18)]]);
+  assert.doesNotMatch(JSON.stringify(controls),/private-/);
+  await record(22,"completed",[{...wp,message:"Versions WordPress publiées et vérifiées."}],"",true);
+  assert.equal((await read()).counts?.recovered,3);
+});
+
 test("Deux échecs identiques reportent uniquement le même bilan automatique, au plus 48 h", () => {
   const source = healthUpdates().runs[0];
   const prior: UpdateRun = { ...source, purpose:"assessment", stage:"failed", assessmentEngine:"v1",
