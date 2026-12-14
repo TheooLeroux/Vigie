@@ -32,7 +32,7 @@ export async function dailyTargets(projectId?: string) {
         backups.push({ scope, site: "" });
     }
     const updates = row?.updates;
-    if (updates) applySourceBlocks(updates.targets, row?.detail.vercel ?? [], saved.filter(r => r.project_id === p.id));
+    if (updates) applySourceBlocks(updates.targets, row?.detail.vercel ?? [], saved.filter(r => r.project_id === p.id), updates.automaticControls);
     const previews = previewTargets(p, row?.detail ?? null, updates ?? null);
     const matching = (t: {connectionId:string;remoteId:string}, other: {connectionId:string;remoteId:string}) =>
       t.remoteId === other.remoteId && t.connectionId === other.connectionId;

@@ -18,7 +18,7 @@ export async function projectSummaries(ids: string[], signal?: AbortSignal) {
   for (const project of projects) {
     const observation = batch.get(project.id);
     const detail = observation?.detail ?? null;
-    if (observation?.updates) applySourceBlocks(observation.updates.targets, detail?.vercel || [], saved.filter(r => r.project_id === project.id));
+    if (observation?.updates) applySourceBlocks(observation.updates.targets, detail?.vercel || [], saved.filter(r => r.project_id === project.id), observation.updates.automaticControls);
     try { summaries[project.id] = summarizeProject(project, detail, observation?.updates ?? null); }
     catch { summaries[project.id] = summarizeProject(project, detail, null); }
   }

@@ -7,6 +7,7 @@ import { formatDate } from "./ui";
 import { updateStopSummary } from "@/lib/updates/stop-summary";
 import { updateProgressStatus } from "@/lib/updates/progress";
 import { projectUpdateActions } from "@/lib/updates/project-actions";
+import { qualificationPending } from "@/lib/updates/preview-targets";
 import { createRefreshQueue } from "@/lib/project-realtime";
 import { useProjectRealtime } from "./project-realtime";
 import { projectObservations } from "@/lib/observation-freshness";
@@ -184,7 +185,10 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
     const attempt = ++generation.current;
     try {
       const next: UpdateState = await request(`updates?projectId=${encodeURIComponent(projectId)}`, "GET", undefined, { signal });
-      if (alive.current && attempt === generation.current && !signal?.aborted && !refreshing.current) { setState(next); setError(""); onState?.(projectId, next); }
+      if (alive.current && attempt === generation.current && !signal?.aborted && !refreshing.current) {
+        setState(next); setError(""); onState?.(projectId, next);
+        if (!next.automaticControls?.some(c => c.error) && !next.targets.some(t => t.sourceBlock === qualificationPending)) setRetryQueued(false);
+      }
       return next;
     } catch (error) { if (alive.current && attempt === generation.current && !signal?.aborted && !refreshing.current) { setError("Impossible de confirmer l’état des mises à jour."); onState?.(projectId, null); } throw error; }
   }, [projectId, request, onState]);
@@ -218,17 +222,22 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
   const submitting = useRef(false);
   const [launchError, setLaunchError] = useState("");
   useEffect(() => {
-    if (!running && !assessmentActive) return;
+    if (!running && !assessmentActive && !retryQueued) return;
     const controller = new AbortController();
+    const pollingSince = Date.now();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try { await refresh(controller.signal); }
       catch { /* Retry while the last known maintenance is active. */ }
-      if (!controller.signal.aborted) timer = setTimeout(poll, 15_000);
+      if (controller.signal.aborted) return;
+      if (!running && !assessmentActive && Date.now() - pollingSince > 10 * 60_000) {
+        setRetryQueued(false);
+        setHostingError("Le contrôle reste à confirmer. Actualisez les relevés pour vérifier son résultat.");
+      } else timer = setTimeout(poll, 15_000);
     }
     timer = setTimeout(poll, 5000);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [running, assessmentActive, refresh]);
+  }, [running, assessmentActive, retryQueued, refresh]);
   async function launch(assessment: boolean) {
     if (submitting.current || waiting || !state || (assessment ? !canAssess : !selected.length)) return;
     if (!assessment) {

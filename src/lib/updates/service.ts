@@ -17,7 +17,7 @@ import { cpanelAgentFiles, assertAgentRunStopped } from "./wordpress-agent";
 import { withHostingCredentials } from "../hosting-connections";
 import type { SourceSettings } from "./types";
 import { currentWordPressSecurity } from "./wordpress-current-security";
-import { readAutomaticControl } from "../automatic-control-storage";
+import { readAutomaticControl, readAutomaticControls } from "../automatic-control-storage";
 import { allowsAutomaticMaintenance, wordpressSuspended, vercelNodeSuspended } from "./capabilities";
 import { refreshProjectHosting } from "./refresh-hosting";
 import { observedProjectDetail } from "../project-observations";
@@ -51,7 +51,6 @@ export function updatesDisabledReason() {
 export async function projectUpdates(projectId: string): Promise<UpdateState> {
   const railway = railwayTrackingState({ projectIds: [projectId] });
   const [{ detail, targets }, { projects }] = await Promise.all([projectTargetSnapshot(projectId, railway), railway]);
-  const previews = previewTargets(detail.project, detail, { targets });
   const db = await updateStorage();
   const { runs, assessment } = (await readUpdateHistory([projectId])).get(projectId)!;
   const pendingRows = await db.prepare("SELECT data FROM update_runs WHERE project_id=? AND stage='attention' ORDER BY json_extract(data,'$.createdAt') DESC").all(projectId) as { data: string }[];
@@ -65,7 +64,8 @@ export async function projectUpdates(projectId: string): Promise<UpdateState> {
     Promise.all(wordpressTargets.map(target => currentWordPressSecurity(target, { cacheOnly: true }))),
     savedPreviews(targets.some(t => t.provider === "vercel") ? [projectId] : []),
   ]);
-  applySourceBlocks(targets, detail.vercel, saved);
+  applySourceBlocks(targets, detail.vercel, saved, automaticControls);
+  const previews = previewTargets(detail.project, detail, { targets });
   for (const row of saved) {
     const target = previews.find(p => p.connectionId === row.connection_id && p.remoteId === row.remote_id);
     if (target) target.run = JSON.parse(row.data);
@@ -133,8 +133,11 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
   if (!options.assessment && !updatesEnabled()) throw new ApiError("Le service de mise à jour n’est pas encore activé.", 503);
   await refreshProjectHosting(input.projectId);
   const { targets: all, detail } = await projectTargetSnapshot(input.projectId);
-  if (all.some(t => t.provider === "vercel"))
-    applySourceBlocks(all, detail.vercel, await savedPreviews([input.projectId]));
+  const vercelIds = all.filter(t => t.provider === "vercel").map(t => t.id);
+  if (vercelIds.length) {
+    const [saved, controls] = await Promise.all([savedPreviews([input.projectId]), readAutomaticControls(vercelIds)]);
+    applySourceBlocks(all, detail.vercel, saved, [...controls.values()]);
+  }
   const eligible: UpdateState["targets"] = options.assessment ? eligibleForAssessment(detail, all) : all.filter(allowsAutomaticMaintenance);
   const targets = input.targetIds ? input.targetIds.map(id => {
     const target = all.find(target => target.id === id);
