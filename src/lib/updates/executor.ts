@@ -899,8 +899,13 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
             const build = report.publication.npmBuild;
             if (build) results[0].message += ` Le build a enregistré ${build.versions} couples nom/version npm avec Node.js ${build.nodeVersion}.`;
             if (report.remaining?.length) results[0].warnings.push(`${report.remaining.length} alerte(s) résiduelle(s) sur le verrou validé.`);
-          } else if (targets[0].mode === "image") await executeImage(run, targets[0], results[0], progress);
-          else {
+          } else if (targets[0].mode === "image") {
+            await executeImage(run, targets[0], results[0], progress);
+            if (run.purpose === "assessment" && results[0].preflightOnly) {
+              await persist();
+              continue;
+            }
+          } else {
             async function migrate(target: UpdateTarget, index: number) {
               if (run!.purpose) return false;
               const witnessId = minimalStaticWitnessId(target);

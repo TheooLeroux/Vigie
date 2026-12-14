@@ -15,7 +15,7 @@ import { imageImprovesSecurity, imageSecurityCheck, imageUpToDateMessage, requir
 import { readTailscale, tailscaleProbePending } from "./tailscale-probe";
 import { verifyTailscaleAuthorization } from "./tailscale-auth";
 import { prepareSocksHealth, verifySocksHealth } from "./socks-health";
-import { saveUpdateSnapshot } from "./storage";
+import { rolledBackImages, saveUpdateSnapshot } from "./storage";
 import type { SecurityFinding, UpdateResult, UpdateRun, UpdateStage, UpdateTarget } from "./types";
 import { finishAssessment } from "./assessment";
 
@@ -60,7 +60,8 @@ export async function imageClientVersion(reference: string, execute = runCommand
   if (!version.success) throw new ApiError("La version du client de l’image candidate n’est pas attestée.", 422);
   return version.data.short;
 }
-export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, result: UpdateResult, progress: Progress, supplied: Partial<Dependencies> = {}) {
+export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, result: UpdateResult, progress: Progress,
+  supplied: Partial<Dependencies> & { rollbacks?: typeof rolledBackImages } = {}) {
   requireImageTarget(target);
   const cache = await mkdtemp(join(tmpdir(), "vigie-image-update-"));
   const dependencies: Dependencies = { request: railwayUpdateRequest, candidates: resolveTailscaleCandidates, scan: async reference => (await scanDeployedImage(reference, runCommand, cache)).checks.flatMap(check => check.findings), probe: readTailscale, authorization: verifyTailscaleAuthorization, networkPlan: prepareSocksHealth, network: verifySocksHealth, version: imageClientVersion, snapshot: saveUpdateSnapshot, pause: ms => new Promise(resolve => setTimeout(resolve, ms)), ...supplied };
@@ -95,10 +96,17 @@ export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, 
     await record(baselineCheck);
     const baseline = baselineCheck.findings;
     const seen = new Set([previousDigest]);
+    const refused = await (supplied.rollbacks ?? rolledBackImages)(run.projectId, target.id, previousDeployment.id);
+    let excluded = false;
     let selected: { image: ResolvedImage; version: string; check: ReturnType<typeof imageSecurityCheck> } | undefined;
     for await (const image of dependencies.candidates(oldRuntime.version)) {
       if (seen.has(image.digest) || seen.has(image.indexDigest)) continue;
       seen.add(image.digest);
+      if (refused.has(image.digest) || refused.has(image.indexDigest)) {
+        excluded = true;
+        result.warnings.push(`Image Tailscale ${image.version ?? ""} (${image.digest.slice(0, 19)}…) écartée. Son installation a nécessité un retour à l’image actuellement active.`);
+        continue;
+      }
       const check = imageSecurityCheck("candidate", image.reference, await dependencies.scan(image.reference), baseline);
       if (!imageImprovesSecurity(check, baseline)) {
         await record(check);
@@ -122,6 +130,14 @@ export async function executeRailwayImage(run: UpdateRun, target: UpdateTarget, 
     }
     if (!selected) {
       await assertStillCurrent();
+      if (excluded) {
+        const message = "Retour à l’image précédente confirmé. Aucune autre image admissible. Vérifier la cause du retour avant de réessayer cette version sur Railway.";
+        if (run.purpose !== "assessment") throw new ApiError(message, 409);
+        result.preflightOnly = true;
+        result.stage = "completed";
+        result.message = message;
+        return;
+      }
       result.imageUpdate = { channel: tailscaleChannel, previous, candidate: previous, digest: previousDigest, remainingFindings: baseline.length, state: "ephemeral-socks", noChange: true };
       if (run.purpose === "assessment") finishAssessment(result, []);
       result.stage = "completed";
