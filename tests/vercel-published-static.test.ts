@@ -53,6 +53,22 @@ test("seuls les octets livrés et reconnus sont envoyés à OSV", async () => {
   }
 });
 
+test("les références locales sont résolues depuis la base HTML et comparées aux fichiers vérifiés", async () => {
+  const io = fixture();
+  const page = '<base href="/js/"><script src="ok.js"></script><script src="absent.js"></script>';
+  const files = [{path:"index.html", content:page}, {path:"js/ok.js", content:"foo()"}];
+  const result = await scanPublishedStaticSite(target,deploymentId,host,{ ...io,
+    read: async () => ({files, limitations:[]}),
+    file: async url => Buffer.from(url.pathname.endsWith(".js") ? "foo()" : page),
+  });
+  const evidence = result.securityCoverage!.staticSite!;
+  assert.equal(evidence.verifiedFiles?.length, 2);
+  assert.equal(evidence.localReferences, 1);
+  assert.equal(evidence.verifiedFiles?.[0].sha256, createHash("sha256").update(page).digest("hex"));
+  assert.match(evidence.resourceWarnings[0], /locale/);
+  assert.equal(result.coverage, "partial");
+});
+
 test("une promotion concurrente ou un fichier de production différent invalide le relevé", async () => {
   const io = fixture();
   let aliases = 0;

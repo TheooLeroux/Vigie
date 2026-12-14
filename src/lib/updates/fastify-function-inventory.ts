@@ -8,6 +8,7 @@ import type { FunctionPackages } from "./vercel-function-packages";
 
 export const cabinesProject = "prj_YbMASJYXWoUpOFtd1QiR8Ris1PuM";
 export const cabinesHost = "lescabines-api.vercel.app";
+export const cabinesHealthUrl = "https://" + cabinesHost + "/sante";
 const count = z.number().int().min(0).max(100_000);
 const pkg = z.object({ name: z.string().regex(/^(?:@[\w.-]+\/)?[\w.-]+$/).max(214), version: z.string().max(128).refine(v => valid(v) === v) });
 const list = z.array(pkg).max(2000);
@@ -56,7 +57,7 @@ export async function publishedFastifyInventory(deployment: string, get: (path: 
     if (alias.projectId !== cabinesProject || alias.deploymentId !== deployment) throw new ApiError("Le domaine Fastify a changé de déploiement.");
   };
   await verifyAlias();
-  const response = await fetch("https://" + cabinesHost + "/sante", { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(12_000) });
+  const response = await fetch(cabinesHealthUrl, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(12_000) });
   const health = response.ok && await boundedSourceJson(response, 4096);
   if (health?.statut !== "ok" || health?.service !== "api-lescabines") throw new ApiError("Santé de la fonction Fastify non vérifiée.");
   const events = await get("/v3/deployments/" + deployment + "/events?direction=forward&limit=1000&builds=1");

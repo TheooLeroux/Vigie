@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import { scanCurrentNode } from "../src/lib/updates/node-monitor";
+import { latestPackageVersion } from "../src/lib/updates/versions";
 import { healthUpdates } from "./project-health-fixture";
 import { repositoryAllowed } from "../src/lib/updates/github";
 
@@ -39,6 +40,12 @@ test("Sonde Node : analyse en lecture seule du commit déployé, sans exécuter 
     { name: "library", version: "1.0.0" }, { name: "transitive", version: "1.1.0" }, { name: "transitive", version: "2.0.0" },
   ]);
   assert.equal(calls.length, 3); assert.equal(scanned.length, 1);
+  const railway = await scanCurrentNode({ ...target, provider: "railway" }, commit, dependencies);
+  assert.deepEqual(railway.securityCoverage.lockVersions, result.securityCoverage.lockVersions);
+  const deprecated = await scanCurrentNode(target, commit, { ...dependencies,
+    latest: name => latestPackageVersion(name, async () => Response.json({name,version:"2.0.0",deprecated:"obsolete"})) });
+  assert.deepEqual(deprecated.updates, []);
+  assert.match(deprecated.warnings.at(-1)!, /2\.0\.0 déclarée obsolète/);
   assert.equal(result.checks[0].findings[0].scope, "backend");
   assert.match(result.updates[0], /1.0.0 → 2.0.0/);
   await assert.rejects(access(folder), "les sources temporaires sont supprimées");

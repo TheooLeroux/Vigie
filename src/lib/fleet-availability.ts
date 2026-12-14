@@ -8,6 +8,7 @@ import { readProjectRoutings } from "./production-routing";
 import { railwayTrackingState } from "./railway";
 import type { Environment, Project, Service } from "./types";
 import { mapConcurrent } from "./updates/planning";
+import { cabinesHealthUrl, cabinesHost } from "./updates/fastify-function-inventory";
 import { vercelState } from "./vercel";
 
 export type AvailabilityState = "available" | "unavailable" | "protected" | "rate-limited" | "redirect" | "unknown";
@@ -40,6 +41,9 @@ export function monitoredPublicUrl(value: string) {
   if (!parsed) return null;
   parsed.search = "";
   parsed.hash = "";
+  // The Fastify API exposes no homepage. Use its declared readiness route
+  // for the project and provider aliases without changing navigation links.
+  if (parsed.hostname === cabinesHost && parsed.pathname === "/") return cabinesHealthUrl;
   return parsed.href;
 }
 

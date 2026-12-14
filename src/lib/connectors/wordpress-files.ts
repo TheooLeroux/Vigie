@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { createHash } from "node:crypto";
 import type { SiteInventory, WordPressComponent } from "../types";
 import type { cpanelReadClient } from "./cpanel-read";
 import { catalogUpdate, unknownUpdate } from "./wordpress-catalog";
@@ -38,6 +39,38 @@ export function componentFromHeader(
     updateOrigin: wordPressUpdateOrigin(readHeader(source, "Update URI"), file.includes("/") ? file.split("/")[0] : file.replace(/\.php$/, ""), kind),
     ...unknownUpdate(),
   };
+}
+// A custom component can legitimately omit its version. Preserve that fact
+// and fingerprint only the public metadata file, never the whole site.
+export async function collectMissingMetadata(client: Pick<ReturnType<typeof cpanelReadClient>, "read" | "list">, root: string, snapshot: SiteInventory) {
+  const directories = new Map<string, Awaited<ReturnType<typeof client.list>>>();
+  let remaining = 20;
+  for (const kind of ["plugins", "themes"] as const) {
+    for (const item of snapshot[kind]) {
+      if (item.version || remaining <= 0) continue;
+      const path = item.file;
+      if (kind === "themes" ? !/^[\w-][\w.-]*\/style\.css$/.test(path) :
+          !/^(?:[\w-][\w.-]*\/)?[\w-][\w.-]*\.php$/.test(path)) continue;
+      const file = posix.basename(path);
+      if (file === "wp-config.php" || file === "vigie-observer.php") continue;
+      const base = posix.join(root, "wp-content", kind === "plugins" && item.mustUse ? "mu-plugins" : kind);
+      const dir = posix.join(base, posix.dirname(path));
+      remaining--;
+      try {
+        if (dir !== base && !directories.has(dir)) {
+          if (!directories.has(base)) directories.set(base, await client.list(base));
+          if (!directories.get(base)?.some(f => f.file === posix.basename(dir) && f.type === "dir")) continue;
+        }
+        if (!directories.has(dir)) directories.set(dir, await client.list(dir));
+        if (!directories.get(dir)?.some(f => f.file === file && f.type === "file" && f.size > 0 && f.size <= 1_000_000)) continue;
+        const content = await client.read(dir, file);
+        if (!content || Buffer.byteLength(content) > 1_000_000) continue;
+        const version = readHeader(content, "Version");
+        if (version && /^[0-9][\w.+-]{0,79}$/.test(version)) item.version = version;
+        item.metadataSha256 = createHash("sha256").update(content).digest("hex");
+      } catch { /* Leave the component visibly unidentified if cPanel is unavailable. */ }
+    }
+  }
 }
 export async function collectWordPressFiles(
   client: ReturnType<typeof cpanelReadClient>,

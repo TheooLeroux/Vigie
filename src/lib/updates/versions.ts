@@ -5,6 +5,9 @@ import { mapConcurrent, planningCatalog } from "./planning";
 import { packageIdentity, type PackageIdentity } from "./advisories";
 
 export class CompatibilitySelectionError extends ApiError {}
+export class DeprecatedLatest extends ApiError {
+  constructor(readonly version: string) { super("Dernière version stable non vérifiable."); }
+}
 
 // Some published peers list a dist-tag alongside stable semver alternatives.
 // Only numeric alternatives can prove compatibility for a stable candidate.
@@ -93,7 +96,8 @@ export async function packageCatalog(name: string, transport: typeof fetch = fet
 export async function latestPackageVersion(name: string, transport: typeof fetch = fetch) {
   if (!/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name)) throw new ApiError("Nom de paquet invalide.");
   const data = await metadata(name, transport);
-  if (!stableVersion(data.version) || data.deprecated) throw new ApiError("Dernière version stable non vérifiable.");
+  if (!stableVersion(data.version)) throw new ApiError("Dernière version stable non vérifiable.");
+  if (data.deprecated) throw new DeprecatedLatest(data.version);
   return data.version as string;
 }
 
