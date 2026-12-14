@@ -20,7 +20,7 @@ import { saveRailwayConnection, applyRailwaySnapshot, linkRailwayProject } from 
 import { updateTargets } from "../src/lib/updates/targets";
 import { configureUpdateSource, startProjectUpdate } from "../src/lib/updates/service";
 import { executeUpdate } from "../src/lib/updates/executor";
-import { readUpdateRun } from "../src/lib/updates/storage";
+import { readUpdateRun, rolledBackImages } from "../src/lib/updates/storage";
 import { ApiError } from "../src/lib/http";
 
 const oldDigest = "sha256:" + "a".repeat(64), newDigest = "sha256:" + "b".repeat(64);
@@ -40,6 +40,7 @@ function harness(options: { candidateFindings?: SecurityFinding[]; afterFindings
   const run: UpdateRun = { id: randomUUID(), projectId: target.projectId, stage: "checking", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), actor: { name: "QA", email: "qa@example.test" }, targets: [selected], results: [], message: "" };
   const result: UpdateResult = { targetId: target.id, name: target.name, stage: "checking", message: "", warnings: [] };
   const dependencies = {
+    rollbacks: async (_projectId: string, _targetId: string, _activeId: string) => new Set<string>(),
     request: async (_target: UpdateTarget, query: string, args: any) => {
       if (query.includes("query ImageConfiguration")) { reads++; if (options.changedBefore && reads === 2 || options.changedAfter && deployed > 0) variables.TS_HOSTNAME = "manually-changed"; return structuredClone(state); }
       if (query.includes("query ImageVariables")) return { variables: { ...variables } };
@@ -66,6 +67,39 @@ function harness(options: { candidateFindings?: SecurityFinding[]; afterFindings
   const execute = () => executeRailwayImage(run, selected, result, async () => {}, dependencies);
   return { state, variables, selected, run, result, writes, scans, probes, snapshots, dependencies, execute };
 }
+
+test("Une image retirée après publication reste exclue tant que le déploiement de récupération est actif", async () => {
+  for (const assessment of [true, false]) {
+    const h = harness();
+    if (assessment) h.run.purpose = "assessment";
+    h.dependencies.rollbacks = async (project, service, active) => {
+      assert.deepEqual([project, service, active], [target.projectId, target.id, oldDeployment]);
+      return new Set([newDigest]);
+    };
+    if (assessment) {
+      await h.execute();
+      assert.ok(h.result.preflightOnly);
+      assert.equal(h.result.assessment, undefined);
+      assert.equal(assessmentResultIsSafe(h.result), false);
+    } else await assert.rejects(h.execute(), /Retour à l’image/);
+    assert.equal(h.writes.length + h.snapshots.length, 0);
+    assert.match(h.result.warnings.join(" "), /écartée/);
+  }
+});
+
+test("Une autre empreinte stable reste examinée après un retour arrière", async () => {
+  const h = harness(), initial = h.dependencies.candidates, digest = "sha256:" + "f".repeat(64);
+  h.run.purpose = "assessment";
+  h.dependencies.rollbacks = async () => new Set([newDigest]);
+  h.dependencies.candidates = async function* () {
+    yield* initial();
+    yield { channel: "docker.io/tailscale/tailscale:stable", reference: oldReference.replace(oldDigest, digest),
+      digest, indexDigest: "sha256:" + "e".repeat(64) };
+  };
+  await h.execute();
+  assert.equal(h.result.imageUpdate?.digest, digest);
+  assert.equal(h.writes.length, 0);
+});
 
 test("Images : seuls le dépôt officiel et le profil Railway disposent du parcours automatique", () => {
   for (const image of ["tailscale/tailscale", "tailscale/tailscale:stable", newReference, "docker.io/tailscale/tailscale:v1.104.4"]) assert.equal(tailscaleImage(image), true);
@@ -298,6 +332,9 @@ test("Intégration : image sans Git/URL/ZIP sélectionnée et verrouillée indé
   const failed = await startProjectUpdate({ projectId: project.id }, async () => {}), recovery = harness({ networkFailure: true }); let refreshes = 0;
   await executeUpdate(failed.id, undefined, async targets => { refreshes++; assert.equal(targets[0].id, image.id); }, (run, selected, result, progress) => executeRailwayImage(run, selected, result, progress, recovery.dependencies));
   assert.equal((await readUpdateRun(failed.id))?.stage, "attention"); assert.equal(refreshes, 1, "rafraîchir aussi l’inventaire après une récupération, sans faux succès");
+  assert.deepEqual(await rolledBackImages(project.id, image.id, rollbackDeployment), new Set([newDigest]));
+  assert.equal((await rolledBackImages(project.id, image.id, oldDeployment)).size, 0);
+  assert.equal((await rolledBackImages(project.id, "other", rollbackDeployment)).size, 0);
 });
 
 test("Railway : Caddy reste qualifié après un échec npm du dépôt, sauf publication incertaine", async () => {

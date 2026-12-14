@@ -56,6 +56,24 @@ export async function writeUpdateRun(run: UpdateRun) {
   run.updatedAt = new Date().toISOString();
   await (await updateStorage()).prepare("UPDATE update_runs SET stage=?,data=? WHERE id=?").run(run.stage, JSON.stringify(run), run.id);
 }
+// A confirmed rollback stays relevant while that recovery deployment is active,
+// even if more recent runs have pushed it out of the dashboard history.
+export async function rolledBackImages(projectId: string, targetId: string, activeId: string) {
+  const rows = await (await updateStorage()).prepare(
+    "SELECT data FROM update_runs WHERE project_id=? AND data LIKE ? AND data LIKE ?"
+  ).all(projectId, '%"rollbackDeploymentId"%', `%${activeId}%`) as { data: string }[];
+  const blocked = new Set<string>();
+  for (const row of rows) {
+    const run = JSON.parse(row.data) as UpdateRun;
+    if (run.purpose === "assessment") continue;
+    for (const result of run.results) {
+      const image = result.imageUpdate;
+      if (result.targetId === targetId && image?.rollbackDeploymentId === activeId) blocked.add(image.digest);
+    }
+  }
+  return blocked;
+}
+
 export async function nodeRunsWithReceipts(projectId: string, hashes: string[]) {
   const rows = await (await updateStorage()).prepare("SELECT data FROM update_runs WHERE project_id=? AND stage IN ('completed','failed','attention') AND data LIKE ? AND data LIKE ? AND data LIKE ? ORDER BY json_extract(data,'$.updatedAt') DESC LIMIT 10").all(projectId, ...hashes.map(hash => `%${hash}%`)) as { data: string }[];
   return rows.flatMap(row => { try { return [JSON.parse(row.data) as UpdateRun]; } catch { return []; } });
