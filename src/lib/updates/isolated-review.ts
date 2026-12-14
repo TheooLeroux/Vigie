@@ -5,11 +5,23 @@ import { valid, gt, satisfies, major } from "semver";
 import { z } from "zod";
 import { githubUpdateToken, repositoryAllowed } from "./github";
 import { runCommand } from "./process";
+import { readRailwayInstance } from "./providers";
 import { repairReasons } from "./project-repair";
 import type { UpdateResult, UpdateTarget } from "./types";
 
 export type Trial = NonNullable<NonNullable<UpdateResult["review"]>["trials"]>[number];
 type Profile = { git: boolean; member: string; custom: boolean; node: string; pnpm: boolean };
+
+// Keep offers separate from a solver decision. These inputs are used only for disposable tests.
+export function directOffers(service: string, updates: readonly string[], versions: Record<string,string>) {
+  const prefix = service+" · ";
+  return updates.flatMap(offer=>{
+    if (!offer.startsWith(prefix)) return [];
+    const match = /^((?:@[\w.-]+\/)?[a-z0-9][\w.-]*) (\S+) → (\S+) : version stable disponible/.exec(offer.slice(prefix.length));
+    if (!match || match[1]==="@types/node" || versions[match[1]]!==match[2] || !valid(match[3])) return [];
+    return [match[1]+" · "+match[2]+" → "+match[3]];
+  });
+}
 const steps = z.enum(["syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
 const report = z.object({ passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
   reason: z.enum(["network","environment","timeout","module","hosting","typescript","exit"]).optional() });
@@ -19,11 +31,13 @@ const reasons = { network:"accès réseau requis en environnement isolé", envir
 const labels = { git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
   build:"compilation", "build:vercel":"build:vercel", "vercel-build":"vercel-build", typecheck:"types", "type-check":"types" };
 
-export function trialReport(scope: string, raw: string, expected: string): Trial {
+export function trialReport(scope: string, raw: string, expected: string, engine?: unknown): Trial {
   const r = report.parse(JSON.parse(raw));
   if (!satisfies(r.node, expected)) throw new Error("Runtime inattendu");
   const done = r.passed.map(s => labels[s]).join(", ");
   const prefix = "Node " + r.node + (done ? " · " + done + " validés. " : ". ");
+  if (engine !== undefined && (typeof engine!=="string" || !satisfies(r.node,engine)))
+    return {scope,status:"blocked",message:prefix+"Moteur Node en dehors de la contrainte du manifeste."};
   if (r.step || r.reason) return { scope, status: r.reason === "typescript" || r.reason === "exit" ? "blocked" : "incomplete",
     message: prefix + labels[r.step || "setup"] + " · " + reasons[r.reason || "exit"] + "." };
   const tested = r.passed.some(s => ["test","build","build:vercel","vercel-build"].includes(s));
@@ -78,7 +92,8 @@ async function install(prepared: string, profile: Profile, update: boolean, work
   const npm = "npm ci --ignore-scripts --no-audit --no-fund --include=dev";
   const refresh = "npm install --package-lock-only --ignore-scripts --no-audit --no-fund --strict-peer-deps";
   const command = profile.pnpm
-    ? "npx --yes --ignore-scripts --package=pnpm@10 -- pnpm install --ignore-scripts --frozen-lockfile"
+    ? "npx --yes --ignore-scripts --package=pnpm@10 -- pnpm install --ignore-scripts " +
+      (update ? "--no-frozen-lockfile --strict-peer-dependencies" : "--frozen-lockfile")
     : (workspace ? "npm update --workspace=" + profile.member + " --package-lock-only --ignore-scripts --no-audit --no-fund && " :
        update ? refresh + " && " : "") + npm;
   await runCommand("docker", [...hardening,"--user="+process.getuid!()+":"+process.getgid!(),"-w","/prepared",
@@ -99,15 +114,37 @@ export function publicLock(raw: string) {
   } catch { return false; }
 }
 
-export async function isolatedReviews(target: UpdateTarget, commit: string, branch: string | undefined, changes: string[]) {
+export function railwayActivity(raw: unknown, deployment: string, scheduled: boolean, now = Date.now()): Trial {
+  const scope = scheduled ? "Planification Railway" : "Processus Railway";
+  const instance = z.object({activeDeployments:z.array(z.object({id:z.string(),status:z.string(),
+    instances:z.array(z.object({status:z.string()}))})),cronSchedule:z.string().nullable(),nextCronRunAt:z.string().nullable()}).safeParse(raw);
+  const service = instance.data, active = service?.activeDeployments[0];
+  if (!service || !active || service.activeDeployments.length!==1 || active.id!==deployment || active.status!=="SUCCESS" ||
+      scheduled!==!!service.cronSchedule || !active.instances.length)
+    return {scope,status:"incomplete",message:"État du déploiement à reconfirmer."};
+  if (!scheduled) return active.instances.every(i=>i.status==="RUNNING")
+    ? {scope,status:"passed",message:"Toutes les instances du déploiement attendu sont en cours d’exécution."}
+    : {scope,status:"blocked",message:"Une instance du service permanent ne fonctionne pas."};
+  const next=Date.parse(service.nextCronRunAt||"");
+  if (!(next>now) || !active.instances.every(i=>["EXITED","RUNNING"].includes(i.status)))
+    return {scope,status:"incomplete",message:"Prochaine exécution ou état de la tâche à vérifier."};
+  return {scope,status:"passed",message:"Prochaine exécution confirmée le "+new Date(next).toLocaleString("fr-FR",{timeZone:"Europe/Paris"})+
+    " (Paris). "+(active.instances.some(i=>i.status==="RUNNING")?"Traitement en cours.":"Tâche au repos.")+" Le résultat métier reste à vérifier."};
+}
+
+export async function isolatedReviews(target: UpdateTarget, commit: string, deployment: string, branch: string | undefined, changes: string[]) {
   const kind = trialKind(target), trials: Trial[] = [];
   if (!kind) return trials;
   const repo = target.repository;
   const unavailable = (message: string): Trial => ({scope:"Essai isolé",status:"incomplete",message});
+  if (target.provider==="railway") {
+    try { trials.push(railwayActivity((await readRailwayInstance(target)).serviceInstance,deployment,kind==="schedule")); }
+    catch { trials.push(unavailable("État des processus Railway à confirmer.")); }
+  }
   if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[a-f0-9]{40}$/.test(commit) ||
       !(repositoryAllowed(repo) || process.env.VIGIE_DEPENDENCY_READ_REPOSITORIES?.split(/[,\s]+/).includes(repo)) ||
       !githubUpdateToken(repo) || target.root && !/^[\w-]+(?:\/[\w-]+)*$/.test(target.root))
-    return [unavailable("Lecture de la révision déployée non autorisée ou non confirmée.")];
+    return [...trials,unavailable("Lecture de la révision déployée non autorisée ou non confirmée.")];
   const work = await mkdtemp(join(tmpdir(),"vigie-review-"));
   let stage = "Téléchargement de la révision";
   try {
@@ -122,7 +159,13 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, bran
     const manifest = await readFile(join(root,"package.json"),"utf8").catch(()=>undefined);
     const dockerfile = await readFile(join(root,"Dockerfile"),"utf8").catch(()=>"");
     const base = /^FROM\s+(?:docker\.io\/library\/)?node:(20|22|24|26)\b/im.exec(dockerfile)?.[1];
-    const node = /^(20|22|24|26)\.x$/.exec(branch || "")?.[1] || base || (target.provider === "railway" ? "24" : "");
+    const active = /^(20|22|24|26)\.x$/.exec(branch || "")?.[1] || base;
+    const engine = manifest && JSON.parse(manifest).engines?.node;
+    const exact = typeof engine==="string" && /^(20|22|24|26)\.\d{1,3}\.\d{1,3}$/.test(engine) && valid(engine) ? engine : undefined;
+    const node = exact || active || (target.provider === "railway" ? "24" : "");
+    if (exact) trials.push({scope:"Version de Node",status:"incomplete",message:"Le manifeste impose Node "+exact+
+      (active ? ". Branche observée ou déclarée dans la construction · "+active+".x." : ".")+
+      " L’essai local vise cette version précise. L’hébergeur doit encore la confirmer."});
     const pnpm = files.includes([target.root,"pnpm-lock.yaml"].filter(Boolean).join("/"));
     const profile = { git, custom, node, member, pnpm };
     if (!node || git && (!member || target.sharedLock?.commit !== commit || target.sharedLock.member !== member))
@@ -141,7 +184,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, bran
     if (manifests.length > 80 || git && !manifests.includes(member+"/package.json")) return [unavailable("Périmètre du workspace non vérifié.")];
     let last = -1;
     for (const mode of ["baseline","full","compatible"]) {
-      if (mode !== "baseline" && (!manifest || pnpm || git || !changes.length)) break;
+      if (mode !== "baseline" && (!manifest || git || !changes.length)) break;
       const prepared = join(work,mode);
       await mkdir(prepared);
       const args = offlineArguments(source,prepared,profile);
@@ -170,7 +213,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, bran
         catch { trials.push({scope,status:"incomplete",message:"Installation isolée du verrou non confirmée. Scripts d’installation désactivés."}); continue; }
       }
       stage = "Exécution sans réseau";
-      const outcome = trialReport(scope,await runCommand("docker",args,{timeout:660_000}),node);
+      const outcome = trialReport(scope,await runCommand("docker",args,{timeout:660_000}),node,engine || undefined);
       trials.push(outcome);
       if (chosen.length && outcome.status === "passed") {
         outcome.message += " Versions testées dans la copie temporaire · " + chosen.join(", ") + ".";

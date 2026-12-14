@@ -12,6 +12,7 @@ import { assertPlatformBackupLink } from "./check-platform-backup-link";
 import { captureDatabase } from "./platform-backup";
 import { bilanRailway as link } from "./platform-backup-targets";
 import { platformBackupInventory } from "./platform-backup-inventory";
+import { backupSecondary } from "./backup-secondary-postgres";
 
 const ids = {
   frontend: "e885823c-d1d0-4dce-80d4-246eeb3e293b",
@@ -77,6 +78,14 @@ async function main() {
     row.provider === link.provider && row.projectId === link.projectId && row.remoteId === link.remoteId && !blocked && !outOfScope);
   if (matches.length !== 1) throw new Error("Rattachement Vigie ambigu.");
   const target = { provider: link.provider, connectionId: matches[0].row.connectionId };
+  // The secondary volume has its own slot. A failure must never prevent collection of the linked application.
+  let failure: unknown;
+  try { await primary(target, known, args); } catch (error) { failure = error; }
+  await backupSecondary(target.connectionId, known, args[0]);
+  if (failure) throw failure;
+}
+
+async function primary(target: {provider:"railway";connectionId:string}, known:string, args:string[]) {
   const initial = await inventory(target.connectionId);
   if (args[0] === "--plan") {
     console.log("Production vérifiée : frontend, backend et base liée " + initial.database.name + ".");

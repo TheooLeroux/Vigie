@@ -16,6 +16,11 @@ def pack(folder, destination):
             "backend": {"app/build/bin/server.js", "app/package.json", "app/build/package.json"},
         }
         other_files = ["database.dump"]
+    elif manifest["format"] == "vigie.bilan-secondary" and manifest["version"] == 1:
+        requirements = {}
+        other_files = [dump["file"] for dump in manifest["database"]["dumps"]]
+        if not 1 <= len(other_files) <= 10 or other_files != [f"database-{i}.dump" for i in range(len(other_files))]:
+            raise ValueError("Invalid secondary database dumps")
     elif manifest["format"] == "vigie.francofil-railway" and manifest["version"] == 2:
         requirements = {
             "web": {"app/package.json", "app/apps/web/.output/server/index.mjs", "app/apps/web/.output/public/manifest.webmanifest",
