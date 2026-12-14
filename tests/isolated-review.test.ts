@@ -87,7 +87,9 @@ test("Chaque export PostgreSQL est limité au service et à l’environnement sa
   assert.match(after.jobs.plan.if,/head_repository.full_name == github.repository/);
   assert.match(after.jobs.plan.if,/head_branch == github.event.repository.default_branch/);
   assert.equal(after.jobs.restore.uses,"./.github/workflows/vigie-recovery-trial.yml");
-  assert.equal(after.jobs.restore.secrets,undefined);
+  assert.equal(after.jobs.restore.secrets,"inherit");
+  assert.match(workflow.jobs.check.environment,/vigie-backups.*vigie-nes-backups/);
+  assert.match(workflow.jobs.check.if,/github.event.repository.default_branch/);
 });
 test("Une archive Git locale contient bien le verrou candidat et ne touche pas aux sources",{skip:process.platform==="win32"},()=>{
   const base=mkdtempSync(join(tmpdir(),"review-test-"));
