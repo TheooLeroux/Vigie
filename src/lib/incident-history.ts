@@ -98,6 +98,10 @@ function guidance(item: Activity) {
     return ["Service externe", "Vérifier la prochaine collecte et le délai demandé par le serveur."];
   if (/command_failed|process_limit|agent WordPress|sauvegarde WordPress/i.test(reason))
     return ["Agent WordPress", "Contrôler la tâche PHP, les ressources et les journaux de l’agent avant une nouvelle installation."];
+  if (/Tailscale · (connexion|état|instance|version du client|identité|le service)/i.test(reason))
+    return ["Sonde Railway", "Vérifier la connexion et la version du client Tailscale sur le déploiement actif avant de réessayer."];
+  if (/aucun parent stable compatible|aucune version parente|aucune version admissible|aucun ensemble de versions stables/i.test(reason))
+    return ["Dépendances", "Examiner la dépendance parente et les contraintes de version avant un nouvel essai."];
   if (/Tailscale|registre|Docker|Image · HTTP 403/i.test(reason))
     return ["Accès externe", "Vérifier l’étape refusée depuis le serveur de bilan. Conserver la version active."];
   if (/déploiement a changé|périmé|a expiré|observation .*expirée/i.test(reason))

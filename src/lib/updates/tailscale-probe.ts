@@ -34,9 +34,25 @@ export function parseTailscaleProbe(output: string, nonce: string, target: Updat
   if (lines[0] !== `VIGIE:${nonce}` || lines[1] !== deployment || lines[2] !== target.remoteId || lines[3] !== target.environmentId) throw new ApiError("La sonde Tailscale ne correspond pas au déploiement attendu.", 422);
   if (lines[4] !== "x86_64") throw new ApiError("La plateforme du proxy Tailscale doit être qualifiée avant sa maintenance.", 422);
   let raw: unknown; try { raw = JSON.parse(lines.slice(5).join("\n")); } catch { throw new ApiError("État Tailscale non vérifiable.", 422); }
-  const schema = z.object({ Version: z.string().max(200), BackendState: z.literal("Running"), Self: z.object({ ID: z.string().min(1).max(150), Online: z.literal(true), TailscaleIPs: z.array(z.string().max(100)).min(1).max(10) }), Peer: z.record(z.string(), z.object({ Online: z.boolean(), TailscaleIPs: z.array(z.string().max(100)).max(10) })).optional() });
-  const parsed = schema.safeParse(raw), version = parsed.success && parsed.data.Version.match(/^\d+\.\d+\.\d+(?=-|$)/)?.[0];
-  if (!parsed.success || !version) throw new ApiError(tailscaleNotConnected + " ou sa version n’est pas attestée.", 422);
+  // Keep the same proof requirements, but distinguish a disconnected client
+  // from a malformed attestation. Never echo device, peer or raw status data.
+  const status = z.object({ BackendState: z.string() }).safeParse(raw);
+  if (!status.success) throw new ApiError("Tailscale · état du client non vérifiable.", 422);
+  if (status.data.BackendState !== "Running") throw new ApiError(tailscaleNotConnected + " · service non démarré.", 422);
+  const local = z.object({ Self: z.object({ Online: z.boolean() }) }).safeParse(raw);
+  if (!local.success) throw new ApiError("Tailscale · état de connexion non vérifiable.", 422);
+  if (!local.data.Self.Online) throw new ApiError(tailscaleNotConnected + " · instance hors ligne.", 422);
+  const binary = z.object({ Version: z.string().max(200) }).safeParse(raw);
+  const version = binary.success && binary.data.Version.match(/^\d+\.\d+\.\d+(?=-|$)/)?.[0];
+  if (!version) throw new ApiError("Tailscale · version du client non attestée.", 422);
+  const addresses = z.array(z.string().max(100)).max(10);
+  const parsed = z.object({
+    Self: z.object({ ID: z.string().min(1).max(150), TailscaleIPs: addresses.min(1) }),
+    Peer: z.record(z.string(), z.object({ Online: z.boolean(), TailscaleIPs: addresses })).optional(),
+  }).safeParse(raw);
+  if (!parsed.success) throw new ApiError(parsed.error.issues.some(i => i.path[0] === "Self")
+    ? "Tailscale · identité ou adresses du client non vérifiables."
+    : "Tailscale · état des pairs non vérifiable.", 422);
   return { version, device: parsed.data.Self.ID, addresses: parsed.data.Self.TailscaleIPs, onlinePeers: [...new Set(Object.values(parsed.data.Peer || {}).filter(peer => peer.Online).flatMap(peer => peer.TailscaleIPs).filter(tailnetIPv4))].sort() };
 }
 export async function readTailscale(target: UpdateTarget, deployment: string, port: number, peer?: string): Promise<TailscaleProof> {

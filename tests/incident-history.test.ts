@@ -9,6 +9,7 @@ import { updateStorage } from "../src/lib/updates/storage";
 import { deferRepeatedAssessment } from "../src/lib/updates/assessment-retry";
 import { healthUpdates } from "./project-health-fixture";
 import type { UpdateRun } from "../src/lib/updates/types";
+import { parseTailscaleProbe, tailscaleProbePending } from "../src/lib/updates/tailscale-probe";
 import { resolveTailscaleCandidates } from "../src/lib/updates/image-registry";
 import { verifyDuringDeployment } from "../src/lib/updates/installed-retry";
 import { WordPressOperationError } from "../src/lib/updates/wordpress-agent";
@@ -180,6 +181,37 @@ test("Une seule reprise de la preuve Vercel, aucune après une erreur de signatu
     await assert.rejects(verifyDuringDeployment(async()=>{calls++;throw new ApiError("refus",status)},async()=>{}));
     assert.equal(calls,status<409?1:2);
   }
+});
+
+test("La sonde distingue le client hors ligne, sa version, son identité et ses pairs sans exposer la réponse", () => {
+  const target=healthUpdates().runs[0].targets[0];
+  const nonce=randomUUID(), header=[`VIGIE:${nonce}`,"deploy",target.remoteId,target.environmentId,"x86_64"].join("\n")+"\n";
+  const self={Online:true,ID:"secret-test",TailscaleIPs:["100.64.1.1"]};
+  const payload={BackendState:"Running",Version:"1.106.4",Self:self};
+  const probe=(change:object)=>parseTailscaleProbe(header+JSON.stringify({...payload,...change}),nonce,target,"deploy");
+  for (const [change,expect,pending] of [
+    [{BackendState:"Starting"},/service non démarré/,true],
+    [{Self:{...self,Online:false}},/hors ligne/,true],
+    [{Version:"secret-test"},/version du client/,false],
+    [{Self:{...self,ID:""}},/identité ou adresses/,false],
+    [{Peer:{"secret-test":{Online:true}}},/état des pairs/,false],
+  ] as const) {
+    assert.throws(()=>probe(change),(error:Error)=>{
+      assert.match(error.message,expect);
+      assert.doesNotMatch(error.message,/secret-test/);
+      assert.equal(tailscaleProbePending(error),pending);
+      return true;
+    });
+  }
+});
+
+test("Le bilan mixte de NES App distingue la sonde et les dépendances sans divulguer les journaux",async()=>{
+  const {read,add}=await fixture();
+  await add(1,"updates.assessment_failed","Le client Tailscale n’est pas connecté ou sa version n’est pas attestée. Backend : secret-test. Aucun parent stable compatible avec toutes ces alertes trouvé.");
+  const page=await read();
+  assert.match(page.items[0].detail,/Tailscale.*Dépendances/);
+  assert.equal(page.items[0].incident?.origin,"Sonde Railway");
+  assert.doesNotMatch(JSON.stringify(page),/secret-test/);
 });
 
 test("Les trois HTTP 403 Tailscale sont différenciés, sans fuite de jeton ni répétition",async()=>{
