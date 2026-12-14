@@ -11,6 +11,7 @@ import { vercelConnectionRequest } from "../src/lib/updates/providers";
 import { runCommand } from "../src/lib/updates/process";
 import { assertPlatformBackupLink } from "./check-platform-backup-link";
 import { platformBackupInventory } from "./platform-backup-inventory";
+import { backupDiagnostic } from "./platform-backup";
 import { hostedFiles, MissingAccess, postgresComponent, readProductionVariable, supabaseCliStorageKey, supabaseSqlExport, type Variable } from "./vercel-component-data";
 import { blobObjects, planSupabaseObjects } from "./vercel-component-objects";
 import { filesOnlyProjects } from "./vercel-backup-scope";
@@ -86,7 +87,7 @@ async function main() {
           }
         } catch (e) {
           if (e instanceof MissingAccess) record(part,e.message);
-          else { failed++; record(part,"Échec technique"); if (!process.env.GITHUB_ACTIONS) console.error(e instanceof Error ? e.message : "Erreur"); }
+          else { failed++; record(part, backupDiagnostic(e)); }
         }
       };
       let listing: unknown;
