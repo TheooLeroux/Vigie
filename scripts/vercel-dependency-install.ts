@@ -435,8 +435,16 @@ async function run() {
   } else if (process.env.VIGIE_NPM_BASELINE) {
     const baseline: HostedNpmPlan = JSON.parse(process.env.VIGIE_NPM_BASELINE);
     state.baseline = baseline;
+    // The receipt flattens dependency sections. Re-establish the lock evidence
+    // before retaining an existing type declaration outside the runtime line.
+    const types = "@types/node";
+    const verifiedTypes = state.verifiedNodeTypesTarball && nodeTypes.version === lockedVersions[types] &&
+      ![manifest.peerDependencies, manifest.optionalDependencies].some(section => Object.hasOwn(section || {}, types)) &&
+      [manifest.dependencies, manifest.devDependencies].some(section => Object.hasOwn(section || {}, types)) &&
+      [manifest.dependencies, manifest.devDependencies].every(section => !section?.[types] || satisfies(nodeTypes.version, section[types]))
+        ? nodeTypes.version : undefined;
     const result = await proposeObservedNpm(baseline.versions, process.versions.node,
-      baseline.productionId, join(tmpdir(), "vigie-npm-proposals.sqlite"));
+      baseline.productionId, join(tmpdir(), "vigie-npm-proposals.sqlite"), fetch, [], verifiedTypes);
     try {
       await installPlan(state, { ...baseline, versions: result.proposed });
     } catch (error) {

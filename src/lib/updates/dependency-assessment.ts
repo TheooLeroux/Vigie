@@ -7,6 +7,7 @@ import { hostedDependencyPreflight, publishedDependencyReceipt } from "./preview
 import { runCommand } from "./process";
 import { activeNpmReleaseSource } from "./npm-release-source";
 import { railwayPnpmPreflight } from "./railway-pnpm";
+import { CompatibilitySelectionError } from "./versions";
 import type { UpdateTarget, UpdateResult } from "./types";
 
 function preliminary(result: UpdateResult, message: string) {
@@ -30,7 +31,12 @@ export async function assessHosted(target: UpdateTarget, result: UpdateResult, i
   const receipt = manager === "npm" && node && typeof request === "string" ? await readers.receipt(target, request) : undefined;
   const versions = receiptVersions(receipt, deployments, scope.commit);
   if (versions && node) {
-    const report = await readers.propose(versions, node, scope.productionId, ":memory:");
+    const report = await readers.propose(versions, node, scope.productionId, ":memory:").catch(error => {
+      if (error instanceof CompatibilitySelectionError && error.message.includes("Aucune version admissible pour @types/node.") &&
+          versions["@types/node"] && versions["@types/node"].split(".")[0] !== node.split(".")[0]) return;
+      throw error;
+    });
+    if (!report) return preliminary(result, "Le reçu indique des types Node d’une autre version majeure. Le verrou et l’intégrité du paquet doivent être vérifiés pendant le build.");
     const changes = Object.entries(report.proposed).filter(([name, v]) => versions[name] !== v);
     result.warnings.push(...report.warnings, ...changes.map(([name, v]) => `${name} · ${versions[name]} → ${v} (à tester)`));
     return preliminary(result, `Vercel · ${Object.keys(versions).length} dépendances directes examinées, ${changes.length} changement(s) à tester. Aucune compilation lancée.`);
