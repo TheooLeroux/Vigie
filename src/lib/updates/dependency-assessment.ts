@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ApiError } from "../http";
-import type { AutomaticControl } from "../automatic-control-state";
+import { automaticControlFresh, type AutomaticControl } from "../automatic-control-state";
 import { finishAssessment } from "./assessment";
 import { proposeObservedNpm, receiptVersions } from "./observed-npm-proposal";
 import { hostedDependencyPreflight, publishedDependencyReceipt } from "./preview-service";
@@ -20,26 +20,42 @@ function preliminary(result: UpdateResult, message: string) {
 // production build or advertise a catalog suggestion as a tested candidate.
 export async function assessHosted(target: UpdateTarget, result: UpdateResult, identity?: string, control?: AutomaticControl,
   readers = { preflight: hostedDependencyPreflight, receipt: publishedDependencyReceipt, propose: proposeObservedNpm }) {
-  const { scope, manager } = await readers.preflight(target, true);
+  const { scope, manager, catalogNode } = await readers.preflight(target, true);
   const deployments = identity && JSON.parse(identity)[5];
   if (!Array.isArray(deployments) || deployments.length !== 1 || deployments[0][0] !== scope.productionId ||
       (target.vercelArchive?.tree ?? deployments[0][1]) !== scope.commit)
     throw new ApiError("La production Vercel a changé depuis le début du bilan.", 409);
   result.previousDeploymentId = scope.productionId;
   const request = deployments[0][2];
-  const node = control?.identity === identity && !control?.error && !control?.coverage && control?.securityCoverage?.vercelBuild?.node;
-  const receipt = manager === "npm" && node && typeof request === "string" ? await readers.receipt(target, request) : undefined;
-  const versions = receiptVersions(receipt, deployments, scope.commit);
+  const coverage = control && control.targetId === target.id && control.identity === identity &&
+    !control.coverage && automaticControlFresh(control) ? control.securityCoverage : undefined;
+  const build = coverage?.source === "vercel" && coverage.deploymentId === scope.productionId &&
+    coverage.vercelBuild?.manager === manager ? coverage.vercelBuild : undefined;
+  const receipt = build && typeof request === "string" ? await readers.receipt(target, request) : undefined;
+  const [, , , digest] = deployments[0];
+  // Only the verified build log of this deployment may supply an absent digest.
+  const recorded = build && receipt && receipt.manager === manager &&
+    (!build.lockDigest || build.lockDigest === receipt.lockDigest) ?
+    receiptVersions(receipt, [[scope.productionId, deployments[0][1], request, digest ?? build.lockDigest]], scope.commit) : undefined;
+  const pairs = new Set(coverage?.inventory?.map(p => p.name + "@" + p.version));
+  const git = !build && deployments[0].length === 2 && !target.vercelArchive &&
+    control?.sourceQualification?.commit === scope.commit && !control.sourceQualification.sharedLock;
+  const versions = git ? coverage?.directVersions : recorded &&
+    Object.entries(recorded).every(([name, version]) => pairs.has(name + "@" + version)) ? recorded : undefined;
+  const node = build?.node ?? (git ? catalogNode : undefined);
   if (versions && node) {
     const report = await readers.propose(versions, node, scope.productionId, ":memory:").catch(error => {
       if (error instanceof CompatibilitySelectionError && error.message.includes("Aucune version admissible pour @types/node.") &&
           versions["@types/node"] && versions["@types/node"].split(".")[0] !== node.split(".")[0]) return;
       throw error;
     });
-    if (!report) return preliminary(result, "Le reçu indique des types Node d’une autre version majeure. Le verrou et l’intégrité du paquet doivent être vérifiés pendant le build.");
+    if (!report) return preliminary(result, `Types Node ${versions["@types/node"]} et Node ${node} de versions majeures différentes. Vérification du verrou et du paquet requise avant de retenir une combinaison.`);
     const changes = Object.entries(report.proposed).filter(([name, v]) => versions[name] !== v);
-    result.warnings.push(...report.warnings, ...changes.map(([name, v]) => `${name} · ${versions[name]} → ${v} (à tester)`));
-    return preliminary(result, `Vercel · ${Object.keys(versions).length} dépendances directes examinées, ${changes.length} changement(s) à tester. Aucune compilation lancée.`);
+    const selection = result.catalogSelection = { examined: Object.keys(versions).length, node,
+      simulated: !build || manager === "pnpm", residual: report.proposedAlerts.length,
+      changes: changes.map(([name, v]) => `${name} · ${versions[name]} → ${v}`) };
+    result.warnings.push(...report.warnings, ...selection.changes.map(change => change + " (à tester)"));
+    return preliminary(result, `Vercel · ${selection.simulated ? "Simulation" : "Catalogue"} Node ${node} · ${selection.examined} dépendances directes examinées, ${changes.length} changement(s) à tester. ${selection.residual} alerte(s) résiduelle(s) sur les dépendances directes. Aucune compilation lancée.`);
   }
   preliminary(result, `Source et configuration Vercel vérifiées. La sélection des versions ${manager} et les tests restent à effectuer lors de la mise à jour.`);
 }

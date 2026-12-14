@@ -76,3 +76,42 @@ test("Vercel vérifie les sources sans attribuer une validation de candidat au p
   assert.equal(assessmentResultIsSafe(report), false);
   await assert.rejects(assessHosted(site, result(), identity.replace("dpl_1", "dpl_2"), undefined, readers), /changé/);
 });
+
+test("Catalogue Vercel : reçu, inventaire et verrou concordants, aucun statut de candidat testé", async () => {
+  const now = new Date().toISOString(), digest = "a".repeat(64), service = { ...target, provider: "vercel" as const };
+  const identity = JSON.stringify([target.id, target.projectId, "", "", "", [["dpl_1", commit, "r", null]]]);
+  const coverage = { scope: "dependencies" as const, source: "vercel" as const, deploymentId: "dpl_1", packages: 1,
+    inventory: [{ name: "lib", version: "1.0.0", origin: "build" }], limitations: [],
+    vercelBuild: { node: "24.1.0", instances: 1, manager: "npm" as const, lockDigest: digest } };
+  const control = { targetId: service.id, identity, checkedAt: now, attemptedAt: now, checks: [], warnings: [], updates: [], securityCoverage: coverage };
+  const readers = {
+    preflight: async () => ({ scope: { teamId: "team_1", projectId: target.remoteId, productionId: "dpl_1", commit },
+      source: { name: "site", workspaceHash: undefined }, framework: "nextjs", manager: "npm" as const,
+      catalogNode: "24.2.0", staticFramework: undefined, hostedRoutes: undefined }),
+    receipt: async () => ({ requestId: "r", environment: "production" as const, state: "ready" as const, productionId: "old",
+      deploymentId: "dpl_1", manager: "npm" as const, lockDigest: digest, commit, message: "", startedAt: now,
+      changes: [{ name: "lib", from: "1.0.0", to: "1.0.0" }] }),
+    propose: async (before: Record<string, string>) => ({ before, proposed: { lib: "1.1.0" }, changed: 1,
+      status: "proposition sur dépendances directes", currentAlerts: [], proposedAlerts: [], failureEvidence: [], warnings: [],
+      metrics: { npmRequests: 1, osvRequests: 1, solverCalls: 1, reusedDecisions: 0, osvPairsChecked: 1, elapsedMs: 1 } }),
+  };
+  const report = result();
+  await assessHosted(service, report, identity, control, readers);
+  assert.equal(assessmentResultIsSafe(report), false);
+  assert.deepEqual(report.catalogSelection, { examined: 1, residual: 0, simulated: false, node: "24.1.0", changes: ["lib · 1.0.0 → 1.1.0"] });
+  for (const bad of [{ targetId: "other" }, { checkedAt: "2000-01-01" }, { securityCoverage: { ...coverage, inventory: [] } },
+    { securityCoverage: { ...coverage, vercelBuild: { ...coverage.vercelBuild, lockDigest: "b".repeat(64) } } },
+    { identity: identity.replace("null", '"' + "f".repeat(64) + '"') }]) {
+    const invalid = { ...control, ...bad };
+    await assessHosted(service, result(), invalid.identity, invalid, { ...readers, propose: async () => assert.fail() });
+  }
+  const git = { ...control, identity: identity.replace(',"r",null', ""), securityCoverage: { scope: "dependencies" as const,
+    packages: 1, limitations: [], directVersions: { lib: "1.0.0" } }, sourceQualification: { schema: 1 as const, checkedAt: now,
+    repository: "owner/name", commit, root: "", family: "node" as const, manifests: [], scripts: [], lock: "package-lock.json", sharedLock: false } };
+  const simulated = result();
+  await assessHosted(service, simulated, git.identity, git, readers);
+  assert.equal(simulated.catalogSelection?.simulated, true);
+  assert.equal(simulated.catalogSelection?.node, "24.2.0");
+  git.sourceQualification.sharedLock = true;
+  await assessHosted(service, result(), git.identity, git, { ...readers, propose: async () => assert.fail() });
+});

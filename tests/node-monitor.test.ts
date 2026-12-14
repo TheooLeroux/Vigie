@@ -2,10 +2,21 @@ import "./auth-fixture";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
-import { scanCurrentNode } from "../src/lib/updates/node-monitor";
+import { directInventory, scanCurrentNode } from "../src/lib/updates/node-monitor";
 import { latestPackageVersion } from "../src/lib/updates/versions";
 import { healthUpdates } from "./project-health-fixture";
 import { repositoryAllowed } from "../src/lib/updates/github";
+
+test("Les versions directes doivent correspondre à la racine et à l’inventaire complet", () => {
+  const root = { dependencies: { lib: "^1" } }, npm = JSON.stringify({ packages: { "": root } });
+  const inventory = [{ name: "lib", version: "1.2.0" }, { name: "lib", version: "2.0.0" }];
+  const pnpm = JSON.stringify({ importers: { ".": { dependencies: { lib: { specifier: "^1", version: "1.2.0(peer@2)" } } } } });
+  assert.equal(directInventory(root, "pnpm-lock.yaml", pnpm, {}, inventory)?.lib, "1.2.0");
+  assert.equal(directInventory(root, "package-lock.json", npm, {lib:"1.2.0"}, inventory)?.lib, "1.2.0");
+  assert.equal(directInventory(root, "package-lock.json", npm, {lib:"2.0.0"}, inventory), undefined);
+  assert.equal(directInventory(root, "pnpm-lock.yaml", pnpm, {}, inventory.slice(1)), undefined);
+  assert.equal(directInventory({...root, devDependencies: { extra: "^1" }}, "package-lock.json", npm, {lib:"1.2.0"}, inventory), undefined);
+});
 
 test("Sonde Node : analyse en lecture seule du commit déployé, sans exécuter ses scripts", async () => {
   process.env.VIGIE_UPDATES_GITHUB_TOKENS = '{"example":"unit-test-token"}';

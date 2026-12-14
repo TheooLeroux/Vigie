@@ -32,7 +32,7 @@ export async function observeInstalledBuild(events: unknown, expected: Installed
   const securityCoverage = { scope: "dependencies" as const, source: "vercel" as const,
     ...(deprecatedPackages.length && { deprecatedPackages }),
     deploymentId: expected.deploymentId, packages: inventory.length, inventory, limitations,
-    vercelBuild: { manager: manifest.manager, node: manifest.nodeVersion, instances: manifest.installedCount } };
+    vercelBuild: { manager: manifest.manager, node: manifest.nodeVersion, instances: manifest.installedCount, lockDigest } };
   try {
     const findings = await query(inventory, "npm", root);
     const check = securityCheck("OSV", "before", "Paquets installés pendant le build Vercel",

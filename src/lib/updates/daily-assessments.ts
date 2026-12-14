@@ -34,14 +34,17 @@ const dailyDependencies = {
   expire: (projectId?: string) => expireInterruptedAssessments(Date.now(), projectId),
 };
 
-export async function planDailyAssessments(dependencies = dailyDependencies, projectId?: string) {
+export async function planDailyAssessments(dependencies = dailyDependencies, projectId?: string, batch?: string) {
   const projects = (await dependencies.projects(projectId)).filter(project => project.lifecycle === "active" && (!projectId || project.id === projectId));
   if (projectId && !projects.length) throw new ApiError("Le projet de la relance doit être actif.", 409);
   await dependencies.expire(projectId);
   const result = { runs: [] as string[], noEligibleTarget: 0, deferred: 0, failed: 0 };
   for (const project of projects) {
     try {
-      const run = await dependencies.start({ projectId: project.id }, async () => {}, { assessment: true, retryAssessment: Boolean(projectId) });
+      // Replaying the same Actions run must not enqueue a second assessment.
+      const run = await dependencies.start({ projectId: project.id }, async () => {}, {
+        assessment: true, retryAssessment: Boolean(projectId), ...(batch && { requestId: `fleet-${batch}-${project.id}` }),
+      });
       if (run.purpose === "assessment" && run.stage === "queued") result.runs.push(run.id);
       else if (assessmentHasNoTarget(run)) result.noEligibleTarget++;
       else result.deferred++;

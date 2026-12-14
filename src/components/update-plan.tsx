@@ -31,6 +31,7 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
       target.mode === "image" ? "Image Railway" : target.browserValidation ? "Publication avec test navigateur" :
       target.capability?.label || target.provider;
     const status = current?.stage === "failed" ? "Bilan en échec" :
+      current?.catalogSelection ? current.catalogSelection.changes.length ? "Versions à tester" : "Catalogue examiné" :
       current?.preflightOnly ? "Contrôles préalables uniquement" :
       proposal ? proposal.changes.length ? "Proposition validée" : "Aucun changement validé" :
       previous ? "Bilan à actualiser" : "Bilan à effectuer";
@@ -38,6 +39,11 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
       <strong>{target.name}</strong><small>{route}</small>
       <span>{status}</span>
       {current?.stage === "failed" && <p className="maintenance-warning">{current.message}</p>}
+      {current?.preflightOnly && <p>{current.message}</p>}
+      {!!current?.catalogSelection?.changes.length && <details>
+        <summary>Voir les versions avant tests</summary>
+        <ul>{current.catalogSelection.changes.map(change => <li key={change}>{change}</li>)}</ul>
+      </details>}
       {!!proposal?.changes.length && <details>
         <summary>{proposal.changes.length} changement(s) proposé(s)</summary>
         <ul>{proposal.changes.map(change => <li key={change}>{change}</li>)}</ul>

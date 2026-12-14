@@ -100,12 +100,28 @@ test("Plan quotidien : projets archivés exclus, installation en cours différé
   const result = await planDailyAssessments({ projects: async () => projects, expire: async () => {}, start: async (raw, _dispatch, options) => {
     const id = (raw as { projectId: string }).projectId;
     seen.push(id); assert.equal(options?.assessment, true);
+    assert.equal(options.requestId, undefined);
     if (id === "broken") throw new Error("isolated");
     if (id === "empty") return { ...fixture().state.assessment!, id, targets: [], results: [] };
     return { ...fixture().state.assessment!, id, purpose: id === "busy" ? undefined : "assessment", stage: id === "busy" ? "checking" : "queued" } as UpdateRun;
   } });
   assert.deepEqual(seen, ["ready", "busy", "empty", "broken"]);
   assert.deepEqual(result, { runs: ["ready"], noEligibleTarget: 1, deferred: 1, failed: 1 });
+});
+
+test("Un nouveau bilan du parc reste sans installation et possède une clé par projet et par exécution", async () => {
+  const project = healthFixture().project;
+  const seen: string[] = [];
+  for (const batch of ["123", "123", "124"]) await planDailyAssessments({
+    projects: async () => [project, { ...project, id: "other" }], expire: async () => {},
+    start: async (_raw, _dispatch, options) => {
+      assert.equal(options?.assessment, true);
+      seen.push(options.requestId!);
+      return fixture().state.assessment!;
+    },
+  }, undefined, batch);
+  assert.deepEqual(seen.slice(0, 2), seen.slice(2, 4));
+  assert.equal(new Set(seen).size, 4);
 });
 
 test("Bilan historique sans cible : le résultat affiche le périmètre à qualifier", () => {
@@ -122,6 +138,7 @@ test("Workflow quotidien : une exécution journalière réutilise les validation
   const update = YAML.parse(await readFile(".github/workflows/vigie-updates.yml", "utf8"));
   assert.equal(daily.on.schedule[0].cron, "17 3 * * *");
   assert.equal(daily.on.workflow_dispatch.inputs.project.type, "string");
+  assert.equal(daily.on.workflow_dispatch.inputs.fresh.default, false);
   assert.match(daily.jobs.plan.steps.at(-1).env.VIGIE_ASSESSMENT_PROJECT, /inputs\.project/);
   assert.equal(daily.jobs.assess.with.assessment, true);
   assert.equal(daily.jobs.assess.strategy["max-parallel"], 2);
