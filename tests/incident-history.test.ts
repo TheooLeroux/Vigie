@@ -129,6 +129,17 @@ test("Une lecture rétablie ne vaut que pour la cible en échec et ne prouve auc
   assert.doesNotMatch(JSON.stringify(controls),/private-/);
   await record(22,"completed",[{...wp,message:"Versions WordPress publiées et vérifiées."}],"",true);
   assert.equal((await read()).counts?.recovered,3);
+
+  // The provider can detect a second deployment after the inventory was frozen.
+  const changed="La production Vercel a changé. Actualisez le relevé.";
+  await record(25,"failed",[{...failed,message:changed}],changed);
+  const observed={...web,previousDeploymentId:"private-deployment"};
+  await record(28,"completed",[{...observed,targetId:"other"}],"");
+  assert.equal((await read()).counts?.open,1);
+  await record(31,"completed",[observed],"");
+  const latest=(await read()).items.find(i=>i.createdAt===at(26));
+  assert.equal(latest?.incident?.recoveredRead,"vercel");
+  assert.equal(latest?.incident?.recoveredAt,at(33));
 });
 
 test("Deux échecs identiques reportent uniquement le même bilan automatique, au plus 48 h", () => {
