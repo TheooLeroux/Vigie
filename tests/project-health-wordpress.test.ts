@@ -55,6 +55,31 @@ function wordpressFixture() {
   return { detail, inventory, state };
 }
 
+test("WordPress : seule une offre contrôlée du même thème remplace l’attente de confirmation", () => {
+  const { state, detail, inventory } = wordpressFixture();
+  const run = state.runs[0], target = { ...run.targets[0], id: "wordpress:wordpress", provider: "o2switch" as const, root: detail.hosting![0].documentRoot };
+  state.targets = [target]; state.runs = [];
+  const reason = "Aucune mise à jour officielle confirmée pour ce thème.";
+  const item = { package: "themes/twentytwentyfive", version: "1.2", target: "1.5", reason, action: "Vérifier" };
+  state.currentSecurity = [{ targetId: target.id, versions: wordpressSecurityVersions(inventory), manualUpdates: [item], warnings: [] }];
+  const manual = () => projectHealth(detail, state).manualUpdates.some(r => r.label.includes("twentytwentyfive"));
+  assert.equal(manual(), true);
+  const changes = ["twentytwentyfive : 1.2 → 1.5"];
+  state.assessment = { ...run, purpose: "assessment", stage: "completed", targets: [target],
+    assessmentSources: { [target.id]: controlSource(target, detail)!.identity },
+    results: [{ ...run.results[0], targetId: target.id, stage: "completed", assessment: { changes },
+      checks: [healthCheck({ tool: "WPVulnerability", phase: "candidate", status: "warning", findings: [] })] }] };
+  assert.equal(manual(), false);
+  item.reason = "Thème personnalisé";
+  assert.equal(manual(), true);
+  item.reason = reason;
+  changes[0] = "twentytwentyfive : 1.2 → 1.4";
+  assert.equal(manual(), true);
+  changes[0] = "twentytwentyfive : 1.2 → 1.5";
+  state.assessment.assessmentSources![target.id] = "ancien";
+  assert.equal(manual(), true);
+});
+
 test("Versions observées : PHP inconnu conserve WordPress et Railway exclut la recette", () => {
   const { detail, inventory } = wordpressFixture();
   detail.railway = healthFixture().railway;

@@ -7,6 +7,7 @@ import { wordpressSecurityVersions } from "./updates/wordpress-security-key";
 import { controlMatches, automaticControlFresh, controlInterval } from "./automatic-control-state";
 import { imageObservationPending } from "./updates/image-observation";
 import { currentAssessmentResults } from "./updates/assessment";
+import { unconfirmedThemeOffer } from "./wordpress-component-policy";
 import { activeRailpackImageReport } from "./updates/railpack-image-report";
 import { deploymentObservationIsUsable, productionTargetHeld, railwayProductionServices, vercelProductionPublished } from "./production-observation";
 import { wordpressInventoryIsFresh, wordpressUpdateIsFresh } from "./observation-freshness";
@@ -120,6 +121,7 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
       else incomplete = true;
     }
   }
+  const assessments = currentAssessmentResults(detail, state);
   for (const installation of detail.hosting || []) {
     if (installation.kind !== "wordpress" || installation.ignored || productionTargetHeld(detail, "o2switch", installation.id)) continue;
     const inventory = installation.inventory;
@@ -129,10 +131,24 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
     const result = siteRun?.results.find(result => siteRun.targets.some(target => target.id === result.targetId && target.mode === "wordpress" && target.remoteId === installation.id && target.connectionId === installation.connectionId));
     const installed = result?.checks?.findLast(check => isWordPressSecurityCheck(check) && check.phase === "after");
     const observation = state?.currentSecurity?.find(item => item.targetId === `wordpress:${installation.id}` && !item.error && item.versions === wordpressSecurityVersions(inventory));
-    const manualItems = observation?.manualUpdates ?? result?.manualUpdates ?? [];
     const oldInventory = result?.stage === "completed" && installed && inventory.observedAt && Date.parse(inventory.observedAt) < Date.parse(installed.checkedAt);
     if (oldInventory) incomplete = true;
     const serviceId = targetId("o2switch", installation.connectionId, installation.id);
+    // The inventory has no download proof. Only a current agent assessment for
+    // this exact transition can supersede its generic theme placeholder.
+    const candidate = assessments.find(r => r.targetId === serviceId && !r.preflightOnly);
+    const check = candidate?.checks?.findLast(c => isWordPressSecurityCheck(c) && c.phase === "candidate");
+    const confirmedThemes = new Set(inventory.themes.filter(theme =>
+      check && (check.status === "passed" || check.status === "warning") &&
+      theme.version && theme.latestVersion && theme.updateState === "available" &&
+      theme.updateOrigin !== "external" && !theme.template && wordpressUpdateIsFresh(theme) &&
+      !inventory.plugins.some(p => p.slug === theme.slug) &&
+      !check.findings.some(f => f.package === "themes/" + theme.slug) &&
+      candidate?.assessment?.changes.includes(`${theme.slug} : ${theme.version} → ${theme.latestVersion}`)
+    ).map(theme => theme.slug));
+    const manualItems = (observation?.manualUpdates ?? result?.manualUpdates ?? []).filter(item =>
+      item.reason !== unconfirmedThemeOffer || !inventory.themes.some(theme => confirmedThemes.has(theme.slug) &&
+        item.package === "themes/" + theme.slug && item.version === theme.version && item.target === theme.latestVersion));
     const catalogAge = Date.now() - Date.parse(observation?.check?.checkedAt || "");
     if (serviceId && !oldInventory && catalogAge >= 0 && catalogAge < controlInterval) {
       for (const slug of observation?.closedPlugins || []) {
@@ -157,7 +173,7 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
         const currentWarnings = state?.currentSecurity?.find(item => item.targetId === `wordpress:${installation.id}` && item.versions === wordpressSecurityVersions(inventory))?.warnings || [];
         const retained = manualItems.find(item => item.package === `${component.id.startsWith("theme:") ? "themes" : "plugins"}/${slug}` && item.version === component.version);
         const retainedPlugin = component.id.startsWith("plugin:") && slug && (retained || ("updateOrigin" in component && component.updateOrigin === "external") || [...(result?.warnings || []), ...currentWarnings].some(warning => warning.startsWith(slug + " :") && /catalogue privé, non identifié ou fermé|intervention manuelle requise/.test(warning)));
-        const reason = retained ? `${retained.reason} ${retained.action}` : component.id.startsWith("theme:") ? "Paquet officiel à confirmer par l’agent WordPress. Voir aussi WordPress → Apparence → Thèmes." : retainedPlugin ? "Paquet officiel à confirmer par l’agent WordPress ou auprès de l’éditeur." : null;
+        const reason = retained ? `${retained.reason} ${retained.action}` : component.id.startsWith("theme:") && !(slug && confirmedThemes.has(slug)) ? "Paquet officiel à confirmer par l’agent WordPress. Voir aussi WordPress → Apparence → Thèmes." : retainedPlugin ? "Paquet officiel à confirmer par l’agent WordPress ou auprès de l’éditeur." : null;
         if (reason) manualUpdates.set(key, { label, reason });
       } else if (component.updateState === "current") versionsKnown = true;
       else incomplete = true;
@@ -283,7 +299,6 @@ export function projectHealth(detail: ProjectObservationDetail, state?: UpdateSt
       }
     }
   }
-  const assessments = currentAssessmentResults(detail, state);
   const assessedIds = new Set(assessments.map(result => result.targetId));
   for (const [key, origin] of updateOrigins) if (assessedIds.has(origin) && !manualUpdates.has(key)) updates.delete(key);
   for (const [key, fix] of fixes) if (assessedIds.has(fix.targetId) && !fix.manual) fixes.delete(key);
