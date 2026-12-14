@@ -2,7 +2,7 @@ import { chmod, mkdtemp, mkdir, readFile, writeFile, rm, copyFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { valid, gt, satisfies, major } from "semver";
-import { chooseTrials, exactLock, intermediate, reuseTrial, screened, trialKey } from "./trial-decision";
+import { chooseTrials, exactLock, intermediate, peerGroups, reuseTrial, screened, trialKey } from "./trial-decision";
 import { z } from "zod";
 import { parse } from "yaml";
 import { githubUpdateToken, repositoryAllowed } from "./github";
@@ -289,7 +289,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     },change=>{
       const name=change.split(" · ")[0];
       return intermediate(change,pkg.dependencies?.[name] ?? pkg.devDependencies?.[name],runtime);
-    },8,Date.now()+480000);
+    },14,Date.now()+600000,peerGroups);
     return trials;
   } catch {
     return [...trials,unavailable(stage+" non confirmée. Aucun changement appliqué.")];

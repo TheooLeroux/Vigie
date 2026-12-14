@@ -38,10 +38,36 @@ export async function intermediate(change: string, range: string, node: string) 
   return best && name+" · "+before+" → "+best.version;
 }
 
+// Try a consumer and the peer it now requires together before cutting either out.
+export async function peerGroups(group:string[], catalog=packageCatalog) {
+  if (group.length<3 || group.length>16) return [];
+  const parsed=group.map(split);
+  const pairs=new Map<string,string[]>();
+  for (const change of group) pairs.set(change,[change]);
+  for (let i=0;i<group.length;i+=4) {
+    const peers=await Promise.all(parsed.slice(i,i+4).map(async ([name,,version])=>{
+      try { return (await catalog(name)).find(v=>v.version===version)?.peerDependencies; }
+      catch { return undefined; }
+    }));
+    for (const [k,ranges] of peers.entries()) {
+      for (const [peer,range] of Object.entries(ranges || {})) {
+        const index=parsed.findIndex(([name,before,after])=>name===peer && !satisfies(before,range) && satisfies(after,range));
+        if (index<0 || index===k+i) continue;
+        const joined=[...new Set([...pairs.get(group[i+k])!,...pairs.get(group[index])!])];
+        for (const item of joined) pairs.set(item,joined);
+      }
+    }
+  }
+  const clusters=[...new Set(pairs.values())].sort((a,b)=>b.length-a.length);
+  if (clusters.length<2 || clusters[0].length===1) return [];
+  const singles=clusters.filter(g=>g.length===1).flat();
+  return [...clusters.filter(g=>g.length>1),...(singles.length?[singles]:[])];
+}
+
 // Grow one verified set. Never take the union of two independent successes.
 export async function chooseTrials(offers: string[], allowed: string[], conservative: string[],
   attempt: (candidate:string[])=>Promise<Trial>, fallback: (change:string)=>Promise<string|undefined>,
-  budget=8, until=Infinity): Promise<Decision> {
+  budget=8, until=Infinity, cluster?:(group:string[])=>Promise<string[][]>): Promise<Decision> {
   const decision: Decision = {selected:[],deferred:[],attempts:0,limited:false};
   const reasons = new Map<string,string>();
   const seen = new Map<string,Trial>();
@@ -66,7 +92,8 @@ export async function chooseTrials(offers: string[], allowed: string[], conserva
   if (allowed.length && !await test(allowed)) {
     const small=allowed.filter(c=>conservative.includes(c));
     const other=allowed.filter(c=>!small.includes(c));
-    const groups = [small,other].filter(g=>g.length);
+    const linked=cluster && room() ? await cluster(other) : [];
+    const groups = [small,...(linked.length ? linked : [other])].filter(g=>g.length);
     while (groups.length) {
       const group = groups.shift()!;
       if (!room()) { decision.limited=true; break; }

@@ -44,9 +44,19 @@ export function comparePlan(raw:unknown,manifest:unknown):Trial {
   const expected=commands.parse(manifest);
   const plan=z.object({steps:z.array(z.object({name:z.string(),commands:z.array(z.unknown())})),
     deploy:z.object({startCommand:z.string()})}).parse(raw);
-  if (!plan.steps.some(s=>s.name==="build" && s.commands.some(c=>z.object({cmd:z.literal(expected.build.buildCommand)}).safeParse(c).success))
-      || plan.deploy.startCommand!==expected.deploy.startCommand)
-    return {scope,status:"blocked",message:"Les commandes du plan diffèrent de celles du déploiement Nixpacks actif."};
+  const command = expected.build.buildCommand;
+  const build = plan.steps.find(s=>s.name==="build");
+  const commandsFound = build?.commands.flatMap(c=>{
+    if (typeof c==="string") return [c];
+    const parsed=z.object({cmd:z.string()}).safeParse(c);
+    return parsed.success ? [parsed.data.cmd] : [];
+  }) ?? [];
+  const matches = commandsFound.length===1 && [command,"sh -c '"+command+"'","sh -c \""+command+"\""].includes(commandsFound[0]);
+  const start = plan.deploy.startCommand===expected.deploy.startCommand;
+  if (!matches || !start) {
+    const missing=[!matches && "construction",!start && "démarrage"].filter(Boolean).join(" et ");
+    return {scope,status:"blocked",message:"Différence entre le plan Railpack et Nixpacks pour la commande de "+missing+"."};
+  }
   return {scope,status:"passed",message:"Plan généré avec les commandes de construction et de démarrage attendues. Image finale non exécutée."};
 }
 export async function prepareRailpack(work:string, manifest:unknown, pkg:string, lock:string):Promise<Trial[]> {

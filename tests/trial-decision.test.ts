@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chooseTrials, exactLock, reuseTrial, trialKey } from "../src/lib/updates/trial-decision";
+import { chooseTrials, exactLock, peerGroups, reuseTrial, trialKey } from "../src/lib/updates/trial-decision";
+test("Conserve ensemble un plugin et la version de son moteur devenue obligatoire",async()=>{
+  const changes=["plugin","other","compiler","engine"].map(n=>n+" · 1.0.0 → 2.0.0");
+  const groups=await peerGroups(changes,async name=>[{version:"2.0.0",peerDependencies:name==="plugin"?{engine:"^2"}:undefined}]);
+  assert.deepEqual(groups,[[changes[0],changes[3]],[changes[1],changes[2]]]);
+  const d=await chooseTrials(changes,changes,[],async items=>result(!items.includes(changes[1]) &&
+    items.includes(changes[0])===items.includes(changes[3])),async()=>undefined,8,Infinity,async()=>groups);
+  assert.deepEqual(d.selected,[changes[0],changes[3],changes[2]]);
+});
 const result=(ok:boolean)=>({scope:"test",status:ok?"passed" as const:"blocked" as const,message:"TypeScript"});
 test("Retient uniquement une combinaison réellement exécutée avec une version intermédiaire",async()=>{
   const changes=["a","b","c","d"];
