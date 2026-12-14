@@ -195,7 +195,7 @@ async function main(args: string[]) {
   const { values } = parseArgs({ args, options: {
     preflight: { type: "boolean" }, plan: { type: "boolean" }, site: { type: "string" }, linked: { type: "boolean" },
     "verify-r2": { type: "boolean" }, "linked-wordpress": { type: "boolean" },
-    "trial-local": { type: "boolean" },
+    "trial-local": { type: "boolean" }, "refresh-agent": { type: "boolean" },
   } });
   const { preflight, plan } = values;
   const verifyR2 = values["verify-r2"];
@@ -203,7 +203,10 @@ async function main(args: string[]) {
   const linked = wordpressFleet || values.linked || verifyR2;
   if (preflight && plan) throw new Error("Choisissez --preflight ou --plan.");
   const requestedDomain = values.site === undefined ? null : z.hostname().parse(values.site).toLowerCase();
-  const trial=values["trial-local"];
+  const refresh=values["refresh-agent"];
+  const trial=values["trial-local"] || refresh;
+  if (refresh && (process.env.GITHUB_EVENT_NAME!=="workflow_dispatch" || process.env.GITHUB_REF!=="refs/heads/main" ||
+      process.env.GITHUB_WORKFLOW!=="Vigie backups")) throw new Error("L’agent privé exige une intervention manuelle depuis la branche principale.");
   if (trial && (requestedDomain!=="francofil.fr" || linked || plan || preflight)) throw new Error("Périmètre de l’essai local refusé.");
   if (verifyR2 && (!requestedDomain || preflight || plan)) throw new Error("La vérification R2 exige un seul domaine lié.");
   const [installations, connections] = await Promise.all([backupHostingInstallations(), hostingConnections()]);
@@ -281,12 +284,15 @@ async function main(args: string[]) {
         }
         if (trial) {
           const dir=agentDirectory(root,account.username);
-          const php=await readFile(join(process.cwd(),"scripts/backup-agent-trial.php"),"utf8");
+          const php=refresh ? (await readFile("scripts/refresh-agent.php","utf8")).replace("SNAPSHOT_SOURCE",
+            Buffer.from((await readFile("scripts/agent-snapshot.php","utf8")).replaceAll("\r","")).toString("base64")) :
+            await readFile(join(process.cwd(),"scripts/backup-agent-trial.php"),"utf8");
           const script="set -eu\numask 077\nexport AGENT_DIR="+shellQuote(dir)+" PROBE_ROOT="+shellQuote(root)+
             "\ncd \"$AGENT_DIR\"\nexport PHP_INI_SCAN_DIR=:$AGENT_DIR/php.d\n/opt/alt/php82/usr/bin/php -d display_errors=0 <<'VIGIE_PHP'\n"+php+"\nVIGIE_PHP\n";
           const chunks:Buffer[]=[];
           await transferOverSsh(ssh,script,()=>new Writable({write(chunk:Buffer,_encoding,done){chunks.push(chunk);done();}}),4096,48*60000);
-          const steps=z.enum(["agent","lock","space","copy","synchronize","database","compress","verify","cleanup"]);
+          const steps=z.enum(["agent","lock","space","copy","synchronize","database","compress","verify","cleanup",
+            "candidate","probe","database_check","database_export","maintenance","compression","verification","activate"]);
           const report=z.object({ok:z.boolean(),stage:steps,seconds:z.partialRecord(steps,z.number().int().nonnegative())})
             .safeParse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
           if (!report.success) throw new Error("Rapport d’essai invalide.");

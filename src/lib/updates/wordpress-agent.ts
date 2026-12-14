@@ -58,7 +58,7 @@ export function cpanelAgentFiles(connection: Pick<HostingConnection, "id" | "end
     return envelope.data;
   }
   function fileParts(file: string) {
-    if (file === "heartbeat.json") return { dir: directory, name: file };
+    if (file === "heartbeat.json" || file === "backup-readiness.json") return { dir: directory, name: file };
     if (!/^(?:(?:jobs|results)\/[a-f0-9-]{36}\.json)$/.test(file)) throw new ApiError("Fichier d’agent non autorisé.");
     return { dir: posix.dirname(directory + "/" + file), name: posix.basename(file) };
   }
@@ -161,7 +161,7 @@ export async function confirmedAgentOperation(files: ReturnType<typeof cpanelAge
     }
     await files.submit(id, JSON.stringify(signAgentPayload({ ...job, issuedAt: Math.floor(Date.now()/1000) }, settings.secret)));
   }
-  const until = Date.now() + 15 * 60_000;
+  const until = Date.now() + (operation==="backup" && settings.bundleVersion==="wordpress-official-v11" ? 48 : 15) * 60_000;
   while (Date.now() < until) {
     const raw = await files.read(`results/${id}.json`).catch(error => {
       if (error instanceof TypeError && error.message === "fetch failed" || error instanceof Error && error.name === "TimeoutError") return null;
