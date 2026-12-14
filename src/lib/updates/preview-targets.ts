@@ -2,7 +2,8 @@ import type { VercelProjectView } from "../vercel-types";
 import type { Project, ProjectObservationDetail } from "../types";
 import type { UpdateState } from "./types";
 import { qualifiedDependencies } from "./qualified-dependencies";
-import type { AutomaticControl } from "../automatic-control-state";
+import { automaticControlFresh, type AutomaticControl } from "../automatic-control-state";
+import type { UpdateTarget } from "./types";
 
 export type PreviewRun = {
   requestId: string;
@@ -26,6 +27,7 @@ export type PreviewRun = {
   databaseChecks?: import("./types").UpdateCheck[];
   manager?: "npm" | "pnpm";
   nodeVersion?: string;
+  configuredNode?: string;
   autoPromote?: boolean;
   hostedRoutes?: number;
   runtimeProfile?: string;
@@ -61,28 +63,49 @@ function staleQualification(target: UpdateState["targets"][number], remote?: Ver
   } catch { return true; }
 }
 
+// A deployment override is safe to repeat only for the same verified worker,
+// repository, runtime branch and lock. Never change the project default.
+export function deploymentNodePin(target: UpdateTarget, remote: VercelProjectView, control?: AutomaticControl): UpdateTarget["nodePin"] {
+  const prod = remote.production, configured = remote.nodeBranch, active = prod?.nodeBranch;
+  const receipt = prod?.dependencyBuild, coverage = control?.securityCoverage, build = coverage?.vercelBuild;
+  if (!prod?.commit || !receipt?.requestId || !receipt.baselineId || !active || !configured || active === configured ||
+      !/^\d{1,2}\.x$/.test(configured) || !/^\d{1,2}\.x$/.test(active) || prod.nodeRelease?.supported !== true ||
+      remote.id !== target.remoteId || remote.connectionId !== target.connectionId || remote.projectId !== target.projectId ||
+      !remote.configured || remote.missingSince || remote.connectionError || target.provider !== "vercel" ||
+      target.mode !== "git" || target.root || !target.repository || prod.repository?.toLowerCase() !== target.repository.toLowerCase() ||
+      prod.state !== "READY" || !control || control.targetId !== target.id || control.coverage || !automaticControlFresh(control) ||
+      coverage?.source !== "vercel" || coverage.deploymentId !== prod.id || !coverage.inventory?.length ||
+      !build?.lockDigest || !/^[a-f0-9]{64}$/.test(build.lockDigest) || !/^\d+\.\d+\.\d+$/.test(build.node) ||
+      build.node.split(".")[0] + ".x" !== active || receipt.audit && receipt.audit.lockDigest !== build.lockDigest) return;
+  const deployments = [[prod.id, prod.commit, receipt.requestId, receipt.audit?.lockDigest ?? null]];
+  if (control.identity !== JSON.stringify([target.id, target.projectId, target.connectionId, target.repository, target.root, deployments])) return;
+  return { active, configured, deployment: prod.id, request: receipt.requestId, digest: build.lockDigest, manager: build.manager };
+}
+
 export function applySourceBlocks(targets: UpdateState["targets"], remotes: readonly VercelProjectView[], saved: { connection_id: string; remote_id: string; data: string }[], controls: readonly (AutomaticControl | null)[] = []) {
   for (const target of targets) {
     if (target.provider !== "vercel") continue;
     const row = saved.find(s => s.connection_id === target.connectionId && s.remote_id === target.remoteId);
     const remote = remotes.find(r => r.connectionId === target.connectionId && r.id === target.remoteId);
     const reason = (row && sourceBlock(JSON.parse(row.data), remote?.production?.commit, remote?.production?.id)) ||
-      (!target.sharedLock && remote && buildConfigurationConflict(remote)) ||
+      (!target.sharedLock && remote && buildConfigurationConflict(remote, target.nodePin)) ||
       (!target.sourceBlock && staleQualification(target, remote, controls.find(c => c?.targetId === target.id) ?? undefined) && qualificationPending);
     if (reason) { target.sourceBlock = reason; target.unavailable = reason; }
   }
 }
 
-export function buildConfigurationConflict(remote: Pick<VercelProjectView, "nodeBranch" | "production" | "requiresBuildQualification">) {
+export function buildConfigurationConflict(remote: Pick<VercelProjectView, "nodeBranch" | "production" | "requiresBuildQualification">, pin?: UpdateTarget["nodePin"]) {
   if (remote.requiresBuildQualification || remote.production?.requiresBuildQualification)
     return "Le script build:vercel doit être qualifié séparément avant de lancer un candidat de production.";
   const active = remote.production?.nodeBranch;
+  if (pin && pin.active === active && pin.configured === remote.nodeBranch && pin.deployment === remote.production?.id &&
+      pin.request === remote.production.dependencyBuild?.requestId) return;
   return active && remote.nodeBranch && active !== remote.nodeBranch
     ? `Node ${active} en production et ${remote.nodeBranch} dans les paramètres Vercel. Alignez les versions puis actualisez le relevé.`
     : undefined;
 }
 
-function reason(project: Project, remote: VercelProjectView, staticFramework?: string, archive = false, assessment = false) {
+function reason(project: Project, remote: VercelProjectView, staticFramework?: string, archive = false, assessment = false, pin?: UpdateTarget["nodePin"]) {
   if (project.lifecycle !== "active") return "Projet archivé.";
   if (!remote.configured || remote.missingSince || remote.connectionError) return "Connexion Vercel à actualiser.";
   const framework = remote.framework ?? remote.production?.framework;
@@ -93,7 +116,7 @@ function reason(project: Project, remote: VercelProjectView, staticFramework?: s
   if (remote.rootDirectory || remote.customBuildSettings && !mixed) return "Configuration de build personnalisée à qualifier.";
   if (remote.production?.state !== "READY" || (!archive && (!remote.production.commit || !remote.repository ||
       remote.repository.toLowerCase() !== remote.production.repository?.toLowerCase()))) return "Source de la production à confirmer dans Vercel.";
-  const conflict = buildConfigurationConflict(remote);
+  const conflict = buildConfigurationConflict(remote, pin);
   if (conflict) return conflict;
   if (!assessment && process.env.VIGIE_UPDATES_ENABLED !== "1") return "Mises à jour désactivées.";
   return "";
@@ -105,5 +128,6 @@ export function previewTargets(project: Project, detail: ProjectObservationDetai
     t.remoteId === remote.id && t.connectionId === remote.connectionId && t.provider === "vercel" &&
     !t.sharedLock && t.capability?.family === "node" && (t.capability.workload === "web" || staticTarget(remote.id, remote.connectionId))))
     .map(remote => ({ remoteId: remote.id, connectionId: remote.connectionId, name: remote.name,
-      reason: updates?.targets.find(t => t.provider === "vercel" && t.remoteId === remote.id && t.connectionId === remote.connectionId)?.sourceBlock || (detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote, staticTarget(remote.id, remote.connectionId), updates?.targets.some(t => t.connectionId === remote.connectionId && t.remoteId === remote.id && t.vercelArchive?.kind === "vite"), assessment)) }));
+      reason: updates?.targets.find(t => t.provider === "vercel" && t.remoteId === remote.id && t.connectionId === remote.connectionId)?.sourceBlock || (detail?.routing?.held?.includes(`vercel:${remote.id}`) ? "Ce service ne correspond plus à la destination publique confirmée." : reason(project, remote, staticTarget(remote.id, remote.connectionId), updates?.targets.some(t => t.connectionId === remote.connectionId && t.remoteId === remote.id && t.vercelArchive?.kind === "vite"), assessment,
+        updates?.targets.find(t => t.connectionId === remote.connectionId && t.remoteId === remote.id)?.nodePin)) }));
 }

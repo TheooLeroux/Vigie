@@ -31,8 +31,8 @@ function nodeFunctions(deployment: any) {
 }
 
 export async function confirmedSource(scope: PreviewScope, api: PreviewApi, staticFramework?: PreviewRun["staticFramework"],
-  web?: { framework: string; scripts: string[] }, archive?: string): Promise<{
-    name: string; repoId?: string | number; archiveTree?: string; nodeVersion?: string;
+    web?: { framework: string; scripts: string[] }, archive?: string, pin?: import("./types").UpdateTarget["nodePin"]): Promise<{
+    name: string; repoId?: string | number; archiveTree?: string; nodeVersion?: string; configuredNode?: string;
     staticFramework?: PreviewRun["staticFramework"]; runtimeProfile?: string; buildScript?: string;
   }> {
   const { teamId, projectId, productionId, commit } = scope;
@@ -46,7 +46,10 @@ export async function confirmedSource(scope: PreviewScope, api: PreviewApi, stat
     throw new ApiError("Vercel construit déjà un déploiement de production pour ce projet.", 409);
   const deployed = base.projectSettings ?? {};
   const nodeVersion: string | undefined = deployed.nodeVersion ?? project.nodeVersion;
-  if (nodeVersion && (!/^\d{1,2}\.x$/.test(nodeVersion) || (project.nodeVersion && project.nodeVersion !== nodeVersion)))
+  if (pin && (archive || pin.active !== deployed.nodeVersion || pin.configured !== project.nodeVersion ||
+      pin.deployment !== productionId || base.meta?.vigieRequest !== pin.request || base.meta?.vigieDependencyMode !== "npm"))
+    throw new ApiError("Le déploiement ou la configuration Node a changé. Actualisez le bilan.", 409);
+  if (nodeVersion && (!/^\d{1,2}\.x$/.test(nodeVersion) || (!pin && project.nodeVersion && project.nodeVersion !== nodeVersion)))
     throw new ApiError("La version Node configurée diffère de la production active.", 409);
   const framework = project.framework ?? deployed.framework;
   const mixed = web && ["vite", "create-react-app"].includes(web.framework);
@@ -91,6 +94,8 @@ export function productionPnpmVersion(events: unknown) {
 
 export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string; productionPnpm?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false, browser?: import("./browser-test-proof").BrowserTestProof, inputsOnly = false) {
   if (plan && (plan.commit !== scope.commit || plan.productionId !== scope.productionId)) throw new ApiError("La production a changé depuis la proposition.", 409);
+  if (source.nodeVersion && !/^\d{1,2}\.x$/.test(source.nodeVersion)) throw new ApiError("Branche Node non vérifiée.", 409);
+  const guard = source.configuredNode && source.nodeVersion ? `node -e 'if(process.versions.node.split(".")[0]!=="${source.nodeVersion.split(".")[0]}")process.exit(1)' && ` : "";
   const deployment = await api("/v13/deployments?forceNew=1", "POST", {
     ...(inputsOnly ? {} : {target:"production"}), project: scope.projectId, name: source.name, ...(source.archiveTree ? { deploymentId: scope.productionId } : { gitSource: { type: "github", repoId: source.repoId, ref: scope.commit, sha: scope.commit } }),
     projectSettings: {
@@ -98,7 +103,7 @@ export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">,
       ...(source.staticFramework && { outputDirectory: source.staticFramework === "create-react-app" ? "build" : "dist" }),
       installCommand: inputsOnly
         ? 'test "$VERCEL_ENV" = preview && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs --preview && exit 1'
-        : 'test "$VERCEL_ENV" = production && printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs',
+        : 'test "$VERCEL_ENV" = production && ' + guard + 'printf %s "$VIGIE_NPM_WORKER" | base64 -d | gzip -dc > /tmp/vigie-deps.cjs && node /tmp/vigie-deps.cjs',
       buildCommand: inputsOnly ? "exit 1" : 'test "$VERCEL_ENV" = production && node /tmp/vigie-deps.cjs build',
     },
     ...(inputsOnly || expectedLock || autoPromote ? { autoAssignCustomDomains: false } : {}),
@@ -194,6 +199,8 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
       return failed("Le build ne confirme pas le verrou npm validé.");
     }
     if (run.autoPromote && detail.readySubstate === "STAGED") {
+      if (run.configuredNode && project.nodeVersion !== run.configuredNode)
+        return failed("La configuration Node a changé pendant les tests. Promotion suspendue.");
       if (currentId !== run.productionId || project.latestDeployments?.some((d: {id: string; target?: string; readyState?: string}) =>
         d.id !== id && d.target === "production" && ["QUEUED", "INITIALIZING", "BUILDING"].includes(d.readyState ?? "")))
         return failed("Un autre déploiement de production a pris la priorité.");

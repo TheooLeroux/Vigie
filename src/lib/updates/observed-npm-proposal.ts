@@ -1,49 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { valid } from "semver";
 import { hash } from "./npm-hash";
 import { packageAdvisories, packageIdentity, type PackageIdentity } from "./advisories";
 import { nodeCatalogState, unchangedNodeCatalogs, type NodeCatalogEntry } from "./node-catalog-state";
 import { compatibleVersions, CompatibilitySelectionError } from "./versions";
 import { withPlanningSession } from "./planning";
-import type { PreviewRun } from "./preview-targets";
 import { refusedVersion, type FailureEvidence } from "./npm-version-refusal";
 
-export function receiptVersions(receipt: PreviewRun | undefined, deployments: unknown[][], commit: string) {
-  if (
-    !receipt ||
-    receipt.environment !== "production" ||
-    receipt.state !== "ready" ||
-    receipt.commit !== commit ||
-    !receipt.changes?.length ||
-    receipt.changes.length > 250 ||
-    deployments.length !== 1
-  )
-    return;
-  const [id, sha, request, digest] = deployments[0];
-  if (
-    id !== receipt.deploymentId ||
-    sha !== commit ||
-    request !== receipt.requestId ||
-    typeof digest !== "string" ||
-    !/^[a-f0-9]{64}$/.test(digest) ||
-    digest !== receipt.lockDigest
-  )
-    return;
-  const versions: Record<string, string> = Object.create(null);
-  for (const { name, to } of receipt.changes) {
-    if (
-      !/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name) ||
-      Object.hasOwn(Object.prototype, name) ||
-      Object.hasOwn(versions, name) ||
-      !valid(to)
-    )
-      throw new Error("Liste des versions directes invalide dans le reçu.");
-    versions[name] = to;
-  }
-  return Object.fromEntries(Object.entries(versions).sort(([a], [b]) => a.localeCompare(b)));
-}
+export { receiptVersions } from "./receipt-versions";
 
 type Checked = Awaited<ReturnType<typeof packageAdvisories>>;
 type Proof = {
@@ -60,7 +25,8 @@ export async function proposeObservedNpm(
   journal: string,
   transport: typeof fetch = fetch,
   failureEvidence: FailureEvidence[] = [],
-  verifiedNodeTypesVersion?: string
+  verifiedNodeTypesVersion?: string,
+  limits: Record<string, string> = {}
 ) {
   const started = performance.now();
   const metrics = { npmRequests: 0, osvRequests: 0, solverCalls: 0, reusedDecisions: 0 };
@@ -79,7 +45,7 @@ export async function proposeObservedNpm(
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
     db.prepare("DELETE FROM observed_npm_plans WHERE created<=?").run(cutoff);
     const verifiedNodeTypesTarball = !!verifiedNodeTypesVersion && before["@types/node"] === verifiedNodeTypesVersion;
-    const key = hash(JSON.stringify(["maintained-first-v1", context, runtime, before, failureEvidence, verifiedNodeTypesTarball]));
+    const key = hash(JSON.stringify(["maintained-first-v1", context, runtime, before, failureEvidence, verifiedNodeTypesTarball, limits]));
     return await withPlanningSession(async () => {
       const seen = new Map<string, Checked[number]>();
       async function screen(items: PackageIdentity[]) {
@@ -132,7 +98,7 @@ export async function proposeObservedNpm(
           runtime,
           catalogs.transport,
           {},
-          {},
+          limits,
           {
             migrateNode: false,
             verifiedNodeTypesTarball,

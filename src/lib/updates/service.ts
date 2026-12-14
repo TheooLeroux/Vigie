@@ -27,6 +27,7 @@ import { railpackImageIdentity } from "./railpack-image-report";
 import { projectRailpackReports } from "./railpack-image-control";
 import { assessmentHasNoTarget, noAssessmentTargetMessage, failedWordPressInspections } from "./assessment";
 import type { ProjectObservationDetail } from "../types";
+import { reviewKind } from "./review-eligibility";
 
 function eligibleForAssessment(detail: ProjectObservationDetail, targets: UpdateState["targets"]) {
   const hosted = previewTargets(detail.project, detail, { targets }, true, true);
@@ -81,7 +82,9 @@ export async function projectUpdates(projectId: string): Promise<UpdateState> {
       .sort((first, second) => second.checkedAt.localeCompare(first.checkedAt))[0];
     return { targetId: target.id, licenses };
   });
-  const assessmentTargetIds = eligibleForAssessment(detail, targets).filter(t => !blockedScopes.has(updateScope(t))).map(t => t.id);
+  const eligible = eligibleForAssessment(detail, targets);
+  const assessmentTargetIds = targets.filter((t, i) => !blockedScopes.has(updateScope(t)) &&
+    (eligible.includes(t) || reviewKind(t, detail, automaticControls[i]))).map(t => t.id);
   return { assessment, assessmentTargetIds, failedInspectionIds: failedWordPressInspections(detail, {targets, assessment, runs, enabled: updatesEnabled()}),
     wordpressSettings, publications, enabled: updatesEnabled(), disabledReason: updatesDisabledReason(), targets, previews, railpackImageReports, automaticControls: automaticControls.filter(item => item !== null), currentSecurity, runs,
     blockedTargetIds: targets.filter(target => blockedScopes.has(updateScope(target))).map(target => target.id),
@@ -138,7 +141,10 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
     const [saved, controls] = await Promise.all([savedPreviews([input.projectId]), readAutomaticControls(vercelIds)]);
     applySourceBlocks(all, detail.vercel, saved, [...controls.values()]);
   }
-  const eligible: UpdateState["targets"] = options.assessment ? eligibleForAssessment(detail, all) : all.filter(allowsAutomaticMaintenance);
+  const standard = options.assessment ? eligibleForAssessment(detail, all) : all.filter(allowsAutomaticMaintenance);
+  const controls = options.assessment ? await readAutomaticControls(all.filter(t => !standard.includes(t)).map(t => t.id)) : undefined;
+  const reviews = controls ? all.filter(t => !standard.includes(t) && reviewKind(t, detail, controls.get(t.id))) : [];
+  const eligible = [...standard, ...reviews];
   const targets = input.targetIds ? input.targetIds.map(id => {
     const target = all.find(target => target.id === id);
     if (!target) throw new ApiError("Ce service ne fait pas partie de ce projet.", 404);
@@ -152,6 +158,8 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
   const db = await updateStorage();
   if (options.assessment) {
     candidate.purpose = "assessment";
+    const reviewOnlyIds = targets.filter(t => reviews.some(review => review.id === t.id)).map(t => t.id);
+    if (reviewOnlyIds.length) candidate.reviewOnlyIds = reviewOnlyIds;
     if (options.requestId) candidate.assessmentOrigin = "manual";
     else candidate.actor = { name: "Bilan quotidien Vigie", email: "" };
     candidate.message = options.requestId ? "Bilan demandé, sans installation." : "Recherche quotidienne de versions stables, sans installation.";

@@ -3,7 +3,7 @@ import { list, log, requireProject, transaction } from "../db";
 import { ApiError } from "../http";
 import type { Project } from "../types";
 import { startProjectUpdate } from "./service";
-import { updateStorage } from "./storage";
+import { readUpdateHistory, updateStorage } from "./storage";
 import type { UpdateRun } from "./types";
 import { assessmentHasNoTarget } from "./assessment";
 
@@ -34,12 +34,16 @@ const dailyDependencies = {
   expire: (projectId?: string) => expireInterruptedAssessments(Date.now(), projectId),
 };
 
-export async function planDailyAssessments(dependencies = dailyDependencies, projectId?: string, batch?: string) {
+export async function planDailyAssessments(dependencies = dailyDependencies, projectId?: string, batch?: string,
+  excludedOnly = false, history = readUpdateHistory) {
   const projects = (await dependencies.projects(projectId)).filter(project => project.lifecycle === "active" && (!projectId || project.id === projectId));
   if (projectId && !projects.length) throw new ApiError("Le projet de la relance doit être actif.", 409);
+  const previous = excludedOnly ? await history(projects.map(p => p.id)) : undefined;
   await dependencies.expire(projectId);
   const result = { runs: [] as string[], noEligibleTarget: 0, deferred: 0, failed: 0 };
   for (const project of projects) {
+    const last = previous?.get(project.id)?.assessment;
+    if (previous && !last?.excludedTargets?.length && !(last && assessmentHasNoTarget(last))) continue;
     try {
       // Replaying the same Actions run must not enqueue a second assessment.
       const run = await dependencies.start({ projectId: project.id }, async () => {}, {

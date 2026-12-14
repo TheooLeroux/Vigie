@@ -3,7 +3,7 @@ import { assessHosted, assessRailwayRelease } from "./dependency-assessment";
 import { activeNpmReleaseSource } from "./npm-release-source";
 import { sameBrowserInputs } from "./browser-test-proof";
 import { readBrowserTestProof } from "./browser-test-storage";
-import { PublishedUpdateError, awaitProductionUpdate, browserCandidateBaseline, hostedDependencyPreflight, observedBrowserInputs, probeBrowserInputs, previewStatus, startProductionUpdate } from "./preview-service";
+import { PublishedUpdateError, awaitProductionUpdate, browserCandidateBaseline, hostedDependencyPreflight, observedBrowserInputs, probeBrowserInputs, previewStatus, savedPreviews, startProductionUpdate } from "./preview-service";
 import { randomUUID } from "node:crypto";
 import { runProductionWordPress } from "./wordpress-production";
 import { DatabaseCheckError, projectDatabaseCheck } from "./database-check";
@@ -28,7 +28,9 @@ import { activeNodeImage, confirmDeployedNode, preflightNodeRuntime, verifyNodeS
 import { runCommand } from "./process";
 import { nodeRunsWithReceipts, readUpdateRun, readUpdateSource, saveUpdateSnapshot, updateStorage, writeUpdateRun, writeUpdateSource } from "./storage";
 import { createUpdateProgressTracker } from "./progress";
-import { updateScope, updateTargets } from "./targets";
+import { projectTargetSnapshot, updateScope, updateTargets } from "./targets";
+import { reviewBlockedService } from "./review-assessment";
+import { applySourceBlocks } from "./preview-targets";
 import { remainingNpmFindings, type UpdateRun, type UpdateTarget, type UpdateResult, type UpdateStage, type UpdateCheck, type SecurityFinding } from "./types";
 import { npmResidualPolicy } from "./node-security";
 import { dockerRuntimeBase, validateDockerfileCandidate, validatedDockerfileChange, type AlpineRepair, type DockerNodeBase } from "./dockerfile";
@@ -794,7 +796,7 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
       }).map(t => t.id));
       const groups = new Map<string, UpdateTarget[]>();
       for (const target of run.targets) {
-        const scope = target.sharedLock || dependencyChecks.has(target.id) || npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedTargets.has(target.id) ? target.id : executionGroup(target);
+        const scope = run.reviewOnlyIds?.includes(target.id) || target.sharedLock || dependencyChecks.has(target.id) || npmTargets.has(target.id) || pnpmTargets.has(target.id) || hostedTargets.has(target.id) ? target.id : executionGroup(target);
         groups.set(scope, [...groups.get(scope) || [], target]);
       }
       const failures: string[] = [];
@@ -806,6 +808,20 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
           // installing and testing. Refresh due observations before revalidation.
           if (groups.size > 1 && targets.some(t => t.provider === "railway" || t.provider === "vercel"))
             await refreshProjectHosting(run.projectId);
+          if (run.reviewOnlyIds?.includes(targets[0].id)) {
+            const target = targets[0];
+            const { detail, targets: live } = await projectTargetSnapshot(run.projectId);
+            const current = live.find(t => t.id === target.id);
+            const evidence = await readAutomaticControls([target.id]);
+            if (current?.provider === "vercel") applySourceBlocks([current], detail.vercel,
+              await savedPreviews([run.projectId]), [...evidence.values()]);
+            const lock = await db.prepare("SELECT run_id FROM update_locks WHERE scope=?").get(updateScope(target)) as { run_id: string } | undefined;
+            if (targets.length !== 1 || lock?.run_id !== id || !current || JSON.stringify(current) !== JSON.stringify(target))
+              throw new ApiError("Le périmètre du contrôle a changé. Relancez le bilan.", 409);
+            await reviewBlockedService(run, current, results[0], detail, evidence.get(target.id));
+            await persist();
+            continue;
+          }
           const current = await updateTargets(run.projectId);
           for (const target of targets) {
             const next = current.find(item => item.id === target.id);

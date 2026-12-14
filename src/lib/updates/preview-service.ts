@@ -19,7 +19,8 @@ import { readStandalonePnpm, standaloneBuildHash } from "./standalone-pnpm";
 import { inspectArchive, recordArchive } from "./vercel-archive-source";
 import { DatabaseCheckError } from "./database-check";
 import { staticPreflight } from "./vercel-static";
-import { sourceBlock, previewTargets, type PreviewRun } from "./preview-targets";
+import { sourceBlock, previewTargets, deploymentNodePin, type PreviewRun } from "./preview-targets";
+import { receiptVersions } from "./receipt-versions";
 
 const schema = `CREATE TABLE IF NOT EXISTS vercel_preview_runs (
   connection_id TEXT NOT NULL REFERENCES vercel_connections(id) ON DELETE CASCADE,
@@ -241,7 +242,8 @@ export async function hostedDependencyPreflight(key: Key, assessment = false) {
     const mixed = framework === "vite" || framework === "create-react-app";
     const build = remote.production?.dependencyBuild;
     const requestId = build?.requestId;
-    const receipt = !profile && (requestId ? await publishedDependencyReceipt(key, requestId) : await current(key));
+    const pin = service.nodePin;
+    const receipt = (!profile || pin) && (requestId ? await publishedDependencyReceipt(key, requestId) : await current(key));
     const previous = receipt && receipt.environment === "production" && receipt.state === "ready" &&
       receipt.deploymentId === scope.productionId && receipt.commit === scope.commit ? receipt : undefined;
     const renewedMixed = mixed && !profile && !!requestId && previous?.requestId === requestId &&
@@ -250,11 +252,20 @@ export async function hostedDependencyPreflight(key: Key, assessment = false) {
     if (!staticFramework && mixed && !archive && !renewedMixed && profile?.framework !== framework) throw new ApiError("Le framework du verrou actif ne correspond pas au déploiement.", 409);
     const web = archive ? { framework: "vite", scripts: archive.scripts || [] } : !staticFramework && framework && (profile || renewedMixed) ? { framework, scripts: control?.sourceQualification?.scripts ?? [] } : undefined;
     const manager = profile?.manager ?? previous?.manager ?? "npm";
+    if (pin) {
+      const versions = receiptVersions(previous, [[scope.productionId, scope.commit, pin.request, pin.digest]], scope.commit);
+      const installed = new Set(control?.securityCoverage?.inventory?.map(x => x.name + "@" + x.version));
+      if (JSON.stringify(deploymentNodePin(service, remote, control)) !== JSON.stringify(pin) ||
+          !previous || previous.productionId !== build?.baselineId || previous.manager !== pin.manager || manager !== pin.manager ||
+          !versions || !Object.entries(versions).every(([name, version]) => installed.has(name + "@" + version)))
+        throw new ApiError("Le reçu et l’inventaire ne confirment pas la branche Node active.", 409);
+    }
     // Installed inventories can replace source qualifications. The independent
     // workspace proof is still scoped to the service and exact Git revision.
     const standalone = service.standalonePnpm ?? (manager === "pnpm" && !service.root && !archive && service.mode === "git" && previous
       ? (await readStandalonePnpm([{ id: service.id, commit: scope.commit }])).get(service.id) : undefined);
-    const source = { ...await confirmedSource(scope, api, staticFramework, web, archive?.tree), workspaceHash: standaloneBuildHash(standalone, scope.commit, manager) };
+    const source = { ...await confirmedSource(scope, api, staticFramework, web, archive?.tree, pin),
+      ...(pin && { configuredNode: pin.configured }), workspaceHash: standaloneBuildHash(standalone, scope.commit, manager) };
     if (renewedMixed && source.runtimeProfile !== previous.runtimeProfile) throw new ApiError("Les fonctions Vercel ont changé depuis le reçu de production.", 409);
     const release = remote.production?.nodeRelease?.latestVersion;
     const catalogNode = release && /^\d+\.\d+\.\d+$/.test(release) && remote.production?.nodeBranch === release.split(".")[0] + ".x" ? release : undefined;
@@ -352,6 +363,7 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
     if (browserScope && (!browser || scope.commit !== browserScope.commit || scope.productionId !== browserScope.deployment))
       throw new ApiError("La production ou la validité du test navigateur a changé avant publication.", 409);
     const run: PreviewRun = { manager, nodeVersion: source.nodeVersion, archiveTree: source.archiveTree, runtimeProfile: source.runtimeProfile, previousLockDigest: active?.lockDigest, staticFramework, hostedRoutes, autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
+    if (source.configuredNode) run.configuredNode = source.configuredNode;
     const db = await storage();
     const claimed = await db.prepare(`INSERT INTO vercel_preview_runs(connection_id,remote_id,project_id,request_id,active,data) VALUES(?,?,?,?,1,?)
       ON CONFLICT(connection_id,remote_id) DO UPDATE SET project_id=excluded.project_id,request_id=excluded.request_id,active=1,data=excluded.data

@@ -17,6 +17,7 @@ export type UpdateTarget = {
   builder?: string;
   npmDeploymentId?: string;
   sourceBlock?: string;
+  nodePin?: { active: string; configured: string; deployment: string; request: string; digest: string; manager: "npm" | "pnpm" };
   browserValidation?: { commit: string; deployment: string };
   sharedLock?: Pick<import("./shared-lock").SharedLock, "manager" | "member" | "commit" | "deployment"> & { lockHash?: string };
   vercelArchive?: import("./vercel-archive-source").ArchiveProfile;
@@ -66,6 +67,7 @@ export type WordPressManualUpdate = { package: string; version: string; target?:
 export type ManagedNode = { provider: "vercel"; version: string; latestLts: string; branchLatest?: string; migrationAvailable?: boolean; updatePending: boolean; securityUpdate: boolean | null; checkedAt: string };
 export type UpdateResult = {
   preflightOnly?: true;
+  review?: { kind: "catalog" | "sources" | "postgres" | "wordpress"; blocker: string; offers: string[] };
   catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number };
   stopPhase?: "before" | "after";
   assessment?: { changes: string[]; limitation?: string; sourceCommit?: string };
@@ -97,6 +99,7 @@ export type UpdateRun = {
   purpose?: "assessment";
   assessmentOrigin?: "maintenance" | "manual";
   assessmentSources?: Record<string, string>;
+  reviewOnlyIds?: string[];
   nodeReceipts?: import("./node-current").NodeValidationReceipt[];
   id: string;
   projectId: string;
