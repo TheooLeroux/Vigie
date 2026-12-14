@@ -5,6 +5,7 @@ import { currentAssessmentEvidence } from "@/lib/updates/assessment";
 import { projectUpdateActions, updateGroups } from "@/lib/updates/project-actions";
 import type { UpdateState, UpdateTarget } from "@/lib/updates/types";
 import { formatDate } from "./ui";
+import { UpdateTrials } from "./update-trials";
 
 export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
   state: UpdateState;
@@ -86,7 +87,8 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
         t.capability?.status === "manual" ? "Intervention manuelle" : "Installation indisponible"}
       {!notices.some(n => n.targetId === t.id && n.action === reasons.get(t.id)) && <p>{reasons.get(t.id)}</p>}
       {result?.review && <>
-        <strong>Bilan sans installation</strong>
+        <p><strong>Bilan sans installation</strong></p>
+        <UpdateTrials review={result.review} />
         <p>{result.message}</p>
         {!!result.review.offers.length && <details>
           <summary>Détail du contrôle ({result.review.offers.length})</summary>

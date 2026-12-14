@@ -20,6 +20,10 @@
 .updates-embedded .updates-heading{border-top:1px solid var(--line);padding-top:14px}
 .updates-embedded .updates-heading p{margin:0}
 .daily-assessment{width:100%;margin-top:0}
+.update-trials{margin:8px 0;padding:8px 12px;border-left:3px solid var(--line);line-height:1.55;overflow-wrap:anywhere}
+.update-trials summary{cursor:pointer;font-weight:600}
+.update-trials ul{padding-left:18px}
+.update-trials details,.update-trials li{margin-top:5px}
 .daily-assessment>p,.daily-assessment>details{margin-top:10px;font-size:12px;line-height:1.7}
 .daily-assessment .updates-target:last-of-type{border-bottom:0}
 .daily-assessment ul{margin-top:8px}

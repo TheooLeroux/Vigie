@@ -101,6 +101,9 @@ export async function reviewBlockedService(run: UpdateRun, target: UpdateTarget,
         directOffers(target.name,control.updates,sc.directVersions ?? {}),result.review);
       if (trials.length) {
         result.review.trials = trials;
+        if (result.review.decision) result.message=result.message
+          .replace("avant de sélectionner une combinaison.","avant publication.")
+          .replace("changement(s) à tester.","changement(s) proposé(s) par le catalogue.");
         result.message = result.message.replace(" Aucune compilation lancée.", "").replace(" Sélection isolée non vérifiée.", "");
       }
     }
