@@ -15,7 +15,7 @@ import { debianPinPattern } from "./railpack-debian";
 import type { UpdateCheck, UpdateTarget } from "./types";
 
 const railpackVersion = "0.43.0";
-const railpackFrontend = "ghcr.io/railwayapp/railpack-frontend@sha256:355ef61fae6f2551103cd8b10c710cb07167dd353d561f15c69b8d7ac1c676cc";
+export const railpackFrontend = "ghcr.io/railwayapp/railpack-frontend@sha256:355ef61fae6f2551103cd8b10c710cb07167dd353d561f15c69b8d7ac1c676cc";
 const exact = z.string().regex(/^\d+\.\d+\.\d+$/);
 const config = z.strictObject({
   packages: z.strictObject({ caddy: exact }),

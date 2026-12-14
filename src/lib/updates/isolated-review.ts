@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, writeFile, rm, copyFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, writeFile, rm, copyFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { valid, gt, satisfies, major } from "semver";
@@ -6,8 +6,9 @@ import { chooseTrials, exactLock, intermediate, reuseTrial, screened, trialKey }
 import { z } from "zod";
 import { parse } from "yaml";
 import { githubUpdateToken, repositoryAllowed } from "./github";
-import { runCommand } from "./process";
+import { PeerResolutionError, runCommand } from "./process";
 import { readRailwayInstance } from "./providers";
+import { inspectHost, prepareRailpack } from "./trial-host";
 import { repairReasons } from "./project-repair";
 import type { UpdateResult, UpdateTarget } from "./types";
 
@@ -65,6 +66,12 @@ const hardening = ["run","--rm","--init","--read-only","--cap-drop=ALL","--secur
 const mount = (source: string, target: string, readonly = true) => ["--mount",
   "type=bind,source=" + source + ",target=" + target + (readonly ? ",readonly" : "")];
 
+export async function trialDirectory(work:string) {
+  const dir=await mkdtemp(join(work,"prepared-"));
+  // The parent stays private. Docker only mounts this child read-only for the Node user.
+  await chmod(dir,0o755);
+  return dir;
+}
 export function offlineArguments(source: string, prepared: string, profile: Profile) {
   if (!/^(?:20|22|24|26)(?:\.\d+\.\d+)?$/.test(profile.node) ||
       profile.member && !/^[\w-]+(?:\/[\w-]+)*$/.test(profile.member)) throw new Error("Profil non qualifié");
@@ -99,7 +106,9 @@ async function install(prepared: string, profile: Profile, update: boolean, work
     : (workspace ? "npm update --workspace=" + profile.member + " --package-lock-only --ignore-scripts --no-audit --no-fund && " :
        update ? refresh + " && " : "") + npm;
   await runCommand("docker", [...hardening,"--user="+process.getuid!()+":"+process.getgid!(),"-w","/prepared",
-    ...mount(prepared,"/prepared",false),image,"sh","-ec",command], {timeout: 240_000});
+    ...mount(prepared,"/prepared",false),image,"sh","-ec",command], {timeout: 240_000,peerResolution:true,
+      errorPatterns:[{pattern:/ERR_PNPM_PEER_DEP_ISSUES|ERESOLVE/,message:"peer"},
+        {pattern:/ERR_PNPM_UNSUPPORTED_ENGINE|EBADENGINE/,message:"engine"}]});
 }
 
 export function publicLock(raw: string) {
@@ -157,8 +166,14 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
   if (!kind) return trials;
   const repo = target.repository;
   const unavailable = (message: string): Trial => ({scope:"Essai isolé",status:"incomplete",message});
+  let deployedManifest:unknown;
   if (target.provider==="railway") {
-    try { trials.push(railwayActivity((await readRailwayInstance(target)).serviceInstance,deployment,kind==="schedule")); }
+    try {
+      const instance=(await readRailwayInstance(target)).serviceInstance;
+      const activity=railwayActivity(instance,deployment,kind==="schedule");
+      trials.push(activity);
+      if (activity.status==="passed" && instance.builder==="RAILPACK") deployedManifest=instance.activeDeployments[0].meta?.serviceManifest;
+    }
     catch { trials.push(unavailable("État des processus Railway à confirmer.")); }
   }
   if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[a-f0-9]{40}$/.test(commit) ||
@@ -190,17 +205,21 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     const profile = { git, custom, node, member, pnpm };
     if (!node || git && (!member || target.sharedLock?.commit !== commit || target.sharedLock.member !== member))
       return [unavailable("Version de Node ou périmètre du workspace non confirmé.")];
-    if (kind === "builder") trials.push(unavailable("Production Nixpacks, cible Railpack. Essai de compatibilité Node en conteneur, sans migration du constructeur."));
     if (kind === "schedule") trials.push(unavailable("Tâche planifiée. Aucune exécution de la sauvegarde ni accès à la destination réelle."));
-    if (kind === "runtime" || custom) {
+    if (target.provider==="vercel") {
       const config = await readFile(join(root,"vercel.json"),"utf8").catch(()=>"{}");
       const settings = JSON.parse(config);
-      if (settings.buildCommand || settings.installCommand) trials.push(unavailable("Le fichier vercel.json impose une commande de construction ou d’installation. Le reçu de l’hébergeur reste nécessaire."));
+      trials.push(await inspectHost(target,deployment,commit,settings,node,engine || undefined)
+        .catch(()=>unavailable("Paramètres du déploiement Vercel non confirmés.")));
     }
     const lock = pnpm ? "pnpm-lock.yaml" : "package-lock.json";
     const artifacts = manifest ? await readFile(join(source,lock),"utf8").catch(()=>undefined) : undefined;
     if (manifest && !artifacts) return [...trials,unavailable("Le fichier "+lock+" est absent de la racine testée.")];
     if (artifacts && !publicLock(artifacts)) return [...trials,unavailable("Le fichier "+lock+" contient un format ou une source de paquets à qualifier.")];
+    if (kind==="builder") {
+      if (manifest && artifacts && pnpm && deployedManifest) trials.push(...await prepareRailpack(work,deployedManifest,manifest,artifacts));
+      else trials.push(unavailable("Le déploiement Nixpacks ou les entrées Railpack restent à confirmer."));
+    }
     const manifests = git ? files.filter(f=>f==="package.json" || /^[\w-]+(?:\/[\w-]+)+\/package\.json$/.test(f)) : ["package.json"];
     if (manifests.length > 80 || git && !manifests.includes(member+"/package.json")) return [unavailable("Périmètre du workspace non vérifié.")];
     stage = "Confirmation du conteneur Node";
@@ -212,7 +231,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     const worker=await readFile(join(process.cwd(),"scripts/isolated-review.cjs"),"utf8");
     let runtime = node;
     const attempt = async (chosen:string[]):Promise<Trial> => {
-      const prepared = await mkdtemp(join(work,"prepared-"));
+      const prepared = await trialDirectory(work);
       try {
         const args = offlineArguments(source,prepared,profile).map(a=>a===tag ? image : a);
         const pkg = manifest && JSON.parse(manifest);
@@ -235,14 +254,23 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
           }
           await copyFile(join(source,lock),join(prepared,lock));
           try { await install(prepared,profile,!!chosen.length,git,image); }
-          catch { return {scope,status:"incomplete",message:"Installation isolée du verrou non confirmée. Scripts d’installation désactivés."}; }
+          catch (error) {
+            if (error instanceof PeerResolutionError) return {scope,status:"blocked",message:error.message.slice(0,320)};
+            if (error instanceof Error && ["peer","engine"].includes(error.message))
+              return {scope,status:"blocked",message:error.message==="peer"?"Conflit de dépendances homologues lors de la résolution stricte.":"Version du moteur incompatible."};
+            return {scope,status:"incomplete",message:"Installation isolée du verrou non confirmée. Scripts d’installation désactivés."};
+          }
         }
         const resolved=manifest ? await readFile(join(prepared,lock),"utf8") : "";
         if (chosen.length && (!publicLock(resolved) || !exactLock(resolved,chosen)))
           return unavailable("Versions réellement résolues différentes ou registre non confirmé.");
         stage = "Exécution sans réseau";
         const key=trialKey([target.id,repo,target.root,commit,deployment,branch,profile,image,worker,artifacts,resolved,pkg,chosen]);
-        return await reuseTrial(key,async()=>JSON.stringify(report.parse(JSON.parse(await runCommand("docker",args,{timeout:660_000})))),
+        return await reuseTrial(key,async()=>{
+          const output=await runCommand("docker",args,{timeout:660_000});
+          stage="Lecture du rapport isolé";
+          return JSON.stringify(report.parse(JSON.parse(output)));
+        },
           raw=>{ const result=trialReport(scope,raw,node,engine || undefined); runtime=JSON.parse(raw).node; return result; });
       } catch {
         return unavailable(stage+" non confirmée.");
