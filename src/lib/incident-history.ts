@@ -22,7 +22,8 @@ function receipt(postgres: boolean) {
       ${message} = 'Versions WordPress publiées et vérifiées.',
     'checkpoint',CASE
       WHEN ${stage}='failed' AND ${message} IN ('La récolte ne décrit plus la production Vercel active.',
-        'La production Vercel a changé depuis le début du bilan.') THEN 'vercel'
+        'La production Vercel a changé depuis le début du bilan.',
+        'La production Vercel a changé. Actualisez le relevé.') THEN 'vercel'
       WHEN ${stage}='failed' AND (${message}='Le registre officiel refuse la lecture de l’image (403).'
         OR ${message} LIKE 'Tailscale · versions GitHub · HTTP 403.%'
         OR ${message} LIKE 'Tailscale · authentification Docker · HTTP 403.%'
