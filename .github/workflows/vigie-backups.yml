@@ -21,7 +21,7 @@ on:
       mode:
         description: Vérifier le périmètre ou lancer une sauvegarde
         type: choice
-        options: [preflight, capture, linked-wordpress, trial-local]
+        options: [preflight, capture, linked-wordpress, trial-local, refresh-agent]
         default: preflight
 
 permissions:
@@ -99,6 +99,7 @@ jobs:
               ;;
             automatic) args+=(--linked) ;;
             trial-local) args+=(--site francofil.fr --trial-local) ;;
+            refresh-agent) args+=(--site francofil.fr --refresh-agent) ;;
             preflight|capture|verify-r2)
               args+=(--site "${SITE:-nes-proworking.fr}")
               if [[ "$MODE" == preflight ]]; then args+=(--preflight); fi
@@ -107,3 +108,21 @@ jobs:
             *) exit 1 ;;
           esac
           node --import tsx scripts/backup-worker.ts "${args[@]}"
+  confirm:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'refresh-agent' && github.ref == 'refs/heads/main'
+    needs: backup
+    environment: vigie-maintenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --import tsx scripts/confirm-agent-snapshot.ts
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+          VIGIE_CONNECTOR_ENCRYPTION_KEY: ${{ secrets.VIGIE_UPDATES_ENCRYPTION_KEY }}
