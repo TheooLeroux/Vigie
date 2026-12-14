@@ -27,6 +27,28 @@ export type BackupDatabase = {
 
 type Dump = { file: string; tableDataEntries: number };
 
+// PostgreSQL diagnostics may contain hosts, roles and table names. Only emit
+// fixed labels, even if a provider returns a connection string as an error.
+const dumpErrors = [
+  { pattern: /password authentication failed|no password supplied|tenant or user not found/i, message: "Export PostgreSQL refusé par le serveur. Vérifier le compte de sauvegarde." },
+  { pattern: /permission denied|must be owner|insufficient privilege/i, message: "Droits de lecture insuffisants pour l’export PostgreSQL." },
+  { pattern: /certificate verify failed|root certificate|SSL certificate/i, message: "Certificat PostgreSQL non vérifié." },
+  { pattern: /connection timed out|timeout expired|connection refused|could not translate host name|server closed the connection/i, message: "Connexion à PostgreSQL indisponible pendant l’export." },
+  { pattern: /server version mismatch/i, message: "Version du client pg_dump incompatible avec le serveur." },
+  { pattern: /lock timeout/i, message: "Une table est restée verrouillée pendant l’export PostgreSQL." },
+];
+
+export function backupDiagnostic(error: unknown) {
+  const reason = error instanceof Error ? error.message : "";
+  if (dumpErrors.some(entry => entry.message === reason)) return reason;
+  if (reason.startsWith("L’étape pg_dump ")) return "Échec de l’export PostgreSQL.";
+  if (reason.startsWith("L’étape pg_restore ") || reason.startsWith("Données attendues absentes")) return "Export PostgreSQL non vérifié.";
+  if (reason.startsWith("L’étape python3 ")) return "Échec de la création de l’archive.";
+  if (reason === "Créneau occupé.") return reason;
+  if (reason === "Production ou configuration modifiée.") return reason;
+  return "Échec technique";
+}
+
 export type BackupProfile<T extends BackupService> = {
   projectId: string;
   linkedSource?: LinkedPlatformBackup;
@@ -114,7 +136,7 @@ export async function captureDatabase(folder: string, database: BackupDatabase, 
     : archive;
   const postgres = (tool: string, args: string[], timeout: number, env?: NodeJS.ProcessEnv) => windows
     ? runCommand("wsl.exe", ["-d", "Debian", "--", "/usr/lib/postgresql/" + database.windowsClient + "/bin/" + tool, ...args], { env, timeout })
-    : runCommand(tool, args, { env, timeout });
+    : runCommand(tool, args, { env, timeout, errorPatterns: tool === "pg_dump" ? dumpErrors : undefined });
   if ("capture" in database) await database.capture(archive);
   else await postgres("pg_dump", [
     "--no-password", "--format=custom", "--lock-wait-timeout=10s", ...(database.dumpOptions ?? []), "--file=" + output,
