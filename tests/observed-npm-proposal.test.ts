@@ -6,6 +6,32 @@ import { tmpdir } from "node:os";
 import { proposeObservedNpm, receiptVersions } from "../src/lib/updates/observed-npm-proposal";
 import type { PreviewRun } from "../src/lib/updates/preview-targets";
 
+test("Un reçu seul ne permet pas de conserver des types hors ligne Node, même après un calcul en cache", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "vigie-types-"));
+  const name = "@types/node", pinned = "26.4.1", head = "26.5.0";
+  let warning = false;
+  const transport: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === "api.osv.dev") return Response.json({
+      results: JSON.parse(String(init?.body)).queries.map(() => ({ vulns: warning ? [{ id: "GHSA-test" }] : [] })),
+    });
+    const headers = { etag: '"types"' };
+    if (init?.method === "HEAD") return new Response(null, { headers });
+    const latest = {name, version: head};
+    return Response.json(url.pathname.endsWith("/latest") ? latest : {
+      "dist-tags": {latest: head}, versions: {[pinned]: {name, version: pinned}, [head]: latest},
+    }, {headers});
+  };
+  const run = (verified?: string) => proposeObservedNpm({[name]:pinned}, "24.24.0", "build", join(folder,"plan.sqlite"), transport, [], verified);
+  try {
+    assert.equal((await run(pinned)).proposed[name], pinned);
+    await assert.rejects(run(), /Aucune version admissible/);
+    await assert.rejects(run(head), /Aucune version admissible/);
+    warning = true;
+    await assert.rejects(run(pinned), /Aucune version admissible/);
+  } finally { rmSync(folder, {recursive:true, force:true}); }
+});
+
 test("Le reçu fournit les versions déployées et doit correspondre aux quatre identifiants de la récolte", () => {
   const digest = "1".repeat(64),
     commit = "a".repeat(40);

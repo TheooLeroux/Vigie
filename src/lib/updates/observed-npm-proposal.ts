@@ -59,7 +59,8 @@ export async function proposeObservedNpm(
   context: string,
   journal: string,
   transport: typeof fetch = fetch,
-  failureEvidence: FailureEvidence[] = []
+  failureEvidence: FailureEvidence[] = [],
+  verifiedNodeTypesVersion?: string
 ) {
   const started = performance.now();
   const metrics = { npmRequests: 0, osvRequests: 0, solverCalls: 0, reusedDecisions: 0 };
@@ -77,7 +78,8 @@ export async function proposeObservedNpm(
     );
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
     db.prepare("DELETE FROM observed_npm_plans WHERE created<=?").run(cutoff);
-    const key = hash(JSON.stringify([context, runtime, before, failureEvidence]));
+    const verifiedNodeTypesTarball = !!verifiedNodeTypesVersion && before["@types/node"] === verifiedNodeTypesVersion;
+    const key = hash(JSON.stringify([context, runtime, before, failureEvidence, verifiedNodeTypesTarball]));
     return await withPlanningSession(async () => {
       const seen = new Map<string, Checked[number]>();
       async function screen(items: PackageIdentity[]) {
@@ -133,6 +135,7 @@ export async function proposeObservedNpm(
           {},
           {
             migrateNode: false,
+            verifiedNodeTypesTarball,
             lockedVersions: before,
             recoverPrereleaseTag: true,
             retainLockedDeprecated: new Set(Object.keys(before)),
@@ -140,7 +143,11 @@ export async function proposeObservedNpm(
             screen: async (items) => {
               const safe = await screen(items);
               if (allowResidual)
-                for (const item of items) if (installed.has(packageIdentity(item))) safe.add(packageIdentity(item));
+                for (const item of items) {
+                  // Retaining types outside the runtime line requires a clean advisory check.
+                  if (item.name === "@types/node" && item.version.split(".")[0] !== runtime.split(".")[0]) continue;
+                  if (installed.has(packageIdentity(item))) safe.add(packageIdentity(item));
+                }
               for (const item of items)
                 if (refusedVersion(failureEvidence, item.name, item.version)) safe.delete(packageIdentity(item));
               return safe;
