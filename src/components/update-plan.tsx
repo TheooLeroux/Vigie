@@ -1,0 +1,69 @@
+import type { ProjectObservationDetail } from "@/lib/types";
+import { productionTargetHeld } from "@/lib/production-observation";
+import { currentAssessmentEvidence } from "@/lib/updates/assessment";
+import { projectUpdateActions, updateGroups } from "@/lib/updates/project-actions";
+import type { UpdateState, UpdateTarget } from "@/lib/updates/types";
+import { formatDate } from "./ui";
+
+export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
+  state: UpdateState;
+  detail?: ProjectObservationDetail;
+  selected: string[];
+  disabled: boolean;
+  onToggle: (ids: string[], checked: boolean) => void;
+}) {
+  const { reasons, hosted } = projectUpdateActions(state);
+  const groups = updateGroups(state);
+  const evidence = detail ? currentAssessmentEvidence(detail, state) : [];
+  const active = state.targets.filter(t => !detail || !productionTargetHeld(detail, t.provider, t.remoteId));
+  const held = state.targets.length - active.length;
+  const blocked = active.filter(t => reasons.has(t.id));
+  const run = state.assessment;
+  const ready = groups.flat();
+  function describe(target: UpdateTarget) {
+    const current = evidence.find(r => r.targetId === target.id);
+    const proposal = current?.stage === "completed" ? current.assessment : null;
+    const previous = run?.results.find(r => r.targetId === target.id);
+    const preview = hosted.find(p => target.provider === "vercel" && p.remoteId === target.remoteId && p.connectionId === target.connectionId);
+    const route = preview ? "Dépendances sur Vercel" : target.mode === "wordpress" ? "Extensions et thèmes WordPress" :
+      target.mode === "image" ? "Image Railway" : target.browserValidation ? "Publication avec test navigateur" :
+      target.capability?.label || target.provider;
+    const status = current?.stage === "failed" ? "Bilan en échec" :
+      current?.preflightOnly ? "Contrôles préalables uniquement" :
+      proposal ? proposal.changes.length ? "Proposition validée" : "Aucun changement validé" :
+      previous ? "Bilan à actualiser" : "Bilan à effectuer";
+    return <div key={target.id} className="update-plan-service">
+      <strong>{target.name}</strong><small>{route}</small>
+      <span>{status}</span>
+      {current?.stage === "failed" && <p className="maintenance-warning">{current.message}</p>}
+      {!!proposal?.changes.length && <details>
+        <summary>{proposal.changes.length} changement(s) proposé(s)</summary>
+        <ul>{proposal.changes.map(change => <li key={change}>{change}</li>)}</ul>
+      </details>}
+    </div>;
+  }
+  return <div className="update-plan">
+    <div className="update-plan-caption">
+      <strong>{ready.length === 1 ? "1 service éligible" : ready.length + " services éligibles"} sur {active.length}</strong>
+      {run && <small>Dernier bilan · {formatDate(run.updatedAt)}</small>}
+    </div>
+    {!!held && <p className="updates-note">{held === 1 ? "Une ancienne destination exclue" : held + " anciennes destinations exclues"} de la maintenance.</p>}
+    {!!ready.length && <fieldset disabled={disabled}>
+      <legend>Services à mettre à jour en production</legend>
+      {groups.map(group => <div key={group[0].id} className="update-plan-group">
+        <input type="checkbox" checked={group.every(t => selected.includes(t.id))}
+          aria-label={"Sélectionner " + group.map(t => t.name).join(", ")}
+          onChange={event => onToggle(group.map(t => t.id), event.target.checked)} />
+        <div>{group.map(describe)}
+          {group.length > 1 && <small>Dépôt partagé · Ces services sont traités ensemble.</small>}
+        </div>
+      </div>)}
+    </fieldset>}
+    {blocked.map(t => <div key={t.id} className="update-plan-block">
+      <strong>{t.name}</strong> · {state.failedInspectionIds?.includes(t.id) ? "Inspection en échec" :
+        t.capability?.status === "manual" ? "Intervention manuelle" : "Installation indisponible"}
+      <p>{reasons.get(t.id)}</p>
+    </div>)}
+    {active.some(t => t.mode === "wordpress") && <p className="updates-note">Le cœur WordPress conserve sa version. Les composants privés ou sans offre compatible restent à traiter séparément.</p>}
+  </div>;
+}

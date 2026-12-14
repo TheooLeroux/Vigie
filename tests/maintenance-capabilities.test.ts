@@ -5,7 +5,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { maintenanceCapability, matchingQualification, qualifySources, sourceFamily, SourceQualificationError } from "../src/lib/updates/capabilities";
 import { checkNodeEndpoint, nodeCompletionMessage } from "../src/lib/updates/executor";
-import { projectUpdateActions } from "../src/lib/updates/project-actions";
+import { projectUpdateActions, selectedActions, updateGroups } from "../src/lib/updates/project-actions";
+import { UpdatePlan } from "../src/components/update-plan";
 import { sourceImpact } from "../src/lib/updates/source-impact";
 import { MaintenanceScope, UpdateReadiness } from "../src/components/project-updates";
 import { scanCurrentNode } from "../src/lib/updates/node-monitor";
@@ -129,6 +130,26 @@ test("La fiche de 3DQuote propose le parcours Vercel et respecte une publication
   assert.match(renderToStaticMarkup(createElement(UpdateReadiness, { state })), /1 service éligible/);
   assert.deepEqual(projectUpdateActions({ ...state, blockedTargetIds: [site.id] }).hosted, []);
   assert.deepEqual(projectUpdateActions({ ...state, previews: [{ ...preview, reason: "Source à confirmer." }] }).hosted, []);
+});
+
+test("Mise à jour ciblée : un dépôt partagé reste groupé, les services indépendants restent facultatifs", () => {
+  const other = { ...target, id: "other", name: "API" };
+  const image: UpdateTarget = { ...target, id:"proxy", name:"Proxy", mode:"image", remoteId:"proxy", repository:null };
+  const site: UpdateTarget = { ...target, id:"site", name:"Site", remoteId:"web", provider:"vercel", repository:"other/web" };
+  const preview = { remoteId:"web", connectionId:site.connectionId, name:"Site", reason:"" };
+  const state = { enabled:true, targets:[target,other,image,site], previews:[preview], runs:[] };
+  assert.equal(updateGroups(state).length,3);
+  assert.throws(() => selectedActions(state,[other.id]), /sélection/);
+  assert.throws(() => selectedActions(state,[image.id,image.id]), /sélection/);
+  assert.throws(() => selectedActions({...state,blockedTargetIds:[image.id]},[image.id]), /sélection/);
+  assert.deepEqual(selectedActions(state,[target.id,other.id]).regular,[target.id,other.id]);
+  assert.deepEqual(selectedActions(state,[image.id]).hosted,[]);
+  assert.deepEqual(selectedActions(state,[site.id]).regular,[]);
+  assert.deepEqual(selectedActions(state,[site.id]).hosted,[preview]);
+  const html = renderToStaticMarkup(createElement(UpdatePlan,{state,disabled:false,selected:[image.id],onToggle() {}}));
+  assert.match(html,/Dépôt partagé/);
+  assert.equal(html.match(/type="checkbox"/g)?.length,3);
+  assert.equal(html.match(/checked=""/g)?.length,1);
 });
 
 test("Un lancement inclut le service Vercel et tous les services Railway admissibles une seule fois", () => {

@@ -3,11 +3,11 @@ import { z } from "zod";
 import { auditActor, withAuditActor } from "../audit-context";
 import { log, requireProject, transaction } from "../db";
 import { ApiError } from "../http";
-import { dispatchUpdate, githubRequest, updateRunner } from "./github";
+import { dispatchAssessment, dispatchUpdate, githubRequest, updateRunner } from "./github";
 import { readUpdateHistory, readUpdateRun, readUpdateSource, updateStorage, writeUpdateRun, writeUpdateSource } from "./storage";
 import { projectTargetSnapshot, updateScope, updateTargets } from "./targets";
 import { applySourceBlocks, previewTargets } from "./preview-targets";
-import { projectUpdateActions } from "./project-actions";
+import { selectedActions } from "./project-actions";
 import { servicePublication } from "./publication-status";
 import { savedPreviews, startProductionUpdate } from "./preview-service";
 import { activeUpdateStages, type UpdateRun, type UpdateState } from "./types";
@@ -25,7 +25,15 @@ import { controlSource } from "../automatic-control-state";
 import { railwayTrackingState } from "../railway";
 import { railpackImageIdentity } from "./railpack-image-report";
 import { projectRailpackReports } from "./railpack-image-control";
-import { assessmentHasNoTarget, noAssessmentTargetMessage } from "./assessment";
+import { assessmentHasNoTarget, noAssessmentTargetMessage, failedWordPressInspections } from "./assessment";
+import type { ProjectObservationDetail } from "../types";
+
+function eligibleForAssessment(detail: ProjectObservationDetail, targets: UpdateState["targets"]) {
+  const hosted = previewTargets(detail.project, detail, { targets }, true, true);
+  return targets.filter(t => allowsAutomaticMaintenance(t) ||
+    (t.provider === "vercel" && !t.sharedLock && !t.sourceBlock && t.unavailable === vercelNodeSuspended &&
+      hosted.some(h => h.connectionId === t.connectionId && h.remoteId === t.remoteId && !h.reason)));
+}
 
 function attentionScopes(run: UpdateRun) {
   const targets = run.targets || [];
@@ -73,20 +81,34 @@ export async function projectUpdates(projectId: string): Promise<UpdateState> {
       .sort((first, second) => second.checkedAt.localeCompare(first.checkedAt))[0];
     return { targetId: target.id, licenses };
   });
-  return { assessment, wordpressSettings, publications, enabled: updatesEnabled(), disabledReason: updatesDisabledReason(), targets, previews, railpackImageReports, automaticControls: automaticControls.filter(item => item !== null), currentSecurity, runs,
+  const assessmentTargetIds = eligibleForAssessment(detail, targets).filter(t => !blockedScopes.has(updateScope(t))).map(t => t.id);
+  return { assessment, assessmentTargetIds, failedInspectionIds: failedWordPressInspections(detail, {targets, assessment, runs, enabled: updatesEnabled()}),
+    wordpressSettings, publications, enabled: updatesEnabled(), disabledReason: updatesDisabledReason(), targets, previews, railpackImageReports, automaticControls: automaticControls.filter(item => item !== null), currentSecurity, runs,
     blockedTargetIds: targets.filter(target => blockedScopes.has(updateScope(target))).map(target => target.id),
     pendingRuns: pending.map(({ id, stage, updatedAt, message }) => ({ id, stage, updatedAt, message })),
   };
 }
+const projectRequest = z.object({ projectId: z.uuid(), requestId: z.uuid() }).strict();
+export async function startManualAssessment(raw: unknown, dispatch = dispatchAssessment) {
+  const { projectId, requestId } = projectRequest.parse(raw);
+  if (!updatesEnabled()) throw new ApiError(updatesDisabledReason() || "Bilan indisponible.", 503);
+  const state = await projectUpdates(projectId);
+  if (state.previews?.some(t => t.run && ["starting","building"].includes(t.run.state)))
+    throw new ApiError("Une publication Vercel est en cours.", 409);
+  const targetIds = state.assessmentTargetIds;
+  if (!targetIds?.length) throw new ApiError(noAssessmentTargetMessage, 409);
+  const run = await startProjectUpdate({ projectId, targetIds }, dispatch, { assessment: true, requestId });
+  return { id: run.id, stage: run.stage, message: run.message };
+}
 export async function startFullProjectUpdate(raw: unknown) {
-  const { projectId, requestId } = z.object({ projectId: z.uuid(), requestId: z.uuid() }).strict().parse(raw);
+  const { projectId, requestId, targetIds } = projectRequest.extend({targetIds:z.array(z.string().min(1).max(300)).min(1).max(30).optional()}).parse(raw);
   const state = await projectUpdates(projectId);
   if (state.assessment && activeUpdateStages.includes(state.assessment.stage)) throw new ApiError("Un bilan préalable est en cours.", 409);
   if (state.runs.some(run => activeUpdateStages.includes(run.stage) && run.requestId !== requestId) ||
       state.previews?.some(t => t.run && ["starting", "building"].includes(t.run.state) && t.run.requestId !== requestId)) {
     throw new ApiError("Une mise à jour est déjà en cours.", 409);
   }
-  const { hosted, regular, reasons } = projectUpdateActions(state);
+  const { hosted, regular, reasons } = selectedActions(state, targetIds);
   if (!hosted.length && !regular.length) throw new ApiError(reasons.values().next().value || "Aucun service éligible.", 409);
 
   const launches = hosted.map(async ({ connectionId, remoteId }) => {
@@ -98,8 +120,11 @@ export async function startFullProjectUpdate(raw: unknown) {
     if (run.stage === "failed") throw new ApiError(run.message, 409);
   })());
   const results = await Promise.allSettled(launches);
-  return { errors: results.flatMap(result => result.status === "rejected" ?
-    [result.reason instanceof ApiError ? result.reason.message : "Le lancement d’un service reste à vérifier."] : []) };
+  const names = hosted.map(t => t.name);
+  if (regular.length) names.push(state.targets.filter(t => regular.includes(t.id)).map(t => t.name).join(", "));
+  return { ...(targetIds && { accepted: names.filter((_,i) => results[i].status === "fulfilled") }),
+    errors: results.flatMap((result,i) => result.status === "rejected" ?
+      [(targetIds ? names[i] + " · " : "") + (result.reason instanceof ApiError ? result.reason.message : "Le lancement d’un service reste à vérifier.")] : []) };
 }
 
 const startSchema = z.object({ projectId: z.string().uuid(), targetIds: z.array(z.string().max(300)).min(1).max(30).optional() });
@@ -110,24 +135,23 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
   const { targets: all, detail } = await projectTargetSnapshot(input.projectId);
   if (all.some(t => t.provider === "vercel"))
     applySourceBlocks(all, detail.vercel, await savedPreviews([input.projectId]));
-  const hosted = options.assessment ? previewTargets(detail.project, detail, { targets: all }, true, true) : [];
-  const hostedAssessment = (t: UpdateRun["targets"][number]) => t.provider === "vercel" && !t.sharedLock && !t.sourceBlock &&
-    t.unavailable === vercelNodeSuspended && hosted.some(h => h.connectionId === t.connectionId && h.remoteId === t.remoteId && !h.reason);
+  const eligible: UpdateState["targets"] = options.assessment ? eligibleForAssessment(detail, all) : all.filter(allowsAutomaticMaintenance);
   const targets = input.targetIds ? input.targetIds.map(id => {
     const target = all.find(target => target.id === id);
     if (!target) throw new ApiError("Ce service ne fait pas partie de ce projet.", 404);
     return target;
-  }) : all.filter(t => allowsAutomaticMaintenance(t) || hostedAssessment(t));
+  }) : eligible;
   if (!options.assessment && !targets.length && all.length === 1 && all[0].unavailable) throw new ApiError(all[0].unavailable, 409);
-  const blocked = targets.find(t => t.unavailable && !hostedAssessment(t));
+  const blocked = targets.find(t => !eligible.includes(t));
   if ((!targets.length && !options.assessment) || targets.length > 30 || new Set(targets.map(target => target.id)).size !== targets.length || blocked) throw new ApiError(blocked?.unavailable || "Choisissez entre 1 et 30 services distincts pouvant être mis à jour.");
   const now = new Date().toISOString();
   const candidate: UpdateRun = { ...(options.requestId && { requestId: options.requestId }), id: randomUUID(), projectId: input.projectId, stage: "queued", createdAt: now, updatedAt: now, actor: auditActor() || { name: "Équipe Vigie", email: "" }, targets, results: [], excludedTargets: all.filter(target => !targets.some(selected => selected.id === target.id)).map(target => ({ targetId: target.id, name: target.name, reason: target.unavailable || (input.targetIds ? "Service non sélectionné pour cette maintenance." : target.capability?.reason) || "Service non sélectionné." })), message: "La mise à jour des services compatibles va démarrer." };
   const db = await updateStorage();
   if (options.assessment) {
     candidate.purpose = "assessment";
-    candidate.actor = { name: "Bilan quotidien Vigie", email: "" };
-    candidate.message = "Recherche quotidienne de versions stables, sans installation.";
+    if (options.requestId) candidate.assessmentOrigin = "manual";
+    else candidate.actor = { name: "Bilan quotidien Vigie", email: "" };
+    candidate.message = options.requestId ? "Bilan demandé, sans installation." : "Recherche quotidienne de versions stables, sans installation.";
     if (targets.length) {
       const detail = await observedProjectDetail(input.projectId, "live");
       candidate.assessmentSources = Object.fromEntries(targets.flatMap(target => {
@@ -145,11 +169,17 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
     const rows = await db.prepare("SELECT data FROM update_runs WHERE project_id=?").all(input.projectId) as { data: string }[];
     const recorded = rows.map(row => JSON.parse(row.data) as UpdateRun);
     const replay = options.requestId && recorded.find(run => run.requestId === options.requestId);
+    if (replay && Boolean(replay.purpose === "assessment") !== Boolean(options.assessment))
+      throw new ApiError("Cette demande correspond à un autre type d’opération.", 409);
+    if (replay && !options.assessment && (replay.targets.length !== targets.length || targets.some(t => !replay.targets.some(old => old.id === t.id))))
+      throw new ApiError("Cette demande correspond à une autre sélection.", 409);
     if (replay) return { run: replay, created: false };
     const existing = recorded.find(run => activeUpdateStages.includes(run.stage));
+    if (existing && options.requestId && existing.requestId !== options.requestId)
+      throw new ApiError(existing.purpose ? "Un bilan préalable est en cours." : "Une mise à jour est déjà en cours.", 409);
     if (existing?.purpose === "assessment" && !options.assessment) throw new ApiError("Un bilan préalable est en cours. Attendez sa fin avant de lancer une installation.", 409);
     if (existing) return { run: existing, created: false };
-    if (options.assessment) {
+    if (options.assessment && !options.requestId) {
       const today = recorded.filter(run => run.purpose === "assessment" && run.assessmentOrigin !== "maintenance" && run.createdAt.slice(0, 10) === now.slice(0, 10))
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
       if (today) {
@@ -166,6 +196,7 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
       if (!lock.changes) throw new ApiError("Une mise à jour utilise déjà ces sources. Son suivi reste disponible sur le projet concerné.", 409);
     }
     if (!options.assessment) await log("live", "updates.started", "Mise à jour du projet demandée.", input.projectId);
+    else if (options.requestId) await log("live", "updates.assessment_started", "Bilan demandé sans installation pour " + targets.map(t => t.name).join(", ") + ".", input.projectId);
     return { run: candidate, created: true };
   });
   if (created && run.stage === "queued") {

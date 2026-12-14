@@ -36,7 +36,13 @@ export function updateRunner() {
   return /^[\w.-]+\/[\w.-]+$/.test(repository) && ref === "main" && githubUpdateToken(repository) ? { repository, ref, token: githubUpdateToken(repository) } : null;
 }
 export async function dispatchUpdate(id: string, transport: typeof fetch = fetch) {
+  return dispatchRun({ run_id: id }, transport);
+}
+export async function dispatchAssessment(id: string, transport: typeof fetch = fetch) {
+  return dispatchRun({ run_id: id, assessment: true }, transport);
+}
+async function dispatchRun(inputs: { run_id: string; assessment?: true }, transport: typeof fetch) {
   const runner = updateRunner();
   if (!runner) throw new ApiError("Le service de mise à jour doit être activé une fois par un administrateur.", 503);
-  await githubRequest(`/repos/${runner.repository}/actions/workflows/vigie-updates.yml/dispatches`, runner.token, "POST", { ref: runner.ref, inputs: { run_id: id } }, transport);
+  await githubRequest(`/repos/${runner.repository}/actions/workflows/vigie-updates.yml/dispatches`, runner.token, "POST", { ref: runner.ref, inputs }, transport);
 }

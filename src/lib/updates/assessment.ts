@@ -36,6 +36,13 @@ export function currentAssessmentResults(detail: ProjectObservationDetail, state
   return currentAssessmentEvidence(detail, state, now).filter(result => result.stage === "completed" && result.assessment);
 }
 
+export function failedWordPressInspections(detail: ProjectObservationDetail, state: UpdateState) {
+  return currentAssessmentEvidence(detail, state)
+    .filter(result => result.stage === "failed" && /contrôle WordPress.*command_failed/i.test(result.message) &&
+      state.targets.some(t => t.id === result.targetId && t.mode === "wordpress"))
+    .map(result => result.targetId);
+}
+
 // Report only manifest version declarations and known version files. No source
 // code, registry credentials or environment values enter the public assessment.
 export function nodeAssessmentChanges(target: UpdateTarget, before: Record<string, any>, after: Record<string, any>, paths: string[]) {
