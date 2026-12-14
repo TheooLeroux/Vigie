@@ -74,7 +74,7 @@ export async function hostedFiles(api: PreviewApi, id: string, nodes: unknown, r
   return { entries: files.length, tree: tree.tree };
 }
 
-export async function postgresComponent(root: string, url: string | undefined, supabase?: { target: SupabaseTarget; password?: string }) {
+export async function postgresComponent(root: string, url: string | undefined, supabase?: { target: SupabaseTarget; password?: string }, capture = captureDatabase) {
   let env: NodeJS.ProcessEnv;
   if (supabase) {
     const { target, password } = supabase;
@@ -89,7 +89,7 @@ export async function postgresComponent(root: string, url: string | undefined, s
     }
     if (!secret) throw new MissingAccess("Accès SQL Supabase de sauvegarde requis.");
     env = { NODE_ENV:"production", PATH: process.env.PATH, PGHOST: target.poolerHost, PGPORT: "5432", PGDATABASE: "postgres",
-      PGUSER: user + "." + target.ref, PGPASSWORD: secret, PGSSLMODE: "verify-full", PGSSLROOTCERT: "system",
+      PGUSER: user + "." + target.ref, PGPASSWORD: secret, PGSSLMODE: "verify-full", PGSSLROOTCERT: process.env.VIGIE_SUPABASE_BACKUP_CA || "system",
       PGCONNECT_TIMEOUT: "20", PGOPTIONS: "-c default_transaction_read_only=on" };
   } else {
     if (!url) throw new MissingAccess("Connexion PostgreSQL indisponible.");
@@ -97,7 +97,7 @@ export async function postgresComponent(root: string, url: string | undefined, s
   }
   // Managed storage binaries are captured by their own component.
   const scopes = supabase ? ["--schema=public", "--schema=auth", "--schema=storage"] : [];
-  const dump = await captureDatabase(root, { file: "database.dump", windowsClient: 18, requiredTables: [],
+  const dump = await capture(root, { file: "database.dump", windowsClient: 18, requiredTables: [],
     environment: () => env, dumpOptions: [...scopes, "--no-owner", "--no-acl"] }, env);
   return { ...dump, schemas: supabase ? ["public","auth","storage"] : "database", storageBinaries: false };
 }

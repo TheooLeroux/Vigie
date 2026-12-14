@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { cp, mkdtemp, open, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { downloadGitArchive, extractArchive } from "../src/lib/updates/executor";
@@ -74,7 +74,7 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
     await writeFile(worker,gunzipSync(Buffer.from(await dependencyBundle(),"base64")));
     const uid = String(process.getuid!()) + ":" + String(process.getgid!());
     const baseArgs = ["run","--rm","--name",container,"--init","--read-only","--cap-drop=ALL","--security-opt=no-new-privileges",
-      "--pids-limit=1024","--cpus=3","--memory=6g","--user",uid,"--tmpfs","/tmp:rw,exec,size=3g",
+      "--pids-limit=1024","--cpus=" + Math.min(3, availableParallelism()),"--memory=6g","--user",uid,"--tmpfs","/tmp:rw,exec,size=3g",
       "--shm-size=1g","-w","/work","-e","HOME=/tmp","-e","CI=true","-e","HUSKY=0"];
     const runtime = observedNode;
     if (!runtime || !/^\d{1,2}\.\d{1,3}\.\d{1,3}$/.test(runtime)) throw new Error("Runtime du navigateur non qualifié.");
@@ -91,6 +91,13 @@ export async function checkBrowserCandidate(target: UpdateTarget, commit: string
       await cp(source,dir,{recursive:true});
       const args = [...baseArgs,"--mount","type=bind,source="+dir+",target=/work"];
       const errors = [
+        {pattern:/range of CPUs|invalid cpus/i,message:"Quota CPU Docker indisponible pour les tests navigateur."},
+        {pattern:/EROFS|read-only file system/i,message:"Écriture en dehors du répertoire de test refusée."},
+        {pattern:/Inventaire direct différent|Version npm non qualifiée|Déclaration ou version directe/i,message:"La liste des dépendances du reçu ne correspond pas au manifeste du candidat."},
+        {pattern:/combinaison retenue ne se résout pas|Arbre npm installé invalide/i,message:"Le verrou candidat ne se résout pas sur les sources du test navigateur."},
+        {pattern:/Avis OSV supplémentaire|audit du verrou Vercel dépasse/i,message:"Le candidat navigateur dépasse les alertes du reçu de production."},
+        {pattern:/SQLITE_|unable to open database file/i,message:"Journal de préparation du candidat indisponible."},
+        {pattern:/fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN/i,message:"Un registre requis par la préparation du candidat est indisponible."},
         {pattern:/ENOSPC|no space left on device/i,message:"Espace disque insuffisant sur le runner navigateur."},
         {pattern:/EACCES|permission denied/i,message:"Répertoire de qualification navigateur inaccessible."},
         {pattern:/ERESOLVE|EBADENGINE/,message:"Le verrou npm échoue à l’installation stricte dans le runner navigateur."},
