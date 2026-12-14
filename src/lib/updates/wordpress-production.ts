@@ -1,5 +1,6 @@
 import { ApiError } from "../http";
 import { randomUUID } from "node:crypto";
+import { requireLocalBackup } from "./wordpress-agent";
 import { z } from "zod";
 import { withHostingCredentials } from "../hosting-connections";
 import { hostingInstallation } from "../hosting-discovery";
@@ -78,7 +79,10 @@ export async function runProductionWordPress(target: UpdateTarget, result: Updat
   if (changes.length) {
     if (process.env.VIGIE_WORDPRESS_AGENT_PRODUCTION_ENABLED !== "1") throw new Error("Publication WordPress désactivée sur le runner.");
     await progress("checking", "Sauvegarde des fichiers et de la base WordPress sur le compte d’hébergement.");
-    await accountWordPressBackup(target.connectionId, () => confirmedAgentOperation(files, agent, target.root, runId, "backup", { webPhp: plan.php }),
+    await accountWordPressBackup(target.connectionId, async () => {
+      const backup=await confirmedAgentOperation(files, agent, target.root, runId, "backup", { webPhp: plan.php });
+      requireLocalBackup(backup,agent.directory,target.root,runId);
+    },
       () => assertAgentRunStopped(files, agent, target.root, runId)).catch(async error => {
         if (error instanceof WordPressOperationError && error.code === "process_limit") {
           const reason = await qualifyBackupFailure(target, runId);

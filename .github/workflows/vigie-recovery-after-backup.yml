@@ -1,0 +1,56 @@
+name: Vigie · Récupération après sauvegarde
+on:
+  workflow_run:
+    workflows:
+      - Vigie backups · Mon bilan Prévention
+      - Vigie backups
+      - Vigie · sauvegardes des projets liés
+      - Vigie · nouvelle sauvegarde
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      recheck:
+        description: Refaire aussi les essais déjà réussis
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+         contains(fromJSON('["schedule","workflow_dispatch"]'), github.event.workflow_run.event) &&
+         github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-24.04
+    environment: vigie-maintenance
+    timeout-minutes: 8
+    outputs:
+      pending: ${{ steps.plan.outputs.pending }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - id: plan
+        run: node --import tsx scripts/recovery-trial.ts plan
+        env:
+          DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}
+          RECHECK: ${{ inputs.recheck }}
+  restore:
+    needs: plan
+    if: needs.plan.outputs.pending != '[]' && needs.plan.outputs.pending != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: ${{ fromJSON(needs.plan.outputs.pending) }}
+    uses: ./.github/workflows/vigie-recovery-trial.yml
+    with:
+      kind: ${{ matrix.kind }}

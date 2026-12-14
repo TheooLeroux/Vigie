@@ -10,6 +10,7 @@ import {
   DeploymentFailed,
   findSubmittedArchive,
   providerPreflight,
+  requireRecoveryDeployment,
   waitForDeployment,
 } from "./providers";
 import type { UpdateTarget } from "./types";
@@ -36,6 +37,7 @@ type Publication = {
 
 const hosts = {
   preflight: providerPreflight,
+  recovery: requireRecoveryDeployment,
   vercel: deployVercelArchive,
   railway: deployRailwayArchive,
   wait: waitForDeployment,
@@ -185,6 +187,7 @@ export async function publishNpmProposal(input: Publication, provider: Publicati
   if (currentId !== previousId)
     throw new Error("La production a changé depuis la récolte.");
   await databaseGate("before", previousId);
+  await provider.recovery(target,previousId);
   const claim = existing
     ? await db
         .prepare(

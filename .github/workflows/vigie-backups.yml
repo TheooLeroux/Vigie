@@ -21,7 +21,7 @@ on:
       mode:
         description: Vérifier le périmètre ou lancer une sauvegarde
         type: choice
-        options: [preflight, capture, linked-wordpress]
+        options: [preflight, capture, linked-wordpress, trial-local]
         default: preflight
 
 permissions:
@@ -98,6 +98,7 @@ jobs:
               if [[ -n "$SITE" ]]; then args+=(--site "$SITE"); fi
               ;;
             automatic) args+=(--linked) ;;
+            trial-local) args+=(--site francofil.fr --trial-local) ;;
             preflight|capture|verify-r2)
               args+=(--site "${SITE:-nes-proworking.fr}")
               if [[ "$MODE" == preflight ]]; then args+=(--preflight); fi

@@ -242,6 +242,14 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
         ?? (scope.vigieProjectId && await projectDatabaseCheck(scope.vigieProjectId, "before", currentId, http));
       const checks = before ? { databaseChecks: [before] } : {};
       if (before && before.status === "blocked") return { ...next, ...checks, state: "failed", stopPhase: "before", message: before.message };
+      const base = await api("/v13/deployments/"+run.productionId);
+      const latest = await api("/v9/projects/"+scope.projectId);
+      if (base.id!==run.productionId || base.projectId!==scope.projectId || base.readyState!=="READY" ||
+          base.target!=="production" || base.deletedAt || latest.id!==scope.projectId || latest.accountId!==scope.teamId ||
+          latest.targets?.production?.id!==run.productionId || latest.nodeVersion!==project.nodeVersion ||
+          (!run.archiveTree && (base.gitSource?.sha!==run.commit || base.meta?.githubCommitSha!==run.commit)) ||
+          (run.archiveTree && (await archiveTree(api,run.productionId)).tree!==run.archiveTree))
+        return failed("La production de retour, ses sources ou son environnement ne sont plus confirmés.");
       await api("/v10/projects/" + scope.projectId + "/promote/" + id, "POST", {});
       return { ...next, ...evidence, ...checks, state: "building", message: "Combinaison validée. Promotion demandée à Vercel." };
     }
