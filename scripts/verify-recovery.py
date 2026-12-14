@@ -18,6 +18,13 @@ def verify(folder, project, service, kind, site):
             if manifest["format"] != "vigie.site-backup" or manifest["provider"] != "o2switch" or manifest["site"] != site:
                 raise ValueError("site")
             required = ["database.sql", "files.tar.gz"]
+        elif kind == "secondary":
+            db = manifest["database"]
+            if manifest["format"] != "vigie.bilan-secondary" or db["serviceId"] != service:
+                raise ValueError("service")
+            required = [dump["file"] for dump in db["dumps"]]
+            if not 1 <= len(required) <= 10 or required != [f"database-{i}.dump" for i in range(len(required))]:
+                raise ValueError("dumps")
         else:
             db = manifest["database"]
             if manifest["format"] != "vigie.bilan-railway" or db["serviceId"] != service or db["tableDataEntries"] < 1:
@@ -29,7 +36,7 @@ def verify(folder, project, service, kind, site):
                 raise ValueError("size")
             digest = hashlib.sha256()
             with archive.open(name) as stream:
-                if name == "database.dump":
+                if name.endswith(".dump") or name == "database.sql":
                     with (folder / name).open("xb") as file:
                         while block := stream.read(1024 * 1024):
                             file.write(block)
@@ -43,7 +50,8 @@ def verify(folder, project, service, kind, site):
             checks["validate_files"](archive, True)
             checks["validate_database"](archive)
             return {}
-        return {"imageDigest": db["imageDigest"], "volumeId": db["volumeId"], "deploymentId": db["deploymentId"]}
+        tables = [dump["tableDataEntries"] for dump in db["dumps"]] if kind == "secondary" else [db["tableDataEntries"]]
+        return {"imageDigest": db["imageDigest"], "volumeId": db["volumeId"], "deploymentId": db["deploymentId"], "tables": tables}
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ export const railwayPostgresTarget = {
   name: "Postgres",
 };
 
+export const secondaryPostgresId = "44ef2bf4-f57a-4905-ab9a-248e91f6037e";
 export const railwayPostgresMonitorKey = "database:railway-postgres:1:" + railwayPostgresTarget.serviceId;
 export const railwayPostgresMonitorInterval = 14 * 60_000;
 

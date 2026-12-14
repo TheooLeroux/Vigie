@@ -5,7 +5,7 @@ on:
       kind:
         description: Copie à contrôler dans un environnement temporaire
         type: choice
-        options: [postgres, wordpress]
+        options: [postgres, secondary, wordpress]
         required: true
 permissions:
   contents: read
@@ -16,7 +16,7 @@ concurrency:
 jobs:
   check:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    environment: ${{ inputs.kind == 'postgres' && 'vigie-nes-backups' || 'vigie-backups' }}
+    environment: ${{ inputs.kind == 'wordpress' && 'vigie-backups' || 'vigie-nes-backups' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
@@ -35,7 +35,7 @@ jobs:
         id: check
         env:
           TRIAL_KIND: ${{ inputs.kind }}
-          DATABASE_URL: ${{ inputs.kind == 'postgres' && secrets.VIGIE_LINKED_BACKUP_DATABASE_URL || secrets.VIGIE_BACKUP_DATABASE_URL }}
+          DATABASE_URL: ${{ inputs.kind == 'wordpress' && secrets.VIGIE_BACKUP_DATABASE_URL || secrets.VIGIE_LINKED_BACKUP_DATABASE_URL }}
           VIGIE_BACKUP_S3_BUCKET: ${{ secrets.VIGIE_BACKUP_S3_BUCKET }}
           VIGIE_BACKUP_S3_ENDPOINT: ${{ secrets.VIGIE_BACKUP_S3_ENDPOINT }}
           VIGIE_BACKUP_S3_KEY_ID: ${{ secrets.VIGIE_BACKUP_S3_KEY_ID }}

@@ -14,13 +14,14 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     if (child.error || child.status !== 0) {
       const out = String(child.stderr || "") + "\n" + String(child.stdout || "");
       const reason = child.error?.code === "ETIMEDOUT" ? "timeout" :
-        /No Project Settings found|not linked to a project/i.test(out) ? "hosting" :
+        /No Project Settings found|not linked to a project|VERCEL_|\.vercel\/|vercel CLI|convex deploy|CONVEX_DEPLOY_KEY/i.test(out) ? "hosting" :
         /ENETUNREACH|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|ENOTCACHED/i.test(out) ? "network" :
         /missing.*env|environment variable|not configured|must be set|is required/i.test(out) ? "environment" :
         /MODULE_NOT_FOUND|Cannot find module|Cannot find package/i.test(out) ? "module" :
         /error TS\d{4}/.test(out) ? "typescript" : "exit";
       throw Object.assign(new Error("step"), { step, reason });
     }
+    return child.stdout;
   }
   try {
     cpSync(source, root, { recursive: true });
@@ -33,6 +34,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       git("add", "-f", "--", ".");
       git("-c", "user.name=Vigie", "-c", "user.email=trial@localhost", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "snapshot");
       git("archive", "--format=tar", "--output=" + join(root, ".git", "trial.tar"), "HEAD", "--", "package-lock.json", profile.member + "/package.json");
+      env.VERCEL_GIT_COMMIT_SHA = git("rev-parse","HEAD").trim();
       passed.push("git");
     }
     const names = readdirSync(cwd);
@@ -51,7 +53,13 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       for (const step of ["typecheck", "type-check", "test", build]) {
         if (!Object.hasOwn(scripts, step)) continue;
         if (step === "test" && /no test specified/i.test(scripts[step])) continue;
-        invoke(step, "npm", ["run", step]);
+        try { invoke(step, "npm", ["run", step]); }
+        catch(error) {
+          if (step === build && build !== "build" && scripts.build && scripts.build !== scripts[build]) {
+            try { invoke("build", "npm", ["run","build"]); passed.push("build"); } catch { /* Preserve the original hosting failure. */ }
+          }
+          throw error;
+        }
         passed.push(step);
       }
     }

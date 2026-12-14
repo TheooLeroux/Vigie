@@ -1,12 +1,15 @@
 import { database } from "../storage";
-import { railwayPostgresTarget } from "../railway-postgres-monitor";
+import { railwayPostgresTarget, secondaryPostgresId } from "../railway-postgres-monitor";
 import type { Trial } from "./isolated-review";
 import type { UpdateTarget } from "./types";
 
 export type RecoveryArchive = { id: string; created_at: string; sha256: string; bytes: number | string; source_name?: string };
 export function recoverySource(t: Pick<UpdateTarget,"projectId"|"remoteId"|"mode"|"environmentId"|"provider">) {
   if (t.mode === "wordpress" && t.provider === "o2switch") return "o2switch:" + t.remoteId;
-  // The Bilan export captures only the service linked to the backend.
+  if (t.mode === "image" && t.provider === "railway" && t.projectId === railwayPostgresTarget.projectId &&
+      t.remoteId === secondaryPostgresId && t.environmentId === railwayPostgresTarget.environmentId)
+    return "railway:" + railwayPostgresTarget.railwayProjectId + ":postgres";
+  // The primary Bilan export captures only the service linked to the backend.
   if (t.mode === "image" && t.provider === "railway" && t.projectId === railwayPostgresTarget.projectId &&
       t.remoteId === railwayPostgresTarget.serviceId && t.environmentId === railwayPostgresTarget.environmentId)
     return "project:" + t.projectId;
@@ -40,13 +43,15 @@ export async function recoveryReview(target: UpdateTarget, image?: string, deplo
     if (target.mode === "wordpress") {
       const files = verified && evidence.kind === "wordpress";
       return [{scope:"Archive externe",status:files?"passed":"incomplete",message:label+(files ?
-        "Fichiers et export SQL relus et contrôlés. Restauration MySQL non testée." : "Intégrité à reconfirmer dans le stockage.")},
+        "Fichiers et export SQL relus et contrôlés. " + (evidence.maria === "11.4" ? "Restauration MariaDB 11.4 et présence des tables WordPress vérifiées en isolation." : "Restauration de la base à confirmer.") : "Intégrité à reconfirmer dans le stockage.")},
         {scope:"Sauvegarde avant installation",status:"blocked",message:"L’agent a dépassé son délai. La copie externe ne remplace pas le point de retour attendu par l’agent."}];
     }
-    const restored = verified && evidence.kind === "postgres" && deployment && evidence.deploymentId === deployment &&
+    const restored = verified && evidence.kind === (target.remoteId === secondaryPostgresId ? "secondary" : "postgres") &&
+      deployment && evidence.deploymentId === deployment &&
       image?.endsWith("@"+evidence.imageDigest);
     return [{scope,status:restored?"passed":"incomplete",message:label+(restored ?
-      "Export restauré et tables vérifiées dans une instance isolée. Bascule du volume Railway non testée." :
+      (evidence.tables?.every((count:number)=>!count) ? "Export sans données de table restauré en isolation." :
+      "Export restauré et tables vérifiées dans une instance isolée.") + " Bascule du volume Railway non testée." :
       "Restauration à tester sur l’export de cette image avant tout remplacement.")}];
   } catch { return [{scope,status:"incomplete",message:"Preuve de récupération indisponible. Installation suspendue."}]; }
 }
