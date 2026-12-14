@@ -1,7 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { archiveTree, inspectArchive } from "../src/lib/updates/vercel-archive-source";
-import { standaloneWorkspace } from "../src/lib/updates/standalone-pnpm";
+import { standaloneWorkspace, standaloneBuildHash } from "../src/lib/updates/standalone-pnpm";
+
+test("La reprise pnpm conserve uniquement la preuve du commit et du gestionnaire vérifiés", () => {
+  const commit = "a".repeat(40), workspaceHash = "b".repeat(64), receipt = { commit, workspaceHash };
+  assert.equal(standaloneBuildHash(receipt, commit, "pnpm"), workspaceHash);
+  assert.equal(standaloneBuildHash(receipt, "c".repeat(40), "pnpm"), undefined);
+  assert.equal(standaloneBuildHash(receipt, commit, "npm"), undefined);
+  assert.equal(standaloneBuildHash({commit, workspaceHash:"incomplete"}, commit, "pnpm"), undefined);
+  assert.equal(standaloneBuildHash(undefined, commit, "pnpm"), undefined);
+});
 
 test("Un fichier de configuration pnpm seul laisse un verrou indépendant à la racine", () => {
   const config = "allowBuilds:\n  esbuild: true\n";

@@ -3,6 +3,10 @@ import { parse } from "yaml";
 import { hostingStorage, readCatalogReports } from "../hosting-storage";
 
 export type StandalonePnpm = { commit: string; workspaceHash: string };
+export function standaloneBuildHash(receipt: StandalonePnpm | undefined, commit: string, manager: string) {
+  if (manager === "pnpm" && /^[a-f0-9]{40}$/.test(commit) && receipt?.commit === commit && /^[a-f0-9]{64}$/.test(receipt.workspaceHash))
+    return receipt.workspaceHash;
+}
 const key = (id: string, commit: string) => "dependency:standalone-pnpm:v1:" + id + ":" + commit;
 
 export function standaloneWorkspace(raw: string, manifest: Record<string, any>, lock: { importers?: object } | null) {

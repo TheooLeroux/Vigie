@@ -8,6 +8,14 @@ import { confirmedBrowserInputs } from "../src/lib/updates/browser-test-proof";
 import { workspaceBuildNode } from "../src/lib/updates/shared-lock-preflight";
 import type { PreviewRun } from "../src/lib/updates/preview-targets";
 
+test("Le dernier rejet du verrou explique le blocage sans recopier une sortie arbitraire", () => {
+  const advisory = "Avis OSV supplémentaire sur @demo/once : GHSA-vpq2-c234-7xj6";
+  assert.match(buildStopDiagnostic([advisory],"ERROR",true), /Publication suspendue.*@demo\/once/);
+  assert.doesNotMatch(buildStopDiagnostic([advisory+" private"],"ERROR",true), /private|@demo/);
+  assert.doesNotMatch(buildStopDiagnostic(["VIGIE_STEP tests", advisory],"ERROR",true), /@demo/);
+  assert.match(buildStopDiagnostic(["Verrou pnpm autonome requis."],"ERROR",true), /pnpm-workspace/);
+});
+
 test("Chaque ligne utilise l’observation du bon service, de la bonne connexion et du bon environnement", () => {
   const detail=healthFixture(), run=healthUpdates().runs[0], target=run.targets[0];
   const r=run.results[0], rail=detail.railway![0], active=rail.services[0].activeDeployments[0];

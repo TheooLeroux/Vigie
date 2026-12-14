@@ -3,6 +3,9 @@
 const name = "(?:@[a-z0-9._-]+/)?[a-z0-9._-]+";
 const packages = name + "(?:, " + name + "){0,5}";
 const diagnostics = [
+  new RegExp("^Avis OSV supplémentaire sur " + name + " : (?:GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|CVE-[0-9]{4}-[0-9]{4,10})$"),
+  /^L’audit du verrou Vercel dépasse les alertes de la proposition\.$/,
+  /^Verrou pnpm autonome requis\.$/,
   new RegExp("^Source npm à qualifier pour " + name + " \\((?:origine absente|origine non admise|lien local)\\)\\.$"),
   new RegExp("^Aucun ensemble de versions stables compatible\\. (?:Aucune version admissible pour |Contraintes de pairs à vérifier pour )" + packages + "\\.(?: Les versions directes verrouillées servent de minimum\\. Une rétrogradation éventuelle demande un examen distinct\\.)?$"),
   /^Échec du contrôle pnpm (?:install|list|audit|run (?:typecheck|test|build|test:integration|test:e2e))$/,
@@ -98,6 +101,10 @@ export function buildStopDiagnostic(lines: string[], state: string, hasJournal: 
   if (state === "CANCELED" || state === "DELETED") return "Hébergement · Le candidat a été annulé ou retiré. Vérifiez son historique chez Vercel.";
   const clean = lines.map(s => s.trim());
   const known = dependencyBuildError(clean);
+  if (known === "Verrou pnpm autonome requis.")
+    return "Projet · Vérifiez le verrou pnpm unique et l’empreinte de pnpm-workspace.yaml au commit déployé.";
+  if (known?.startsWith("Avis OSV supplémentaire") || known?.startsWith("L’audit du verrou Vercel"))
+    return "Publication suspendue · " + known;
   if (known === "Le verrou d’origine échoue au contrôle TypeScript. Reprise interrompue.")
     return "Projet · Le contrôle TypeScript échoue aussi avec le verrou initial. Corrigez la révision de référence.";
   if (known && /Playwright|navigateur|version Node du constructeur/.test(known))

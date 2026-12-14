@@ -58,6 +58,7 @@ export function cpanelAgentFiles(connection: Pick<HostingConnection, "id" | "end
     return envelope.data;
   }
   function fileParts(file: string) {
+    if (file === "heartbeat.json") return { dir: directory, name: file };
     if (!/^(?:(?:jobs|results)\/[a-f0-9-]{36}\.json)$/.test(file)) throw new ApiError("Fichier d’agent non autorisé.");
     return { dir: posix.dirname(directory + "/" + file), name: posix.basename(file) };
   }
@@ -121,6 +122,14 @@ export async function accountWordPressBackup(accountId: string, backup: () => Pr
   }
   await release();
 }
+export function checkAgentHeartbeat(raw: string, settings: LocalAgentSettings, root: string, now = Date.now()) {
+  const signal = z.object({ protocol: z.literal(agentProtocol), root: z.literal(root), time: z.number().int().positive() })
+    .safeParse(openAgentPayload(JSON.parse(raw), settings.secret));
+  if (!signal.success || signal.data.time * 1000 > now + 60_000)
+    throw new ApiError("Signal WordPress non concordant. Vérifiez la configuration et l’heure de l’agent.", 409);
+  if (now - signal.data.time * 1000 > 10 * 60_000)
+    throw new ApiError("Agent WordPress sans signal depuis plus de dix minutes. Vérifiez la tâche cron PHP et les opérations en cours avant de relancer.", 409);
+}
 export async function confirmedAgentOperation(files: ReturnType<typeof cpanelAgentFiles>, settings: LocalAgentSettings, root: string, runId: string,
   operation: "inspect" | "backup" | "update", extra: { webPhp?: string; plan?: import("./wordpress-security").WordPressUpdatePlan } = {}) {
   const id = agentRequestId(runId, operation);
@@ -130,6 +139,10 @@ export async function confirmedAgentOperation(files: ReturnType<typeof cpanelAge
     const { issuedAt: _, ...recorded } = openAgentPayload(JSON.parse(previous), settings.secret) as typeof job & { issuedAt: number };
     if (!isDeepStrictEqual(recorded, job)) throw new ApiError("Une autre opération utilise cette référence.");
   } else {
+    if (operation === "inspect") {
+      const signal = await files.read("heartbeat.json");
+      if (signal) checkAgentHeartbeat(signal, settings, root);
+    }
     await files.submit(id, JSON.stringify(signAgentPayload({ ...job, issuedAt: Math.floor(Date.now()/1000) }, settings.secret)));
   }
   const until = Date.now() + 15 * 60_000;

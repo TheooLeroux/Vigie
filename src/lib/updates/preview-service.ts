@@ -15,6 +15,7 @@ import { vercelState, withVercelCredentials } from "../vercel";
 import { configurationFailure, confirmedSource, inspectDependencyBuild, productionPnpmVersion, submitProductionBuild, vercelPreviewApi } from "./preview-provider";
 import { readAutomaticControls } from "../automatic-control-storage";
 import { qualifiedDependencies } from "./qualified-dependencies";
+import { readStandalonePnpm, standaloneBuildHash } from "./standalone-pnpm";
 import { inspectArchive, recordArchive } from "./vercel-archive-source";
 import { DatabaseCheckError } from "./database-check";
 import { staticPreflight } from "./vercel-static";
@@ -248,9 +249,14 @@ export async function hostedDependencyPreflight(key: Key, assessment = false) {
       /^[a-f0-9]{64}$/.test(previous.lockDigest ?? "") && (!build.audit || previous.lockDigest === build.audit.lockDigest);
     if (!staticFramework && mixed && !archive && !renewedMixed && profile?.framework !== framework) throw new ApiError("Le framework du verrou actif ne correspond pas au déploiement.", 409);
     const web = archive ? { framework: "vite", scripts: archive.scripts || [] } : !staticFramework && framework && (profile || renewedMixed) ? { framework, scripts: control?.sourceQualification?.scripts ?? [] } : undefined;
-    const source = { ...await confirmedSource(scope, api, staticFramework, web, archive?.tree), workspaceHash: service.standalonePnpm?.workspaceHash };
+    const manager = profile?.manager ?? previous?.manager ?? "npm";
+    // Installed inventories can replace source qualifications. The independent
+    // workspace proof is still scoped to the service and exact Git revision.
+    const standalone = service.standalonePnpm ?? (manager === "pnpm" && !service.root && !archive && service.mode === "git" && previous
+      ? (await readStandalonePnpm([{ id: service.id, commit: scope.commit }])).get(service.id) : undefined);
+    const source = { ...await confirmedSource(scope, api, staticFramework, web, archive?.tree), workspaceHash: standaloneBuildHash(standalone, scope.commit, manager) };
     if (renewedMixed && source.runtimeProfile !== previous.runtimeProfile) throw new ApiError("Les fonctions Vercel ont changé depuis le reçu de production.", 409);
-    return { scope, source, framework: staticFramework || framework, manager: profile?.manager ?? previous?.manager ?? "npm", staticFramework, hostedRoutes: staticSite?.hostedRoutes };
+    return { scope, source, framework: staticFramework || framework, manager, staticFramework, hostedRoutes: staticSite?.hostedRoutes, ...(previous && { published: previous }) };
   });
 }
 
@@ -319,14 +325,17 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
   if (previous) return JSON.parse(previous.data) as PreviewRun;
   const existing = await current(key);
   if (existing && (existing.requestId === requestId || ["starting", "building"].includes(existing.state))) return previewStatus(key);
-  const { scope, source, manager, staticFramework, hostedRoutes } = await hostedDependencyPreflight(key);
+  const { scope, source, manager, staticFramework, hostedRoutes, published } = await hostedDependencyPreflight(key);
   if (manager === "pnpm" && plan) throw new ApiError("Une proposition npm ne correspond pas au verrou pnpm.", 409);
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
     const api = vercelPreviewApi(token, teamId);
     const bundle = await readFile(join(process.cwd(), "generated", manager === "pnpm" ? "vercel-pnpm-worker.b64" : "vercel-worker.b64"), "utf8");
     const productionPnpm = manager === "pnpm" ? productionPnpmVersion(await api("/v3/deployments/" + scope.productionId + "/events?limit=1000&direction=backward").catch(() => undefined)) : undefined;
     if (!bundle.length || bundle.length > 60_000) throw new ApiError("Programme de qualification indisponible.", 503);
-    let active = existing?.state === "ready" && existing.commit === scope.commit && existing.lockDigest ? existing : undefined;
+    // A failed attempt can occupy the latest slot while the previous receipt
+    // still describes production. Never drop its audit limits on retry.
+    let active = published?.lockDigest ? published :
+      existing?.state === "ready" && existing.commit === scope.commit && existing.lockDigest ? existing : undefined;
     if (active && active.deploymentId !== scope.productionId) {
       const events = await api("/v3/deployments/" + scope.productionId + "/events?direction=backward&limit=1000");
       const lines = Array.isArray(events) ? events.map(e => String(e.text ?? e.payload?.text ?? "").trim()) : [];
