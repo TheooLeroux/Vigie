@@ -10,10 +10,31 @@ import { wordpressSecurityVersions } from "../src/lib/updates/wordpress-security
 import { UpdateReadiness } from "../src/components/project-updates";
 import { projectObservations } from "../src/lib/observation-freshness";
 import { productionVersions } from "../src/lib/production-observation";
+import { controlSource } from "../src/lib/automatic-control-state";
+import { failedWordPressInspections } from "../src/lib/updates/assessment";
+import { projectUpdateActions } from "../src/lib/updates/project-actions";
 
 function component(slug: string, version: string, latestVersion = version): WordPressComponent {
   return { file: slug + "/main.php", slug, name: slug, version, latestVersion, updateState: version === latestVersion ? "current" : "available", updateCheckedAt: healthAt, updateSource: "wordpress", active: true, mustUse: false, autoUpdate: false, requiresPhp: null, requiresWordPress: null, template: null };
 }
+test("WordPress : une inspection échouée sur la production courante se résout par un nouveau bilan", () => {
+  const {state,detail} = wordpressFixture();
+  const run = state.runs[0];
+  const target = { ...run.targets[0], provider:"o2switch" as const, root:detail.hosting![0].documentRoot, unavailable:null };
+  state.targets = [target];
+  state.runs = [];
+  const result = {...run.results[0],targetId:target.id, stage:"failed" as const,message:"Échec du contrôle WordPress : command_failed"};
+  state.assessment = {...run,targets:[target],stage:"failed",purpose:"assessment",updatedAt:new Date().toISOString(),
+    assessmentSources:{[target.id]:controlSource(target,detail)!.identity}, results:[result]};
+  state.failedInspectionIds = failedWordPressInspections(detail,state);
+  assert.deepEqual(state.failedInspectionIds, [target.id]);
+  assert.match(projectUpdateActions(state).reasons.get(target.id)!,/WP-CLI/);
+  state.assessment.results[0].stage = "completed";
+  assert.deepEqual(failedWordPressInspections(detail,state), []);
+  state.assessment.results[0].stage = "failed";
+  state.assessment.assessmentSources![target.id] = "ancien";
+  assert.deepEqual(failedWordPressInspections(detail,state), []);
+});
 function wordpressFixture() {
   const detail = healthFixture(); detail.railway = [];
   const inventory: SiteInventory = { source: "wordpress-observer", observedAt: healthAt, lastAttemptAt: healthAt, error: null, wordpress: { version: "7.1.3", latestVersion: "7.1.3", updateState: "current", updateCheckedAt: healthAt, updateSource: "wordpress" }, php: null, site: null, configuration: null, database: null, plugins: [component("private-pro", "3.0.103", "3.0.124"), component("webtoffee", "5.0.4")], themes: [component("hello-elementor", "3.4.4", "3.5.1"), component("twentytwentyfive", "1.2", "1.5")], warnings: [] };

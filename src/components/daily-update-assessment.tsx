@@ -33,7 +33,7 @@ export function DailyUpdateAssessment({ detail, state }: { detail: ProjectDetail
   const stale = run.results.some(result => result.stage === "completed" && !verified.has(result.targetId) && !preliminary.has(result.targetId));
   const status = active ? "En cours" : noTarget ? "Aucun service admissible" : stale ? "À actualiser" : run.stage === "failed" && !verified.size ? "Bilan bloqué" : run.stage !== "completed" || run.excludedTargets?.length ? "Bilan partiel" : preliminary.size ? "Contrôles préalables" : proposals ? `${proposals} bloc(s) avec proposition validée` : "Aucune meilleure version validée";
   return <details className="updates-details daily-assessment" open={active}>
-    <summary>{run.assessmentOrigin === "maintenance" ? "Bilan après maintenance" : "Bilan quotidien"} · {status} · {formatDate(run.updatedAt)}</summary>
+    <summary>{run.assessmentOrigin === "maintenance" ? "Bilan après maintenance" : run.assessmentOrigin === "manual" ? "Bilan à la demande" : "Bilan quotidien"} · {status} · {formatDate(run.updatedAt)}</summary>
     <p>Recherche de versions stables et contrôles avant maintenance. Aucune installation ni publication automatique.</p>
     {active && <p role="status">{run.message}</p>}
     {!run.results.length && !active && <p>{noTarget ? noAssessmentTargetMessage : run.stage === "failed" ? run.message : "Aucun bloc n’a pu être validé dans ce bilan."}</p>}

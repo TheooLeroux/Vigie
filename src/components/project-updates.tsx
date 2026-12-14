@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { UpdatePlan } from "./update-plan";
 import { Check, CircleAlert, Download, Loader2, RefreshCw } from "lucide-react";
 import { activeUpdateStages, remainingNpmFindings, type SecurityFinding, type UpdateResult, type UpdateRun, type UpdateStage, type UpdateState, type UpdateTarget, type WordPressMaintenanceSettings } from "@/lib/updates/types";
 import { formatDate } from "./ui";
@@ -144,7 +144,7 @@ export function MaintenanceDetails({ label, status, warning, children }: {
   </details>;
 }
 
-export function ProjectUpdates({ projectId, request, onState, detail, observationTime, onObservationsRefreshed, embedded = false, children, actionTarget }: {
+export function ProjectUpdates({ projectId, request, onState, detail, observationTime, onObservationsRefreshed, embedded = false, children }: {
   projectId: string;
   request: Request;
   onState?: (projectId: string, state: UpdateState | null) => void;
@@ -153,11 +153,11 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
   onObservationsRefreshed?: (projectId: string) => Promise<void>;
   embedded?: boolean;
   children?: ReactNode;
-  actionTarget?: HTMLDivElement | null;
 }) {
   const [state, setState] = useState<UpdateState | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const alive = useRef(true);
   const refreshing = useRef(false);
+  const generation = useRef(0);
   const lastObservationAttempt = useRef(0);
   const { subscribe } = useProjectRealtime();
   const [refreshingHosting, setRefreshingHosting] = useState(false), [hostingError, setHostingError] = useState("");
@@ -165,6 +165,7 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
   const refreshHosting = useCallback(async (force = false) => {
     if (refreshing.current) return;
     lastObservationAttempt.current = Date.now();
+    generation.current++;
     refreshing.current = true; setRefreshingHosting(true); setRetryQueued(false);
     setHostingError("");
     try {
@@ -180,16 +181,17 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
     finally { refreshing.current = false; if (alive.current) setRefreshingHosting(false); }
   }, [projectId, request, onState, onObservationsRefreshed]);
   const refresh = useCallback(async (signal?: AbortSignal) => {
+    const attempt = ++generation.current;
     try {
       const next: UpdateState = await request(`updates?projectId=${encodeURIComponent(projectId)}`, "GET", undefined, { signal });
-      if (alive.current && !signal?.aborted && !refreshing.current) { setState(next); setError(""); onState?.(projectId, next); }
+      if (alive.current && attempt === generation.current && !signal?.aborted && !refreshing.current) { setState(next); setError(""); onState?.(projectId, next); }
       return next;
-    } catch (error) { if (alive.current && !signal?.aborted) onState?.(projectId, null); throw error; }
+    } catch (error) { if (alive.current && attempt === generation.current && !signal?.aborted && !refreshing.current) { setError("Impossible de confirmer l’état des mises à jour."); onState?.(projectId, null); } throw error; }
   }, [projectId, request, onState]);
   useEffect(() => {
     alive.current = true;
     const controller = new AbortController();
-    const queue = createRefreshQueue(async () => { await refresh(controller.signal); }, error => { if (alive.current && !controller.signal.aborted) setError((error as Error).message); });
+    const queue = createRefreshQueue(async () => { await refresh(controller.signal); }, () => { /* Only the newest request sets the error. */ });
     const unsubscribe = subscribe(change => { if (change.all || change.projects.includes(projectId)) queue.invalidate([projectId]); });
     queue.invalidate([projectId]);
     return () => { alive.current = false; controller.abort(); queue.dispose(); unsubscribe(); };
@@ -202,15 +204,21 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
   const observations = detail ? projectObservations(detail) : [];
   const latest = state?.runs[0], active = latest && activeUpdateStages.includes(latest.stage);
   const assessmentActive = !!state?.assessment && activeUpdateStages.includes(state.assessment.stage);
-  const { hosted, regular, reasons } = projectUpdateActions(state);
-  const canStart = hosted.length + regular.length > 0;
+  const { reasons } = projectUpdateActions(state);
+  const eligible = state?.targets.filter(t => !reasons.has(t.id)).map(t => t.id) || [];
+  const [selection, setSelection] = useState<string[] | null>(null);
+  const selected = eligible.filter(id => !selection || selection.includes(id));
+  const canStart = eligible.length > 0;
+  const [checking, setChecking] = useState(false);
+  const [notice, setNotice] = useState("");
+  const canAssess = !!state?.enabled && !!state.assessmentTargetIds?.length;
   const running = !!active || !!state?.previews?.some(target => target.run?.state === "starting" || target.run?.state === "building");
-  const waiting = busy || refreshingHosting || running || assessmentActive;
-  const requestId = useRef<string | null>(null);
+  const waiting = busy || checking || refreshingHosting || running || assessmentActive || !!error;
+  const lastRequest = useRef<{key:string; id:string} | null>(null);
   const submitting = useRef(false);
   const [launchError, setLaunchError] = useState("");
   useEffect(() => {
-    if (!running) return;
+    if (!running && !assessmentActive) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -220,48 +228,83 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
     }
     timer = setTimeout(poll, 5000);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [running, refresh]);
-  async function startUpdate() {
-    if (submitting.current || waiting || !canStart) return;
+  }, [running, assessmentActive, refresh]);
+  async function launch(assessment: boolean) {
+    if (submitting.current || waiting || !state || (assessment ? !canAssess : !selected.length)) return;
+    if (!assessment) {
+      const names = state.targets.filter(t => selected.includes(t.id)).map(t => t.name);
+      if (!window.confirm("Lancer la mise à jour en production pour " + names.join(", ") + " ? Les versions compatibles, y compris majeures, pourront être installées après validation.")) return;
+    }
     submitting.current = true;
-    setBusy(true); setLaunchError("");
+    generation.current++;
+    if (assessment) setChecking(true); else setBusy(true);
+    setLaunchError(""); setNotice("");
+    const key = assessment ? "assessment" : JSON.stringify([...selected].sort());
     try {
-      requestId.current ??= crypto.randomUUID();
-      const result = await request("updates/project", "POST", { projectId, requestId: requestId.current });
-      requestId.current = null;
-      setLaunchError(result.errors.join(" "));
-      await refresh();
+      if (lastRequest.current?.key !== key) lastRequest.current = {key, id: crypto.randomUUID()};
+      const result = await request(assessment ? "updates/assessment" : "updates/project", "POST",
+        { projectId, requestId: lastRequest.current.id, ...(!assessment && { targetIds: selected }) });
+      lastRequest.current = null;
+      if (assessment) {
+        if (result.stage === "failed") setLaunchError(result.message);
+        else setNotice("Bilan demandé sans installation. Le résultat apparaît dans « Versions et correctifs ».");
+      } else {
+        setLaunchError(result.errors.join(" "));
+        if (result.accepted?.length) setNotice("Demande enregistrée pour " + result.accepted.join(", ") + ". Consultez le suivi de publication.");
+      }
     } catch (cause) {
       setLaunchError(cause instanceof Error ? cause.message : "Le lancement reste à vérifier.");
-    } finally { submitting.current = false; setBusy(false); }
+    } finally {
+      if (alive.current) await refresh().catch(() => {});
+      submitting.current = false; setBusy(false); setChecking(false);
+    }
   }
   const closeButton = (run: Pick<UpdateRun, "id" | "stage" | "updatedAt">) => !["completed", "failed"].includes(run.stage) && Date.now() - Date.parse(run.updatedAt) > 30 * 60_000 && <button className="button secondary updates-close-button" onClick={async () => {
           if (!window.confirm("Confirmez avoir vérifié les déploiements et le site chez l’hébergeur. Clôturer ne restaure ni le code ni les données ; cela autorise une prochaine mise à jour.")) return;
           try { await request(`updates/${run.id}/close`, "POST", { confirmed: true }); await refresh(); }
           catch (error) { setError(error instanceof Error ? error.message : "Clôture non confirmée."); }
         }}>Clôturer après vérification manuelle</button>;
-  const maintenanceStatus = !state ? !error && "Chargement de la maintenance…"
-    : refreshingHosting ? "Actualisation des relevés en cours."
-    : assessmentActive ? "Vérification des versions en cours."
-    : canStart ? null
-    : reasons.size === 1 ? [...reasons.values()][0]
-    : !state.enabled ? state.disabledReason || "Maintenance non activée."
-    : state.targets.length ? "Aucun service éligible à la maintenance automatique." : "Aucun service rattaché à la maintenance.";
-  const sourceErrors = [...new Set(state?.targets.flatMap(target => target.sourceBlock ? [target.sourceBlock] : []))];
-  const controls = <>
-    <button className="button primary" disabled={waiting || !canStart} title={maintenanceStatus || undefined} onClick={startUpdate}>
-      {busy || running ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
-      {busy || running ? "Mise à jour en cours" : "Mettre à jour"}
-    </button>
-    {sourceErrors.map(message => <p role="alert" className="updates-error" key={message}>{message}</p>)}
-    {launchError && <p role="alert" className="updates-error">{launchError}</p>}
-  </>;
+  const assessmentNames = state?.targets.filter(t => state.assessmentTargetIds?.includes(t.id)).map(t => t.name) || [];
   return <section id="project-updates" className={`project-updates ${embedded ? "updates-embedded" : "panel"}`} aria-label="Mises à jour du projet">
-    <div className="updates-heading">{!embedded && <h2>Maintenance</h2>}
-      {actionTarget ? createPortal(controls, actionTarget) : controls}
+    <div className="updates-heading">
+      {!embedded && <h2>Mises à jour</h2>}
+      {detail?.project.lifecycle === "active" && observations.some(item => item.refreshable) &&
+        <button className="text-button" disabled={busy || checking || refreshingHosting || running || assessmentActive} onClick={() => void refreshHosting(true)}>
+          {refreshingHosting ? "Actualisation…" : "Actualiser les relevés"}
+        </button>}
     </div>
-    {maintenanceStatus && !sourceErrors.includes(maintenanceStatus) && <p className="updates-note" role="status">{maintenanceStatus}</p>}
+    {!state && !error && <p className="updates-note" role="status">Chargement de la maintenance…</p>}
     {error && <p role="alert" className="updates-error">{error} <button className="text-button" onClick={() => void refresh().catch(() => {})}>Réessayer le chargement</button></p>}
+    {hostingError && <p role="alert" className="updates-error">{hostingError}</p>}
+    {retryQueued && <p role="status" className="updates-note">Vérification du projet demandée à GitHub.</p>}
+    {state && <>
+      {canAssess && <div className="update-assessment-bar">
+        <div><strong>Vérifier sans installer</strong>
+          <p>Le bilan couvre les services ci-dessous. Les cases à cocher servent uniquement à choisir les installations.</p>
+          <small>{assessmentNames.join(" · ")}</small>
+        </div>
+        <button type="button" className="button secondary" disabled={waiting} onClick={() => void launch(true)}>
+          {checking || assessmentActive ? <Loader2 className="spin" size={15}/> : <RefreshCw size={15}/>}
+          {checking || assessmentActive ? "Bilan en cours" : state.assessment ? "Relancer le bilan" : "Lancer le bilan"}
+        </button>
+      </div>}
+      {!state.enabled && !canStart && <p className="updates-note">{state.disabledReason || "Maintenance non activée."}</p>}
+      {!state.targets.length && <p className="updates-note">Aucun service rattaché à la maintenance.</p>}
+      {assessmentActive && <p className="updates-note" role="status">{state.assessment?.message}</p>}
+      {state.assessment?.stage === "failed" && !assessmentActive && <p className="updates-error">Dernier bilan en échec · {state.assessment.message}</p>}
+      <UpdatePlan state={state} detail={detail} disabled={waiting} selected={selected}
+        onToggle={(ids, checked) => setSelection(checked ? [...new Set([...selected, ...ids])] : selected.filter(id => !ids.includes(id)))} />
+      {canStart && <div className="update-launch-bar">
+        <p>Les versions compatibles peuvent être publiées après validation, y compris les versions majeures.</p>
+        <button type="button" className="button primary" disabled={waiting || !selected.length} onClick={() => void launch(false)}>
+          {busy || running ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
+          {busy || running ? "Mise à jour en cours" : "Mettre à jour (" + selected.length + ")"}
+        </button>
+      </div>}
+      {running && !active && <p role="status" className="updates-note">Publication Vercel en cours. Le suivi s’actualise automatiquement.</p>}
+    </>}
+    {notice && (running || assessmentActive || checking || busy || error) && <p role="status" className="updates-note">{notice}</p>}
+    {launchError && <p role="alert" className="updates-error">{launchError}</p>}
     {active && <><UpdateProgress run={latest} />{closeButton(latest)}</>}
     <div className="maintenance-sections">
       {state?.publications && state.publications.length > 0 && <section aria-label="État de publication par service">
@@ -291,7 +334,6 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
       </MaintenanceDetails>)}
       {state && <MaintenanceDetails label="Services et configuration"
         status={canStart && reasons.size ? `${state.targets.length - reasons.size}/${state.targets.length} services éligibles` : undefined}>
-        <UpdateReadiness state={state} />
         <WordPressManualUpdates run={latest} observations={state?.currentSecurity} targets={state?.targets} />
         {!!state?.currentSecurity?.length && <details className="updates-details"><summary>Rapports de sécurité</summary>
           {state.currentSecurity.map(observation => <details className="updates-security-report" key={observation.targetId}><summary>{state.targets.find(target => target.id === observation.targetId)?.name || "Service"}{observation.check ? ` · ${observation.check.findings.length} signalement(s)` : " · indisponible"}</summary>{observation.error && <p role="status">{observation.error}</p>}{observation.check && <><p>{formatDate(observation.check.checkedAt)} · Ce contrôle ne lance aucune mise à jour. Les rapports des exécutions précédentes restent dans l’historique.</p>{observation.check.findings.map(finding => <FindingDetails key={finding.id} finding={finding} />)}{!observation.check.findings.length && <p>Aucune vulnérabilité connue dans le périmètre contrôlé.</p>}</>}{observation.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</details>)}
@@ -311,15 +353,11 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
               </li>)}
             </ul> : <p>Aucun relevé d’hébergement associé à ce projet.</p>}
             {state?.automaticControls?.filter(control => control.incident && !(detail.hosting || []).some(site => control.targetId === `wordpress:${site.id}` && site.inventory?.error)).map(control => <p key={control.targetId}>{state.targets.find(target => target.id === control.targetId)?.name} · {control.incident!.reason} · Incident ouvert le {formatDate(control.incident!.openedAt)} · {control.incident!.attempts} tentative(s) · Dernière tentative le {formatDate(control.incident!.lastAttemptAt)} · Prochaine tentative le {formatDate(control.incident!.retryAt)}.</p>)}
-            {detail.project.lifecycle === "active" && observations.some(item => item.refreshable) && <button className="text-button" disabled={refreshingHosting} onClick={() => void refreshHosting(true)}>{refreshingHosting ? "Actualisation des relevés…" : "Revérifier maintenant"}</button>}
-            {retryQueued && <p role="status">Vérification du projet demandée à GitHub.</p>}
-            {hostingError && <p role="alert" className="updates-error">{hostingError}</p>}
           </div>
         </details>}
-        <p className="updates-note">Les versions majeures sont incluses si leur validation réussit.</p>
         {state?.targets.map(target => {
           const wordpressSettings = state.wordpressSettings?.find(item => item.targetId === target.id);
-          return <div className="updates-target" key={target.id}><strong>{target.name}</strong><p>{target.provider} · {target.mode === "git" ? "Sources GitHub" : target.mode === "archive" ? "Sources sans Git" : target.mode === "image" ? "Image officielle Railway" : "WordPress"}</p><p>{reasons.get(target.id) || "Prêt pour la mise à jour."}</p>{wordpressSettings && <WordPressSettings settings={wordpressSettings} />}{target.mode === "archive" && target.capability?.status === "automatic" && !active && <details><summary>{target.configured ? "Sources et accès" : "Configurer une première fois"}</summary><SourceSetup target={target} projectId={projectId} request={request} onSaved={async () => { await refresh(); }} /></details>}</div>;
+          return <div className="updates-target" key={target.id}><strong>{target.name}</strong><p>{target.provider} · {target.mode === "git" ? "Sources GitHub" : target.mode === "archive" ? "Sources sans Git" : target.mode === "image" ? "Image officielle Railway" : "WordPress"}</p><p>{reasons.get(target.id) || "Maintenance automatique possible après validation."}</p>{wordpressSettings && <WordPressSettings settings={wordpressSettings} />}{target.mode === "archive" && target.capability?.status === "automatic" && !active && <details><summary>{target.configured ? "Sources et accès" : "Configurer une première fois"}</summary><SourceSetup target={target} projectId={projectId} request={request} onSaved={async () => { await refresh(); }} /></details>}</div>;
         })}
         <p className="updates-note">Les tests automatiques et le contrôle HTTPS ne garantissent pas tous les parcours métier. Une restauration de base de données n’est jamais lancée automatiquement.</p>
       </MaintenanceDetails>}

@@ -1158,8 +1158,9 @@ article.activity-event {
   }
 }
 @media (max-width: 650px) {
-  .project-tabs { display: flex; width: 100%; margin: 18px 0; }
-  .project-tabs > button { flex: 1; gap: 5px; padding-inline: 5px; font-size: 12px; }
+  .project-tabs { display: flex; width: 100%; margin: 18px 0; flex-wrap:wrap; }
+  .project-tabs > button { flex: 1 1 90px; gap: 5px; padding-inline: 5px; font-size: 12px; }
+  @media(max-width:500px){.project-tabs > button{flex-basis:40%}}
   .security-current-findings > .security-findings-block > .security-group-heading {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;

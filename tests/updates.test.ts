@@ -14,7 +14,8 @@ import { GET, POST } from "../src/app/api/[...path]/route";
 import { createProject, transaction, database } from "../src/lib/db";
 import { createProjectSchema } from "../src/lib/validation";
 import { saveVercelConnection, applyVercelSnapshot, linkVercelProject } from "../src/lib/vercel";
-import { projectUpdates, startProjectUpdate, configureUpdateSource } from "../src/lib/updates/service";
+import { projectUpdates, startProjectUpdate, startManualAssessment, startFullProjectUpdate, configureUpdateSource } from "../src/lib/updates/service";
+import { dispatchAssessment } from "../src/lib/updates/github";
 import { updateTargets, sourceRoot } from "../src/lib/updates/targets";
 import { nodeRunsWithReceipts, readUpdateRun, readUpdateSource, updateStorage } from "../src/lib/updates/storage";
 import { nodeReceiptGroupCompleted, type NodeValidationReceipt } from "../src/lib/updates/node-current";
@@ -60,6 +61,41 @@ test("Mises à jour : authentification, origine et périmètre obligatoires", as
   const first = await fixture(), second = await fixture();
   await assert.rejects(startProjectUpdate({ projectId: first.project.id, targetIds: [second.target.id] }, async () => {}), /ne fait pas partie/);
 });
+test("Bilan à la demande : un envoi sans publication, une relance distincte et aucun mélange avec une installation", async () => {
+  const { project, target } = await fixture();
+  const input = { projectId: project.id, requestId: randomUUID() };
+  const calls: string[] = [];
+  const dispatch = (id: string) => dispatchAssessment(id, async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    assert.deepEqual(body.inputs, {run_id:id, assessment:true});
+    calls.push(id);
+    return new Response(null,{status:204});
+  });
+  await assert.rejects(startManualAssessment({...input, targetIds:["foreign"]},dispatch));
+  await assert.rejects(startFullProjectUpdate({...input,targetIds:["foreign"]}), /sélection/);
+  const first = await startManualAssessment(input, dispatch);
+  assert.equal(first.stage, "queued");
+  assert.equal((await startManualAssessment(input, dispatch)).id, first.id);
+  assert.deepEqual(calls, [first.id]);
+  const saved = (await readUpdateRun(first.id))!;
+  assert.equal(saved.purpose, "assessment");
+  assert.equal(saved.assessmentOrigin, "manual");
+  assert.deepEqual(saved.targets.map(t => t.id),[target.id]);
+  await assert.rejects(startFullProjectUpdate({...input,targetIds:[target.id]}), /bilan préalable/);
+  await assert.rejects(startProjectUpdate({projectId:project.id}, async () => {}, {requestId:input.requestId}), /autre type/);
+  await executeUpdate(first.id, async (_run, _targets, results) => {
+    for (const result of results) {
+      result.checks = [{tool:"OSV",phase:"candidate",checkedAt:new Date().toISOString(),scope:"",status:"passed",findings:[],message:"OK"}];
+      finishAssessment(result, []);
+    }
+  }, noRefresh);
+  assert.equal((await readUpdateRun(first.id))?.stage,"completed");
+  const second = await startManualAssessment({...input, requestId:randomUUID()}, dispatch);
+  assert.notEqual(second.id, first.id);
+  assert.deepEqual(calls,[first.id,second.id]);
+  assert.equal((await projectUpdates(project.id)).runs.length,0);
+});
+
 test("Mises à jour : un double clic ne crée qu’un traitement et un seul envoi", async () => {
   const { project } = await fixture();
   let calls = 0;

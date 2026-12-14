@@ -25,6 +25,7 @@ import {
   Menu,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Server,
   ShieldAlert,
@@ -89,6 +90,7 @@ const defaultView = "security";
 const projectTabs = [
   { id: "overview", label: "Vue d’ensemble", icon: LayoutGrid },
   { id: "technical", label: "Technique", icon: Server },
+  { id: "updates", label: "Mises à jour", icon: RefreshCw },
   { id: "history", label: "Historique", icon: ActivityIcon },
 ] as const;
 type ProjectTab = (typeof projectTabs)[number]["id"];
@@ -240,7 +242,6 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
   const selectedRef = useRef(selected), workspaceRead = useRef(0), detailRead = useRef(0);
   selectedRef.current = selected;
   const [projectTab, setProjectTab] = useState<ProjectTab>("overview");
-  const [projectActionTarget, setProjectActionTarget] = useState<HTMLDivElement | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null),
     [editService, setEditService] = useState<Service | undefined>(),
     [mobileNav, setMobileNav] = useState(false),
@@ -423,15 +424,15 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
     setClientFilter(unassignedClientFilter);
     window.history.pushState({}, "", unassignedProjectsHref);
   }
-  function openProject(id: string) {
-    setProjectTab("overview");
+  function openProject(id: string, tab: ProjectTab = "overview") {
+    setProjectTab(tab);
     setSelected(id);
     setView("sites");
     setError("");
     window.history.pushState(
       {},
       "",
-      `/?workspace=${workspace}&project=${id}`,
+      `/?workspace=${workspace}&project=${id}&tab=${tab}`,
     );
   }
   function navigateProjectTab(tab: ProjectTab) {
@@ -577,7 +578,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                 <div className="project-card-footer">
                   {renderProjectProviders(p.id)}
                 </div>
-                <ProjectListActions project={p} request={api} onOpen={() => openProject(p.id)} layout="card" />
+                <ProjectListActions project={p} request={api} onOpen={() => openProject(p.id)} onUpdates={() => openProject(p.id, "updates")} layout="card" />
               </article>
             );
           })}
@@ -650,6 +651,7 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
                     project={p}
                     request={api}
                     onOpen={() => openProject(p.id)}
+                    onUpdates={() => openProject(p.id, "updates")}
                   />
                 </tr>
               );
@@ -725,7 +727,9 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
             </div>
           </div>
           <div className="heading-actions">
-            <div className="project-update-action" ref={setProjectActionTarget} />
+            {projectTab !== "updates" && <button className="button primary" onClick={() => navigateProjectTab("updates")}>
+              <RefreshCw size={15} /> Mises à jour
+            </button>}
             <button
               className="button secondary"
               onClick={() => setDialog("editProject")}
@@ -934,7 +938,9 @@ function WorkspaceContent({ user, sessionId, initialWatch }: WorkspaceProps) {
               Ajouter un service
             </button>
           </details>
-          <ProjectUpdates key={p.id} projectId={p.id} request={api} onState={onProjectUpdateState} detail={detail} observationTime={observationTime} onObservationsRefreshed={readDetail} actionTarget={projectActionTarget}>
+        </div>
+        <div className="project-content project-tab-panel" id="project-panel-updates" role="tabpanel" aria-labelledby="project-tab-updates" hidden={projectTab !== "updates"} tabIndex={0}>
+          <ProjectUpdates key={p.id} projectId={p.id} request={api} onState={onProjectUpdateState} detail={detail} observationTime={observationTime} onObservationsRefreshed={readDetail}>
             <ProjectMaintenanceSummary detail={detail} updates={projectUpdateState?.projectId === p.id ? projectUpdateState.state : undefined} />
           </ProjectUpdates>
         </div>

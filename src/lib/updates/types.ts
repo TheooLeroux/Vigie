@@ -94,7 +94,7 @@ export function remainingNpmFindings(result: UpdateResult) {
 export type UpdateRun = {
   requestId?: string;
   purpose?: "assessment";
-  assessmentOrigin?: "maintenance";
+  assessmentOrigin?: "maintenance" | "manual";
   assessmentSources?: Record<string, string>;
   nodeReceipts?: import("./node-current").NodeValidationReceipt[];
   id: string;
@@ -112,6 +112,8 @@ export type UpdateRun = {
   excludedTargets?: { targetId: string; name: string; reason: string }[];
 };
 export type UpdateState = {
+  assessmentTargetIds?: string[];
+  failedInspectionIds?: string[];
   publications?: import("./publication-status").PublicationStatus[];
   previews?: import("./preview-targets").PreviewTarget[];
   blockedTargetIds?: string[];
