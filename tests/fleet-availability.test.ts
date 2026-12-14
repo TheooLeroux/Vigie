@@ -3,9 +3,19 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { createProject } from "../src/lib/db";
+import { monitoredPublicUrl } from "../src/lib/fleet-availability";
+import { cabinesHost } from "../src/lib/updates/fastify-function-inventory";
 import { availabilityState, fleetDispatchState, observeFleetAvailability, readFleetAvailability, recordGithubScheduledCheck } from "../src/lib/fleet-availability";
 import { readPublicHtmlTitle } from "../src/lib/public-production";
 import { createProjectSchema } from "../src/lib/validation";
+
+test("seule la racine du domaine de l’API Fastify utilise sa route de santé", () => {
+  const origin = "https://" + cabinesHost;
+  assert.equal(monitoredPublicUrl(origin + "/?a=b"), origin + "/sante");
+  assert.equal(monitoredPublicUrl(origin + "/other"), origin + "/other");
+  assert.equal(monitoredPublicUrl(origin + ".example.org/"), origin + ".example.org/");
+  assert.equal(monitoredPublicUrl("http://" + cabinesHost), null);
+});
 
 test("La surveillance conserve les états par URL pour tous les projets actifs", async t => {
   const add = (name: string, url: string, lifecycle: "active" | "archived" = "active") =>
