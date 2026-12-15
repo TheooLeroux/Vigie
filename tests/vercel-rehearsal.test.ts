@@ -1,0 +1,88 @@
+import "./auth-fixture";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
+import { alignedNpm, checkedBuild, rehearsalPlan, type Rehearsal } from "../src/lib/updates/vercel-rehearsal";
+import { offlineArguments, trialReport } from "../src/lib/updates/isolated-review";
+import { runCommand } from "../src/lib/updates/process";
+import { hash } from "../src/lib/updates/npm-hash";
+
+const host={scope:"Configuration Vercel",status:"passed" as const,message:""};
+const commit="a".repeat(40);
+const receipt="reçu de validation de Vigie";
+const reason="construit le candidat avec Node";
+test("Vercel distingue la branche active, le manifeste et les commandes explicitement remplacées",()=>{
+  const plan=rehearsalPlan("runtime",receipt,{buildCommand:"npm run build",installCommand:"npm ci"},"24",undefined,commit,"main",host);
+  assert.deepEqual(plan.modes,[{mode:"receipt",commit,ref:"main",removeBuild:true,removeInstall:true}]);
+  assert.equal(plan.notes[0].status,"incomplete");
+  assert.equal(rehearsalPlan("runtime",receipt,{},"24",undefined,commit,"main",{...host,status:"incomplete"}).modes.length,0);
+  assert.equal(rehearsalPlan("runtime",reason,{},"24","26.13.0",commit,"main",{...host,status:"blocked"}).modes[0].mode,"aligned");
+  assert.deepEqual(rehearsalPlan("custom","",{},undefined,undefined,commit,"main",host).modes.map(m=>m.ref),["vigie-preview","main"]);
+  for (const ref of [null,"","bad ref"]) assert.equal(rehearsalPlan("custom","",{},undefined,undefined,commit,ref,host).modes.length,0);
+});
+
+test("L’alignement Node conserve les contraintes des dépendances et refuse un verrou contradictoire",()=>{
+  const manifest=JSON.stringify({engines:{node:"26.13.0",npm:">=10"}});
+  const packages={"":JSON.parse(manifest),"node_modules/other":{engines:{node:">=26"}}};
+  const lock=JSON.stringify({packages});
+  const copy=alignedNpm(manifest,lock,"26.13.0","24")!;
+  assert.deepEqual(JSON.parse(copy.manifest).engines,{node:"24.x",npm:">=10"});
+  assert.deepEqual(JSON.parse(copy.lock).packages[""],JSON.parse(copy.manifest));
+  assert.deepEqual(JSON.parse(copy.lock).packages["node_modules/other"],packages["node_modules/other"]);
+  assert.equal(alignedNpm(manifest,lock.replace("26.13.0","26.13.1"),"26.13.0","24"),undefined);
+  assert.equal(alignedNpm(manifest,lock,"26.13.0","26"),undefined);
+});
+
+test("Un repli sur build, une suite seule et un verrou remplacé ne valident pas la commande Vercel",()=>{
+  const trial={scope:"essai",status:"passed" as const,message:""};
+  const run=(passed:string[],lock="x")=>checkedBuild(trial,JSON.stringify({passed,manifestHash:hash("m"),lockHash:hash(lock)}),"build:vercel","m","x",false);
+  assert.equal(run(["test"]).status,"incomplete");
+  assert.equal(run(["build"]).status,"incomplete");
+  assert.equal(run(["build:vercel"],"changed").status,"blocked");
+  assert.equal(run(["build:vercel"]).status,"passed");
+  const {hostedFailure}=createRequire(import.meta.url)("../scripts/isolated-review.cjs");
+  assert.equal(hostedFailure("npm error code ENOTCACHED"),"cache");
+  assert.equal(hostedFailure("convex deploy requires CONVEX_DEPLOY_KEY"),"convex");
+  assert.equal(hostedFailure("fatal: not a git repository"),"metadata");
+});
+
+test("Docker isole le changement Vercel, les deux branches, les empreintes et le contenu de HEAD",
+  {skip:process.env.VIGIE_TEST_DOCKER!=="1"},async()=>{
+  const dir=mkdtempSync(join(tmpdir(),"vigie-vercel-"));
+  const source=join(dir,"source"),prepared=join(dir,"prepared");
+  const config=JSON.stringify({buildCommand:"npm run build",headers:[]});
+  try {
+    for (const root of [source,prepared]) mkdirSync(join(root,"apps/api"),{recursive:true,mode:0o755});
+    writeFileSync(join(source,"vercel.json"),config);
+    writeFileSync(join(source,"package-lock.json"),"original");
+    writeFileSync(join(prepared,"package-lock.json"),"candidate");
+    async function run(rehearsal:Rehearsal,cmd:string) {
+      const git=rehearsal.mode==="workspace",custom=["preview","production"].includes(rehearsal.mode);
+      const member=git?"apps/api":"";
+      const command=git?"vercel-build":custom?"build:vercel":"build";
+      const manifest=JSON.stringify({scripts:{[command]:cmd}});
+      for(const root of [source,prepared]) writeFileSync(join(root,member,"package.json"),manifest);
+      const args=offlineArguments(source,prepared,{git,member,custom,node:"24",pnpm:false,requireBuild:true,rehearsal});
+      const raw=await runCommand("docker",args,{timeout:210000});
+      const result=checkedBuild(trialReport("copie",raw,"24"),raw,command,manifest,"candidate",git);
+      return result;
+    }
+    const base={commit,ref:"main"};
+    for (const mode of ["preview","production"] as const) {
+      const ref=mode==="preview"?"vigie-preview":"main";
+      const trial=await run({mode,commit,ref},'test "$VERCEL_ENV" = '+mode+' && test "$VERCEL_GIT_COMMIT_REF" = '+ref+' && test -z "$DATABASE_URL"');
+      assert.equal(trial.status,"passed",trial.message);
+    }
+    const receipt={...base,mode:"receipt" as const,removeBuild:true};
+    const result=await run(receipt,"grep headers vercel.json && ! grep buildCommand vercel.json");
+    assert.equal(result.status,"passed",result.message);
+    assert.equal((await run(receipt,"echo bad > package-lock.json")).status,"blocked");
+    const git=await run({...base,mode:"workspace"},"git show HEAD:package-lock.json | grep candidate");
+    assert.equal(git.status,"passed",git.message);
+    assert.equal(readFileSync(join(source,"vercel.json"),"utf8"),config);
+    assert.equal(readFileSync(join(source,"package-lock.json"),"utf8"),"original");
+  } finally {rmSync(dir,{recursive:true,force:true});}
+});
