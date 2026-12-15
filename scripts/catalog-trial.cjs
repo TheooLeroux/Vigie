@@ -76,6 +76,8 @@ function run(profile) {
   }
   const has=f=>fs.existsSync(join(cwd,f));
   const script=name=>invoke(name,"npm",["run",name]);
+  if(profile.engine)env.PRISMA_SCHEMA_ENGINE_BINARY="/schema-engine";
+  if(profile.generate)invoke("generate","node",["node_modules/prisma/build/index.js","generate"]);
   if (scripts.typecheck) script("typecheck");
   else if (scripts["type-check"]) script("type-check");
   else if(has("tsconfig.json") && has("node_modules/typescript/bin/tsc"))

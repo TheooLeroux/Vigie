@@ -7,6 +7,7 @@ import { z } from "zod";
 import { coversTestScript, invokesPlaywright } from "../../../scripts/hosted-test-environment";
 import { catalogManifest, pinnedInput, readCatalogLock, resolveCatalogLock, type Manager, type Resolution, type Versions } from "./catalog-lock";
 import { verifyPins } from "./catalog-partial";
+import { ageRefusals, prepareSchemaEngine } from "./catalog-preparation";
 import { packageAdvisories, type PackageIdentity } from "./advisories";
 import { githubUpdateToken, repositoryAllowed } from "./github";
 import { hardening, mount, offlineArguments, trialDirectory, type Trial } from "./isolated-review";
@@ -23,7 +24,7 @@ const pages={
   reactPage:"L’application React compilée affiche du contenu dans un DOM simulé hors ligne.",
   staticPage:"La page d’accueil Astro générée contient du texte et du balisage structuré."
 };
-const labels={tsc:"TypeScript",typecheck:"Types","type-check":"Types",test:"Tests applicatifs",build:"Compilation",
+const labels={generate:"Génération Prisma",tsc:"TypeScript",typecheck:"Types","type-check":"Types",test:"Tests applicatifs",build:"Compilation",
   nextPage:"Accueil Next.js",reactPage:"Rendu React",staticPage:"Accueil Astro"};
 const reasons={
   absent:"commande absente", empty:"aucun test détecté", timeout:"délai dépassé", fonts:"polices non confirmées hors ligne",
@@ -36,11 +37,11 @@ const reasons={
 };
 const schema=z.object({
   node:z.string(),steps:z.array(z.object({
-    step:z.enum(["tsc","typecheck","type-check","test","build","nextPage","reactPage","staticPage"]),
+    step:z.enum(["generate","tsc","typecheck","type-check","test","build","nextPage","reactPage","staticPage"]),
     flag:z.enum(["absent","empty","timeout","fonts","network","env","prisma","prismaEngine","module","types","lint","esm","exit","artifact","postcss","render","unconfirmed","server","browser","unverified"]).optional(),
     code:z.string().regex(/^TS\d{4,5}$/).optional(),file:z.string().max(160).optional(),
     line:z.number().int().positive().max(999999).optional(),pkg:z.string().max(214).regex(/^(?:@[\w.-]+\/)?[\w.-]+$/).optional()
-  })).min(2).max(4)
+  })).min(2).max(5)
 });
 
 export function catalogTrialReport(raw:string,node:string,files:string[],versions:Versions):Trial[]{
@@ -82,7 +83,7 @@ export function installArgs(prepared:string,manager:Manager,image:string) {
 
 // The online container sees only the synthetic manifest, public lock and scoped pins.
 // Application files and scripts are mounted solely for the offline container.
-export async function exerciseCatalog(work:string,root:string,files:string[],plan:Proposal,run=runCommand):Promise<Trial[]>{
+export async function exerciseCatalog(work:string,root:string,files:string[],plan:Proposal,run=runCommand,held?:string[]):Promise<Trial[]>{
   const result:Trial[]=[];
   let stage="Validation du verrou";
   try {
@@ -97,10 +98,22 @@ export async function exerciseCatalog(work:string,root:string,files:string[],pla
     const image=(await run("docker",["image","inspect","--format={{.Id}}",tag])).trim();
     if(!/^sha256:[a-f0-9]{64}$/.test(image))throw Error();
     stage="Installation figée "+plan.manager;
-    await run("docker",installArgs(prepared,plan.manager,image),{timeout:300000});
+    let refused:ReturnType<typeof ageRefusals>=[];
+    try {
+      await run("docker",installArgs(prepared,plan.manager,image),{timeout:300000,failureDiagnostic:(lines,out)=>{
+        if(plan.manager==="pnpm")refused=ageRefusals(out+"\n"+lines.join("\n"),plan.versions);
+        return undefined;
+      }});
+    } catch(error) {
+      if(!refused.length)throw error;
+      held?.push(...refused.map(r=>r.name));
+      return [{scope:"Verrou pnpm",status:"blocked",message:"Délai minimal de publication pnpm non atteint. Versions refusées et dates de publication UTC · "+
+        refused.map(r=>r.name+"@"+r.version+" ("+r.published+")").join(", ")+"."}];
+    }
     stage="Contrôle de l’empreinte après installation";
     if(createHash("sha256").update(await readFile(join(prepared,file))).digest("hex")!==plan.lock.hash ||
-       await readFile(join(prepared,"package.json"),"utf8")!==manifest)throw Error();
+       await readFile(join(prepared,"package.json"),"utf8")!==manifest ||
+       workspace && await readFile(join(prepared,"pnpm-workspace.yaml"),"utf8")!==workspace)throw Error();
     result.push({scope:"Verrou "+plan.manager,status:"passed",message:"Empreinte SHA-256 confirmée avant et après installation sous Node "+plan.node+". Scripts d’installation désactivés."});
     stage="Exécution hors ligne";
     const fonts=plan.versions.next?await prepareFonts(root,files,work).catch(()=>undefined):undefined;
@@ -109,6 +122,9 @@ export async function exerciseCatalog(work:string,root:string,files:string[],pla
       ...mount(join(process.cwd(),"scripts/isolated-behavior.cjs"),"/behavior.cjs"),...(fonts?mount(fonts,"/fonts"):[]));
     let runtime=image,browser=false;
     const scripts=JSON.parse(await readFile(join(root,"package.json"),"utf8")).scripts||{};
+    const generate=!!plan.versions.prisma && typeof scripts.build==="string" && /^\s*\(*\s*prisma\s+generate\s*&&/.test(scripts.build);
+    const engine=plan.versions.prisma?await prepareSchemaEngine(work,plan.lock.packages).catch(()=>undefined):undefined;
+    if(engine)args.splice(1,0,...mount(engine,"/schema-engine"));
     const candidate=browserPlan(plan.lock.npmLock,scripts);
     if(candidate){
       try {
@@ -126,7 +142,7 @@ export async function exerciseCatalog(work:string,root:string,files:string[],pla
         browser=true;
       } catch {result.push(incomplete("Image Playwright non confirmée. Seule la commande de test par défaut sera essayée."));}
     }
-    args.splice(-4,4,runtime,"node","/catalog.cjs",JSON.stringify({fonts:!!fonts,browser,tests:candidate?.tests}));
+    args.splice(-4,4,runtime,"node","/catalog.cjs",JSON.stringify({fonts:!!fonts,browser,tests:candidate?.tests,engine:!!engine,generate}));
     const output=await run("docker",args,{timeout:browser?850000:640000});
     result.push(...catalogTrialReport(output,plan.node,files,plan.versions));
     if(browser && candidate)result.push({scope:"Environnement navigateur",status:"passed",message:"Image Playwright "+candidate.version+" et Node "+plan.node+" utilisés sans réseau. Aucun reçu de publication émis."});
@@ -188,10 +204,11 @@ export async function runCatalogTrial(target:UpdateTarget,commit:string,deployme
       trials.push({scope:"Installation",status:"incomplete",message:"Des scripts d’installation du projet restent à qualifier. Ils ne sont pas exécutés pendant la préparation."});
     if(pkg.overrides || pkg.resolutions || pkg.pnpm?.overrides || files.includes("pnpm-workspace.yaml") || files.includes(".npmrc"))
       trials.push({scope:"Manifeste",status:"incomplete",message:"Comparer les règles du dépôt et les réglages d’installation avec le verrou simulé."});
-    const original=await exerciseCatalog(work,root,files,plan);
+    const held:string[]=[];
+    const original=await exerciseCatalog(work,root,files,plan,runCommand,held);
     trials.push(...original);
-    if(before && plan.manager==="npm" && original.some(t=>t.status==="blocked")){
-      const compared=await compareDirect(root,files,plan,before,original).catch(()=>[incomplete("Contre-essai non confirmé.")]);
+    if(before && (plan.manager==="npm" || held.length) && original.some(t=>t.status==="blocked")){
+      const compared=await compareDirect(root,files,plan,before,original,held).catch(()=>[incomplete("Contre-essai non confirmé.")]);
       trials.push(...compared);
     }
     stage="Nouvelle vérification du déploiement";
@@ -221,15 +238,16 @@ export function comparisonName(before:Versions,versions:Versions,source?:string)
   return candidates.length===1?candidates[0]:undefined;
 }
 
-async function compareDirect(root:string,files:string[],plan:Proposal,before:Versions,original:Trial[]):Promise<Trial[]>{
+async function compareDirect(root:string,files:string[],plan:Proposal,before:Versions,original:Trial[],held:string[]):Promise<Trial[]>{
   const type=original.find(t=>t.status==="blocked" && ["TypeScript","Types"].includes(t.scope));
   const file=type?.message.match(/ · ([\w@./()-]+\.[jt]sx?) ligne \d+/)?.[1];
-  if(!file && !original.some(t=>t.scope==="Compilation" && t.status==="blocked"))return [];
+  if(!held.length && !file && !original.some(t=>t.scope==="Compilation" && t.status==="blocked"))return [];
   const source=file && files.includes(file)?await readFile(join(root,file),"utf8"):undefined;
   const name=comparisonName(before,plan.versions,source);
-  if(!name)return [];
-  const versions={...plan.versions,[name]:before[name]};
-  const label="Contre-essai avec "+name+" "+before[name];
+  const names=held.length?[...new Set(held)]:name?[name]:[];
+  if(!names.length || !names.every(n=>before[n] && gt(plan.versions[n],before[n])))return [];
+  const versions={...plan.versions,...Object.fromEntries(names.map(n=>[n,before[n]]))};
+  const label="Contre-essai avec "+names.map(n=>n+" "+before[n]).join(", ");
   const lock=await resolveCatalogLock(plan.manager,plan.node,versions,undefined,undefined,plan.pins.length?plan.pins:undefined);
   if("reason" in lock || plan.pins.length && !verifyPins(plan.lock,lock,plan.pins.map(p=>({...p,from:p.to}))))
     return [incomplete(label+" écarté. Verrou ou règles indirectes non reproduits.")];
