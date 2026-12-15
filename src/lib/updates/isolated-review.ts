@@ -10,7 +10,8 @@ import { PeerResolutionError, runCommand } from "./process";
 import { readRailwayInstance } from "./providers";
 import { inspectHost, prepareRailpack } from "./trial-host";
 import { repairReasons } from "./project-repair";
-import { correctionDiagnostic, explainUnmatched, planCorrection, type CorrectionTrial } from "./source-correction";
+import { prepareFonts } from "./trial-fonts";
+import { additionalEdits, correctionDiagnostic, explainUnmatched, planCorrection, type CorrectionTrial } from "./source-correction";
 import type { UpdateResult, UpdateTarget } from "./types";
 
 export type Trial = NonNullable<NonNullable<UpdateResult["review"]>["trials"]>[number];
@@ -27,7 +28,14 @@ export function directOffers(service: string, updates: readonly string[], versio
   });
 }
 const steps = z.enum(["tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
-const report = z.object({ missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
+const lintIssue = z.object({
+  file:z.string().max(160).regex(/^src\/(?:[\w@()-][\w.@()-]*\/){0,14}[\w@()-][\w.@()-]*\.[jt]sx?$/),
+  line:z.number().int().min(1).max(999999),
+  rule:z.string().max(70).regex(/^[@\w-]+(?:\/[\w-]+)?$/),
+  name:z.string().regex(/^[a-zA-Z_$][\w$]{0,63}$/).optional()
+});
+const report = z.object({ fonts:z.number().int().positive().max(64).optional(),
+  lint:z.array(lintIssue).max(24).optional(), missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
   reason: z.enum(["fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
 const reasons = { fonts:"polices indisponibles ou configuration next/font à vérifier", "no-tests":"aucun test détecté",
   lint:"autres diagnostics ESLint à traiter", network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
@@ -179,6 +187,8 @@ export async function compareCorrection(correction: CorrectionTrial, node: strin
   }
   const reproduced: Trial = {scope:"Avant correction",status:"blocked",message:"Erreur reproduite sur le fichier et la ligne signalés."};
   const after = report.parse(JSON.parse(await execute(true)));
+  if (after.fonts && after.passed.includes("build")) change.fonts=after.fonts;
+  if (after.lint?.length && after.reason==="lint") change.remaining=after.lint.map(({file,line,rule})=>({file,line,rule}));
   const result = trialReport("Après correction",JSON.stringify(after),node,engine);
   const focused = before.step === "tsc" || before.step === "eslint";
   const comparable = after.node === before.node && !after.matched && (!focused || after.passed.includes(before.step));
@@ -192,16 +202,39 @@ export async function compareCorrection(correction: CorrectionTrial, node: strin
   return [reproduced,result];
 }
 
-export async function runCorrectionTrial(correction: CorrectionTrial, work: string, args: string[], profile: Profile, engine?: unknown) {
+export async function runCorrectionTrial(correction: CorrectionTrial, work: string, args: string[], profile: Profile, engine?: unknown,
+  archive?: {root:string; files:string[]}) {
   const {file,line,rule,symbol} = correction.description;
   const probe = {file,line,rule,symbol,callLine:correction.callLine};
   const patch = join(work,"correction.tsx");
   await writeFile(patch,correction.content,{flag:"wx",mode:0o644});
-  return compareCorrection(correction,profile.node,engine, async corrected => {
+  const fonts = archive && rule==="zod4"
+    ? await prepareFonts(archive.root,archive.files,work).catch(()=>undefined) : undefined;
+  const run = async (corrected:boolean, additional?:string) => {
     const command = [...args];
-    command[command.length-1] = JSON.stringify({...profile,probe,corrected});
+    command[command.length-1] = JSON.stringify({...profile,probe,corrected,additional:!!additional,fontCache:!!fonts});
+    if (fonts) command.splice(1,0,...mount(fonts,"/fonts"));
     if (corrected) command.splice(1,0,...mount(patch,"/correction.tsx"));
-    return runCommand("docker",command,{timeout:660_000});
+    if (additional) command.splice(1,0,...mount(additional,"/additional"));
+    const data = report.parse(JSON.parse(await runCommand("docker",command,{timeout:660_000})));
+    if (data.lint) data.lint=data.lint.filter(item=>archive?.files.includes(item.file));
+    return data;
+  };
+  return compareCorrection(correction,profile.node,engine, async corrected => {
+    const result = await run(corrected);
+    if (!archive || !corrected || rule!=="unused-import" || !result.passed.includes("eslint") ||
+        result.step!=="build" || result.reason!=="lint" || !result.lint?.length) return JSON.stringify(result);
+    const {sources,edits} = await additionalEdits(archive.root,archive.files,correction,result.lint);
+    if (!edits.length) return JSON.stringify(result);
+    const extra = join(work,"additional");
+    for (const [file,content] of sources) {
+      await mkdir(join(extra,file,".."),{recursive:true});
+      await writeFile(join(extra,file),content,{flag:"wx",mode:0o644});
+    }
+    const retried = await run(true,extra);
+    if (retried.node!==result.node || !retried.passed.includes("eslint")) return JSON.stringify(result);
+    correction.description.additional=edits;
+    return JSON.stringify(retried);
   });
 }
 
@@ -310,7 +343,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
           return unavailable("Versions réellement résolues différentes ou registre non confirmé.");
         stage = "Exécution sans réseau";
         if (correction) {
-          const comparison = await runCorrectionTrial(correction,work,args,profile,engine || undefined);
+          const comparison = await runCorrectionTrial(correction,work,args,profile,engine || undefined,{root,files});
           trials.push(...comparison.slice(0,-1));
           return comparison.at(-1)!;
         }

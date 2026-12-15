@@ -9,11 +9,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UpdateTrials } from "../src/components/update-trials";
 import { assessmentResultIsSafe } from "../src/lib/updates/assessment";
-import { correctionDiagnostic, correctedSource, explainUnmatched, planCorrection, type CorrectionTrial } from "../src/lib/updates/source-correction";
+import { additionalEdits, correctionDiagnostic, correctedSource, explainUnmatched, planCorrection, type CorrectionTrial } from "../src/lib/updates/source-correction";
 import { compareCorrection, trialKind, runCorrectionTrial, offlineArguments } from "../src/lib/updates/isolated-review";
 import type { UpdateTarget } from "../src/lib/updates/types";
 
-const {matchesDiagnostic,lintEvidence} = createRequire(import.meta.url)("../scripts/isolated-review.cjs");
+const {matchesDiagnostic,lintEvidence,lintLocations} = createRequire(import.meta.url)("../scripts/isolated-review.cjs");
 const reason = "Mise à jour bloquée. components/contact-content.tsx, ligne 3 (TS2769). Zod 4 refuse l’option errorMap. Adaptez le schéma du formulaire.";
 const zod = correctionDiagnostic(reason)!;
 const eslint = correctionDiagnostic("Mise à jour bloquée. src/pages/onboarding/Step8Results.tsx, ligne 6. Corrigez la règle ESLint @typescript-eslint/no-unused-vars pour que la compilation CI réussisse.")!;
@@ -234,6 +234,34 @@ test("Une suite vide permet de diagnostiquer la compilation sans valider le bila
     const review = {kind:"catalog" as const,offers:[],blocker:"ESLint",correction:trial.description,trials:outcomes};
     assert.match(renderToStaticMarkup(createElement(UpdateTrials,{review})),/Compilation réussie en isolation, aucun test détecté/);
     assert.equal(assessmentResultIsSafe({review,targetId:"x",name:"test",warnings:[],message:"",stage:"completed",assessment:{changes:["x"]}}),false);
+  } finally {rmSync(base,{recursive:true,force:true});}
+});
+
+test("La reprise ESLint exige les noms et lignes reproduits et ne conserve aucun extrait",async()=>{
+  const base = mkdtempSync(join(tmpdir(),"additional-lint-"));
+  const file = "src/demo.tsx";
+  const issue = (name:string,line:number)=>"  Line "+line+":4:  '"+name+"' is assigned a value but never used  @typescript-eslint/no-unused-vars";
+  const issues=lintLocations(["[eslint]",file,issue("unused",1),issue("next",2),
+    "  Line 3:2:  private debug text  react-hooks/exhaustive-deps","../demo.tsx",issue("invalid",2)].join("\n"));
+  assert.equal(issues.length,3);
+  assert.doesNotMatch(JSON.stringify(issues),/private|invalid/);
+  try {
+    mkdirSync(join(base,"src"));
+    const input="const unused = compute();\nconst {next, used} = obj;\nexport default used;";
+    writeFileSync(join(base,file),input);
+    const trial=correction();
+    const result=await additionalEdits(base,[file],trial,issues);
+    assert.deepEqual(result.edits.map(e=>e.symbol),["next","unused"]);
+    assert.equal(result.sources.get(file),"void (compute());\nconst {used} = obj;\nexport default used;");
+    assert.equal(readFileSync(join(base,file),"utf8"),input);
+    assert.equal((await additionalEdits(base,[],trial,issues)).edits.length,0);
+    assert.equal((await additionalEdits(base,[file],trial,[{...issues[0],name:"other"}])).edits.length,0);
+    await compareCorrection(trial,"24",undefined,async after=>JSON.stringify({node:"24.1.0",...(after ?
+      {passed:["eslint"],step:"build",reason:"lint",lint:issues} :
+      {passed:[],step:"eslint",matched:true,reason:"lint"})}));
+    assert.equal(trial.description.status,"linted");
+    assert.equal(trial.description.remaining?.length,3);
+    assert.doesNotMatch(JSON.stringify(trial.description.remaining),/private|unused"|next"/);
   } finally {rmSync(base,{recursive:true,force:true});}
 });
 
