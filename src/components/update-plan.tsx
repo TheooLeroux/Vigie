@@ -6,6 +6,7 @@ import { projectUpdateActions, updateGroups } from "@/lib/updates/project-action
 import type { UpdateState, UpdateTarget } from "@/lib/updates/types";
 import { formatDate } from "./ui";
 import { UpdateTrials } from "./update-trials";
+import { CatalogResolution, resolutionLabels } from "./catalog-resolution";
 
 export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
   state: UpdateState;
@@ -32,6 +33,7 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
       target.mode === "image" ? "Image Railway" : target.browserValidation ? "Publication avec test navigateur" :
       target.capability?.label || target.provider;
     const status = current?.stage === "failed" ? "Bilan en échec" :
+      current?.catalogSelection?.lock ? resolutionLabels[current.catalogSelection.lock.status] :
       current?.catalogSelection ? current.catalogSelection.changes.length ? "Versions à tester" : "Catalogue examiné" :
       current?.preflightOnly ? "Contrôles préalables uniquement" :
       proposal ? proposal.changes.length ? "Proposition validée" : "Aucun changement validé" :
@@ -42,7 +44,8 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
       {target.nodePin && <p>Node {target.nodePin.active} conservé pour ce déploiement. Le réglage du projet reste à {target.nodePin.configured}.</p>}
       {current?.stage === "failed" && <p className="maintenance-warning">{current.message}</p>}
       {current?.preflightOnly && <p>{current.message}</p>}
-      {!!current?.catalogSelection?.changes.length && <details>
+      <CatalogResolution selection={current?.catalogSelection} />
+      {!current?.catalogSelection?.lock && !!current?.catalogSelection?.changes.length && <details>
         <summary>Voir les versions avant tests</summary>
         <ul>{current.catalogSelection.changes.map(change => <li key={change}>{change}</li>)}</ul>
       </details>}
@@ -90,7 +93,8 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle }: {
         <p><strong>Bilan sans installation</strong></p>
         <UpdateTrials review={result.review} />
         <p>{result.message}</p>
-        {!!result.review.offers.length && <details>
+        <CatalogResolution selection={result.catalogSelection} />
+        {!result.catalogSelection?.lock && !!result.review.offers.length && <details>
           <summary>Détail du contrôle ({result.review.offers.length})</summary>
           <ul>{result.review.offers.map((offer, i) => <li key={i}>{offer}</li>)}</ul>
         </details>}

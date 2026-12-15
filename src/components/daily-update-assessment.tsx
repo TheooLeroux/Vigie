@@ -1,4 +1,5 @@
 import { UpdateTrials } from "./update-trials";
+import { CatalogResolution } from "./catalog-resolution";
 import { assessmentHasNoTarget, currentAssessmentEvidence, noAssessmentTargetMessage } from "@/lib/updates/assessment";
 import { activeUpdateStages, type UpdateCheck, type UpdateState } from "@/lib/updates/types";
 import type { ProjectDetail } from "@/lib/types";
@@ -28,7 +29,7 @@ export function DailyUpdateAssessment({ detail, state }: { detail: ProjectDetail
   const active = activeUpdateStages.includes(run.stage);
   const noTarget = assessmentHasNoTarget(run);
   const current = currentAssessmentEvidence(detail, state);
-  const verified = new Set(current.filter(r => r.stage === "completed" && r.assessment).map(r => r.targetId));
+  const verified = new Set(current.filter(r => r.stage === "completed" && r.assessment && !r.preflightOnly && !r.review).map(r => r.targetId));
   const preliminary = new Set(current.filter(r => r.preflightOnly).map(r => r.targetId));
   const proposals = run.results.filter(result => verified.has(result.targetId) && result.assessment!.changes.length > 0).length;
   const stale = run.results.some(result => result.stage === "completed" && !verified.has(result.targetId) && !preliminary.has(result.targetId));
@@ -50,7 +51,8 @@ export function DailyUpdateAssessment({ detail, state }: { detail: ProjectDetail
       </>}
       <p>{activeUpdateStages.includes(result.stage) ? "Vérification en cours." : result.stage === "completed" && !verified.has(result.targetId) && !preliminary.has(result.targetId) ? "Ce bilan ne confirme plus l’état actuel du bloc : date, déploiement ou sources à actualiser." : result.message}</p>
       {!activeUpdateStages.includes(result.stage) && <RemainingNpmFindings result={result} proposal={run.assessmentOrigin !== "maintenance" || !verified.has(result.targetId)} />}
-      {verified.has(result.targetId) && <>
+      {preliminary.has(result.targetId) && <CatalogResolution selection={result.catalogSelection} />}
+      {(verified.has(result.targetId) || preliminary.has(result.targetId) && result.assessment?.requiresApproval) && <>
         {!!result.assessment!.changes.length && <ul>{result.assessment!.changes.map(change => <li key={change}>{change}</li>)}</ul>}
         {result.assessment!.limitation && <p>{result.assessment!.limitation}</p>}
         {!!result.manualUpdates?.length && <p>{result.manualUpdates.length} composant(s) restent à traiter manuellement.</p>}

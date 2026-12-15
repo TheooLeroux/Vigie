@@ -2,7 +2,7 @@ import { valid, gt } from "semver";
 import { controlSource, type AutomaticControl } from "../automatic-control-state";
 import type { ProjectObservationDetail } from "../types";
 import { ApiError } from "../http";
-import { assessCatalog } from "./dependency-assessment";
+import { assessCatalog, workerCatalog } from "./dependency-assessment";
 import { readRailwayPostgresBranch, readRailwayPostgresImage } from "./image-registry";
 import { directInventory } from "./node-monitor";
 import { npmDirectVersions } from "./npm-maintenance";
@@ -63,11 +63,13 @@ export async function reviewBlockedService(run: UpdateRun, target: UpdateTarget,
     const remote = detail.vercel?.find(v => v.id === target.remoteId && v.connectionId === target.connectionId);
     const prod = remote?.production;
     let direct = sc.directVersions;
+    let lockName = control.sourceQualification?.lock;
     if (!direct && sc.source === "vercel" && sc.scope === "sources" && source.deploymentId && sc.deploymentId === source.deploymentId) {
       const { files } = await io.files(target, source.deploymentId, undefined, true);
       const raw = files.find(f => f.path === "package.json")?.content;
       const lock = files.find(f => f.path === "package-lock.json" || f.path === "npm-shrinkwrap.json");
       if (raw && lock) {
+        lockName = lock.path;
         const manifest = JSON.parse(raw);
         direct = directInventory(manifest, lock.path, lock.content, npmDirectVersions(manifest, lock.content), sc.inventory ?? []);
       }
@@ -79,7 +81,10 @@ export async function reviewBlockedService(run: UpdateRun, target: UpdateTarget,
         limits.zod = "^3";
         result.warnings.push("Zod limité à la branche 3 en raison de l’incompatibilité du formulaire. Les alertes résiduelles restent à traiter.");
       }
-      await io.catalog(result, direct, node, source.deploymentId, true, undefined, limits);
+      const manager = sc.vercelBuild?.manager ?? (lockName === "pnpm-lock.yaml" ? "pnpm" :
+        lockName === "package-lock.json" || lockName === "npm-shrinkwrap.json" ? "npm" : undefined);
+      await io.catalog(result, direct, node, source.deploymentId, true, undefined, limits,
+        manager && workerCatalog({ manager, inventory:sc.lockVersions ?? sc.inventory }));
       offers.push(...result.catalogSelection?.changes || []);
     } else if (sc.workspaceLock?.direct.length) {
       const shared = sc.workspaceLock;
@@ -97,8 +102,13 @@ export async function reviewBlockedService(run: UpdateRun, target: UpdateTarget,
       result.review.trials = await recoveryReview(target, source.image, active?.length === 1 ? active[0].id : undefined);
     } else if (source.commit && source.deploymentId) {
       const branch = detail.vercel?.find(v => v.id === target.remoteId && v.connectionId === target.connectionId)?.production?.nodeBranch;
-      const trials = await isolatedReviews(target, source.commit, source.deploymentId, branch ?? undefined, result.catalogSelection?.changes ??
-        directOffers(target.name,control.updates,sc.directVersions ?? {}),result.review);
+      const catalog = result.catalogSelection;
+      const independent = directOffers(target.name,control.updates,sc.directVersions ?? {});
+      // A types rollback is a separate hypothesis. Never send that downgrade
+      // into the ordinary trials; they can still test the other offers.
+      const changes = catalog?.lock?.manual && catalog.changes.some(c=>c.startsWith("@types/node · ")) ? independent :
+        catalog?.lock && catalog.lock.status!=="resolved" ? [] : catalog?.changes ?? independent;
+      const trials = await isolatedReviews(target, source.commit, source.deploymentId, branch ?? undefined, changes,result.review);
       if (trials.length) {
         result.review.trials = trials;
         if (result.review.decision) result.message=result.message

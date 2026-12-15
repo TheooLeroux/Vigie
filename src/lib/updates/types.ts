@@ -65,12 +65,26 @@ export type WordPressMaintenanceSettings = {
 };
 export type WordPressManualUpdate = { package: string; version: string; target?: string; reason: string; action: string; closed?: true };
 export type ManagedNode = { provider: "vercel"; version: string; latestLts: string; branchLatest?: string; migrationAvailable?: boolean; updatePending: boolean; securityUpdate: boolean | null; checkedAt: string };
+export type CatalogLockReport = {
+  manager: "npm" | "pnpm";
+  status: "resolved" | "review" | "blocked" | "incomplete";
+  attempts: number;
+  reasons: string[];
+  requested: string[];
+  packages?: number;
+  digest?: string;
+  findings?: number;
+  previousFindings?: number;
+  added?: number;
+  affected?: string[];
+  manual?: boolean;
+};
 export type UpdateResult = {
   preflightOnly?: true;
   review?: { kind: "catalog" | "sources" | "postgres" | "wordpress"; blocker: string; offers: string[];
     decision?: {selected:string[]; deferred:{change:string;reason:string}[]; attempts:number; limited:boolean};
     trials?: { scope: string; status: "passed" | "blocked" | "incomplete"; message: string }[] };
-  catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number };
+  catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number; lock?: CatalogLockReport };
   stopPhase?: "before" | "after";
   assessment?: { changes: string[]; limitation?: string; sourceCommit?: string; requiresApproval?: true };
   targetId: string;
