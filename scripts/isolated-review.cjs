@@ -3,6 +3,34 @@ const { spawnSync } = require("node:child_process");
 const { cpSync, mkdtempSync, readFileSync, readdirSync, existsSync } = require("node:fs");
 const { join } = require("node:path");
 
+// Keep build output inside the container. Return only whether this precise failure was reproduced.
+function matchesDiagnostic(output, probe) {
+  const lines = output.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).map(s => s.trim().replace(/^\.\//,""));
+  const file = probe.file;
+  if (probe.rule === "unused-import") {
+    return lines.some((s,i) => {
+      if (s !== file) return false;
+      for (const line of lines.slice(i+1,i+12)) {
+        if (!line.startsWith("Line ")) break;
+        if (line.startsWith("Line "+probe.line+":") && line.includes("'"+probe.symbol+"'") &&
+            line.endsWith("@typescript-eslint/no-unused-vars")) return true;
+      }
+      return false;
+    });
+  }
+  return lines.some((s,i) => {
+    // tsc points at the enum call, while a framework may point at its options.
+    if (![probe.line,probe.callLine].some(n => n && (s.startsWith(file+"("+n+",") || s.startsWith(file+":"+n+":")))) return false;
+    const diagnostic = [s];
+    for (const line of lines.slice(i+1,i+12)) {
+      if (/\.tsx?[(:]\d+/.test(line)) break;
+      diagnostic.push(line);
+    }
+    const text = diagnostic.join("\n");
+    return /TS2769\b|No overload matches this call/.test(text) && /['"]errorMap['"] does not exist/.test(text);
+  });
+}
+
 function exercise(profile, source = "/source", prepared = "/prepared", spawn = spawnSync) {
   const root = mkdtempSync(join(require("node:os").tmpdir(), "trial-"));
   const cwd = join(root, profile.member || "");
@@ -19,7 +47,9 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         /missing.*env|environment variable|not configured|must be set|is required/i.test(out) ? "environment" :
         /MODULE_NOT_FOUND|Cannot find module|Cannot find package/i.test(out) ? "module" :
         /error TS\d{4}/.test(out) ? "typescript" : "exit";
-      throw Object.assign(new Error("step"), { step, reason });
+      const matched = profile.probe && !child.error && ["typecheck","type-check","build"].includes(step) &&
+        matchesDiagnostic(out,profile.probe);
+      throw Object.assign(new Error("step"), { step, reason, matched });
     }
     return child.stdout;
   }
@@ -47,6 +77,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       if (tests.length) { invoke("test", "node", ["--test", ...tests]); passed.push("test"); }
     } else {
       cpSync(prepared, root, { recursive: true, verbatimSymlinks: true });
+      if (profile.corrected) cpSync("/correction.tsx",join(cwd,profile.probe.file));
       const scripts = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).scripts || {};
       const build = profile.git ? "vercel-build" : profile.custom ? "build:vercel" : "build";
       if ((profile.custom || profile.git) && !scripts[build]) throw new Error("Missing build script");
@@ -65,8 +96,8 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     }
     return { passed, node: process.versions.node };
   } catch (error) {
-    return { passed, step: error.step || "setup", reason: error.reason || "exit", node: process.versions.node };
+    return { passed, step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   }
 }
-module.exports = { exercise };
+module.exports = { exercise, matchesDiagnostic };
 if (require.main === module) console.log(JSON.stringify(exercise(JSON.parse(process.argv[2]))));
