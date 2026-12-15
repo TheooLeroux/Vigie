@@ -42,7 +42,7 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
       {!!correction.checks?.length && <>
         <strong>Vérifications ciblées de Vigie</strong>
         <ul>{correction.checks.map(({kind,status})=><li key={kind}>{({
-          schemaCheck:"Choix du formulaire et message d’erreur",
+          schemaCheck:"Validation du champ et message d’erreur",
           nextPage:"Réponse HTML de la page d’accueil",
           reactPage:"Affichage initial sans session dans un DOM simulé",
           listCheck:"Stabilité et mise à jour des étapes avec des données fictives",

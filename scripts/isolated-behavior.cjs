@@ -38,38 +38,72 @@ function projectTS(file,raw) {
 }
 
 function schemaCheck({file,line}) {
-  const {ts,source,items}=projectTS(file,fs.readFileSync(file,"utf8"));
-  const key=items.find(n=>ts.isPropertyAssignment(n) && n.name.getText(source)==="error" &&
-    source.getLineAndCharacterOfPosition(n.name.getStart(source)).line+1===line);
-  const call=key?.parent?.parent;
-  if (!call || !ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression)) return;
-  const method=call.expression.name.text;
-  let arg=call.arguments[0];
-  let literal;
-  if (ts.isIdentifier(arg)) {
-    const declarations=items.filter(n=>ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) &&
-      n.name.text===arg.text && n.initializer && (n.parent.flags & ts.NodeFlags.Const));
-    if (declarations.length!==1) return;
-    literal=declarations[0].initializer;
-    arg=literal;
+  // A project's TypeScript version may be CLI-only. Parse the field with Vigie's
+  // standalone Babel parser, mounted read-only in the disposable container.
+  const parser=require.main===module ? require("/parser.cjs") : require("@babel/parser");
+  const raw=fs.readFileSync(file,"utf8");
+  const {program}=parser.parse(raw,{sourceType:"module",plugins:["typescript","jsx"]});
+  const fields=[];
+  const constants=[];
+  for (const statement of program.body) {
+    const decl=statement.type==="ExportNamedDeclaration" ? statement.declaration : statement;
+    if (decl?.type==="VariableDeclaration" && decl.kind==="const") constants.push(...decl.declarations);
   }
-  if (ts.isAsExpression(arg)) arg=arg.expression;
-  const msg=items.find(n=>ts.isPropertyAssignment(n) && n.name.getText(source)==="message" &&
-    n.getStart(source)>key.getStart(source) && n.end<=key.end && ts.isStringLiteral(n.initializer));
-  if (!msg || !["literal","enum"].includes(method)) return;
-  const values=ts.isArrayLiteralExpression(arg)?[...arg.elements]:[arg];
-  if (!values.length || !values.every(n=>ts.isStringLiteral(n))) return;
-  const definition=(literal ? "const "+call.arguments[0].getText(source)+"="+literal.getText(source)+";\n" : "")+
-    "module.exports = z."+call.getText(source).slice(call.expression.name.getStart(source)-call.getStart(source));
-  const js=ts.transpileModule(definition,
-    {compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText;
-  const output={};
-  Function("module","z",js)(output,local("zod").z);
-  const schema=output.exports;
-  if (!values.every(v=>schema.safeParse(v.text).success)) return false;
-  return [null,undefined,"__vigie_invalid__"].every(value=>{
+  function visit(n) {
+    if (!n || typeof n.type!=="string") return;
+    if (n.type==="CallExpression" && n.callee.type==="MemberExpression" && !n.callee.computed) {
+      const options=n.arguments.at(-1);
+      const key=options?.type==="ObjectExpression" && options.properties.length===1 && options.properties[0];
+      if (key?.type==="ObjectProperty" && !key.computed && key.key.name==="error" &&
+          key.key.loc.start.line===line) fields.push({call:n,options,fn:key.value});
+    }
+    for (const item of Object.values(n)) {
+      if (Array.isArray(item)) item.forEach(visit);
+      else visit(item);
+    }
+  }
+  constants.forEach(visit);
+  if (fields.length!==1) return;
+  const [{call,options,fn}]=fields;
+  if (fn.type!=="ArrowFunctionExpression" || fn.async || fn.params.length ||
+      fn.body.type!=="ObjectExpression" || fn.body.properties.length!==1) return;
+  const msg=fn.body.properties[0];
+  if (msg.type!=="ObjectProperty" || msg.computed || msg.key.name!=="message" ||
+      msg.value.type!=="StringLiteral") return;
+  const method=call.callee.property.name;
+  if (!["literal","enum","string"].includes(method)) return;
+  let arg=call.arguments[0];
+  if (arg.type==="Identifier") {
+    const refs=constants.filter(d=>d.id.type==="Identifier" && d.id.name===arg.name);
+    if (refs.length!==1 || !refs[0].init) return;
+    arg=refs[0].init;
+  }
+  if (arg.type==="TSAsExpression") arg=arg.expression;
+  const values=[];
+  if (method==="string") {
+    if (call.arguments.length!==1) return;
+    values.push("exemple");
+  } else {
+    if (call.arguments.length!==2) return;
+    for (const n of arg.type==="ArrayExpression"?arg.elements:[arg]) {
+      if (n?.type==="StringLiteral" || method==="literal" && ["BooleanLiteral","NumericLiteral"].includes(n?.type))
+        values.push(n.value);
+      else return;
+    }
+  }
+  if (!values.length) return;
+  // Only the static arguments and literal error callback, never the component.
+  const args=(method==="string" ? "" : raw.slice(arg.start,arg.end)+",")+raw.slice(options.start,options.end);
+  const schema=Function("z","return z."+method+"("+args+")")(local("zod").z);
+  if (!values.every(value=>{
     const checked=schema.safeParse(value);
-    return !checked.success && checked.error.issues[0]?.message===msg.initializer.text;
+    return checked.success && Object.is(checked.data,value);
+  })) return false;
+  const invalid=[null,undefined,true,false];
+  if (method!=="string") invalid.push("__vigie_invalid__");
+  return invalid.filter(value=>!values.includes(value)).every(value=>{
+    const checked=schema.safeParse(value);
+    return !checked.success && checked.error.issues[0]?.message===msg.value.value;
   });
 }
 
@@ -148,4 +182,5 @@ async function main() {
   const ok=await fn(JSON.parse(process.argv[3]));
   process.exit(ok===true ? 0 : ok===false ? 1 : 2);
 }
+module.exports={schemaCheck};
 if (require.main===module) main().catch(()=>process.exit(2));

@@ -221,6 +221,7 @@ export async function runCorrectionTrial(correction: CorrectionTrial, work: stri
     const check = corrected && !!archive;
     command[command.length-1] = JSON.stringify({...profile,probe,corrected,additional:!!additional,fontCache:!!fonts,check,memo});
     if (check) command.splice(1,0,...mount(join(process.cwd(),"scripts/isolated-behavior.cjs"),"/behavior.cjs"));
+    if (check && rule==="zod4") command.splice(1,0,...mount(join(process.cwd(),"node_modules/@babel/parser/lib/index.js"),"/parser.cjs"));
     if (fonts) command.splice(1,0,...mount(fonts,"/fonts"));
     if (corrected) command.splice(1,0,...mount(patch,"/correction.tsx"));
     if (additional) command.splice(1,0,...mount(additional,"/additional"));
