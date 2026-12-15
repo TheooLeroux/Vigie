@@ -43,14 +43,15 @@ export async function inspectCatalog(input: Input, io = dependencies) {
   const seen = new Set<string>();
   const finish = (versions?:Versions) => ({report, versions});
   let candidate = proposed, constraints = {...input.limits};
+  let seed: Versions | undefined;
   let best: Versions | undefined, previous: Set<string> | undefined;
-  let triedRepair = false, bestSignals = new Set<string>();
+  let triedRepair = false, bestSignals = new Set<string>(), introduced: string[] = [];
   const deadline = Date.now()+420_000;
   const identity = new Set(inventory?.map(key));
   const baseline = inventory?.length && inventory.length<=15000 && inventory.every(i=>valid(i.version)) &&
     Object.entries(before).every(([name,v])=>identity.has(name+"@"+v)) ? inventory : undefined;
   while (report.attempts<4 && Date.now()<deadline) {
-    const fingerprint = JSON.stringify(Object.entries(candidate).sort());
+    const fingerprint = JSON.stringify([Object.entries(candidate).sort(),seed]);
     if (seen.has(fingerprint)) break;
     seen.add(fingerprint);
     if (Object.keys(candidate).length!==Object.keys(before).length ||
@@ -60,7 +61,7 @@ export async function inspectCatalog(input: Input, io = dependencies) {
     report.attempts++;
     let step = "La génération du verrou strict";
     try {
-      const resolved = await io.resolve(manager,node,candidate);
+      const resolved = await io.resolve(manager,node,candidate,undefined,seed);
       if ("reason" in resolved) {
         report.reasons.push(resolved.reason);
         if (!best) report.status = "blocked";
@@ -69,7 +70,18 @@ export async function inspectCatalog(input: Input, io = dependencies) {
           if (range && !satisfies(candidate[name],range)) return [[name,range]];
           return before[name]!==candidate[name] ? [[name,before[name]]] : [];
         }));
-        if (!Object.keys(hints).length) break;
+        if (!Object.keys(hints).length) {
+          if (seed || best || manager!=="npm" || !baseline || !resolved.implicit?.length || resolved.implicit.length>5) break;
+          const observed = Object.fromEntries(resolved.implicit.flatMap(name=>{
+            const versions = [...new Set(baseline.filter(i=>i.name===name).map(i=>i.version))];
+            return versions.length===1 && !Object.hasOwn(before,name) ? [[name,versions[0]]] : [];
+          }));
+          if (!Object.keys(observed).length || Object.keys(candidate).length+Object.keys(observed).length>250) break;
+          seed = observed;
+          report.reasons.push("Nouvel essai avec les versions indirectes observées, puis résolution stricte sans ajout au manifeste — "+
+            Object.entries(observed).map(([name,v])=>name+"@"+v).join(", ")+".");
+          continue;
+        }
         constraints = {...constraints,...hints};
         step = "La recherche d’un repli compatible";
         candidate = await input.replan(constraints);
@@ -84,7 +96,7 @@ export async function inspectCatalog(input: Input, io = dependencies) {
       if (baseline) previous = signals(baseline.map(item=>byVersion.get(key(item))!));
       const alerts = resolved.packages.map(item=>byVersion.get(key(item))!).filter(item=>item.ids.length);
       const findings = signals(alerts);
-      const added = previous && [...findings].filter(id=>!previous!.has(id)).length;
+      const newAlerts = previous && [...findings].filter(id=>!previous!.has(id));
       // A retry is useful only if it removes findings without exchanging one
       // affected package/advisory for another.
       if (best && (findings.size>=report.findings! || [...findings].some(id=>!bestSignals.has(id)))) {
@@ -95,13 +107,14 @@ export async function inspectCatalog(input: Input, io = dependencies) {
       bestSignals = findings;
       const back = Object.keys(candidate).filter(n=>lt(candidate[n],before[n]));
       const restored = Object.keys(candidate).filter(n=>candidate[n]===before[n] && candidate[n]!==proposed[n]);
-      report.manual = !!back.length || restored.length>0;
+      report.manual = !!seed || !!back.length || restored.length>0;
       report.status = alerts.length || report.manual ? "review" : "resolved";
       report.digest = resolved.hash;
       report.packages = resolved.packages.length;
       report.findings = findings.size;
       report.previousFindings = previous?.size;
-      report.added = added;
+      report.added = newAlerts?.length;
+      introduced = newAlerts ?? [];
       report.affected = alerts.slice(0,20).map(key);
       if (!alerts.length || triedRepair || !resolved.npmLock || alerts.length>20) break;
       triedRepair = true;
@@ -116,6 +129,11 @@ export async function inspectCatalog(input: Input, io = dependencies) {
       report.reasons.push(step+" n’a pas abouti. Aucun changement approuvé.");
       break;
     }
+  }
+  if (introduced.length) {
+    report.status = "regression";
+    report.reasons.push("Combinaison écartée. Signalements absents de l’inventaire initial — "+introduced.slice(0,10).join(", ")+".");
+    return finish();
   }
   if (best) {
     for (const [name,v] of Object.entries(best)) {

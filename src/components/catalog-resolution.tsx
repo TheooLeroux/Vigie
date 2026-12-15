@@ -5,6 +5,7 @@ type Selection = NonNullable<UpdateResult["catalogSelection"]>;
 export const resolutionLabels = {
   resolved: "Verrou reconstitué · tests à effectuer",
   blocked: "Conflit de dépendances",
+  regression: "Combinaison écartée · nouvelles alertes",
   review: "Examen manuel requis",
   incomplete: "Résolution non confirmée",
 };

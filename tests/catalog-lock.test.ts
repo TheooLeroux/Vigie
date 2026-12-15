@@ -30,6 +30,12 @@ test("Catalogue · Docker confirme les verrous npm et pnpm et refuse un conflit 
       assert.ok(checked.packages.some(p=>p.name==="is-number"));
       const blocked=await resolveCatalogLock(manager,node,{react:"18.3.1","react-dom":"19.2.0"});
       assert.ok("reason" in blocked);
+      if (manager==="npm") {
+        const seeded = await resolveCatalogLock(manager,node,{"react-dom":"18.3.1"},undefined,{react:"18.3.1"});
+        assert.ok("packages" in seeded && seeded.npmLock);
+        assert.deepEqual(JSON.parse(seeded.npmLock).packages[""].dependencies,{"react-dom":"18.3.1"});
+        assert.ok(seeded.packages.some(p=>p.name==="react" && p.version==="18.3.1"));
+      }
       assert.ok(blocked.conflicts.some(c=>c.name==="react"));
     }
   });
@@ -81,6 +87,28 @@ test("Catalogue · la résolution stricte coordonne le repli et maintient les au
   assert.match(renderToStaticMarkup(createElement(CatalogResolution,{selection:{node,examined:2,changes:["app · 1.0.0 → 2.0.0"],residual:0,simulated:true,lock:plan.report}})),/écartées/);
 });
 
+test("Catalogue · un pair indirect observé sans ambiguïté peut amorcer un verrou npm, sans modifier les versions directes", async()=>{
+  const conflict = catalogConflict('npm error code ERESOLVE\nnpm error peer react@"^18" from form@1.2.3',proposed)!;
+  assert.deepEqual(conflict.implicit,["react"]);
+  const inventory = pairs({...before,react:"18.3.1"});
+  const plan = await inspectCatalog({...input,inventory},{...defaults,resolve:async(_,__,roots,___,seed)=>{
+    assert.deepEqual(roots,proposed);
+    if (!seed) return conflict;
+    assert.deepEqual(seed,{react:"18.3.1"});
+    return fake({...roots,...seed});
+  }});
+  assert.deepEqual(plan.versions,proposed);
+  assert.equal(plan.report.status,"review");
+  assert.equal(plan.report.attempts,2);
+  assert.match(plan.report.reasons.join(" "),/react@18.3.1/);
+  for(const list of [undefined,inventory.slice(1),[...inventory,{name:"react",version:"19.0.0"}]]){
+    const skipped = await inspectCatalog({...input,inventory:list},{...defaults,resolve:async()=>conflict});
+    assert.equal(skipped.report.attempts,1);
+    assert.equal(skipped.versions,undefined);
+  }
+  await assert.rejects(resolveCatalogLock("npm",node,proposed,undefined,{app:"1.0.0"}),/invalide/);
+});
+
 test("Catalogue · un conflit sans piste, une répétition et un scan incomplet ne valident rien",async()=>{
   for(const mode of ["conflict","same","scan","network"]){
     const checked=await inspectCatalog({...input,replan:async()=>proposed},{...defaults,
@@ -103,9 +131,22 @@ test("Catalogue · alerte indirecte découverte, repli retenu uniquement si les 
     assert.equal(checked.report.attempts,2);
     assert.equal(checked.report.previousFindings,0);
     assert.equal(checked.report.added,exchange?1:0);
-    assert.deepEqual(checked.versions,exchange?proposed:next);
-    assert.equal(checked.report.status,exchange?"review":"resolved");
+    assert.deepEqual(checked.versions,exchange?undefined:next);
+    assert.equal(checked.report.status,exchange?"regression":"resolved");
+    if (exchange) assert.match(checked.report.reasons.join(" "),/indirect GHSA-test/);
   }
+});
+
+test("Catalogue · même avec moins d’alertes au total, une nouvelle alerte écarte la combinaison",async()=>{
+  const plan=await inspectCatalog({...input,inventory:pairs({...before,old:"1.0.0"})},{...defaults,
+    resolve:async()=>fake({...proposed,indirect:"1.0.0"}),
+    scan:async items=>items.map(p=>({...p,ids:p.name==="indirect"?["GHSA-a"]:p.name==="old"?["GHSA-a","GHSA-b"]:[]}))});
+  assert.equal(plan.report.previousFindings,2);
+  assert.equal(plan.report.findings,1);
+  assert.equal(plan.report.added,1);
+  assert.equal(plan.report.status,"regression");
+  assert.equal(plan.versions,undefined);
+  assert.match(plan.report.reasons.join(" "),/indirect GHSA-a/);
 });
 
 test("Catalogue · un refus reste préliminaire, sans version proposée ni autorisation de publier",async()=>{

@@ -9,7 +9,8 @@ import type { PackageIdentity } from "./advisories";
 export type Manager = "npm" | "pnpm";
 export type Versions = Record<string, string>;
 type Conflict = { name: string; range?: string };
-export type Resolution = { packages: PackageIdentity[]; hash: string; npmLock?: string } | { reason: string; conflicts: Conflict[] };
+export type Resolution = { packages: PackageIdentity[]; hash: string; npmLock?: string } |
+  { reason: string; conflicts: Conflict[]; implicit?: string[] };
 const namePattern = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i;
 const isPackage = (name: string) => name.length <= 214 && namePattern.test(name) && !Object.hasOwn(Object.prototype, name);
 
@@ -72,17 +73,26 @@ export function catalogConflict(raw: string, versions: Versions): Extract<Resolu
     const last = peers.at(-1)!;
     reasons.add(last.consumer+" "+last.version+" exige "+last.peer+" "+last.range+".");
   }
-  return { conflicts:[...conflicts.values()], reason:[...reasons].slice(0,2).join(" ") || "Conflit de dépendances homologues lors de la résolution stricte." };
+  const implicit = [...new Set(peers.map(p=>p.peer).filter(n=>isPackage(n) && !Object.hasOwn(versions,n)))];
+  return { conflicts:[...conflicts.values()], implicit, reason:[...reasons].slice(0,2).join(" ") || "Conflit de dépendances homologues lors de la résolution stricte." };
 }
 
 // No source tree, configuration file, credentials, hooks or writable host mount.
 // Only exact, public package coordinates enter the disposable container.
-export async function resolveCatalogLock(manager: Manager, node: string, versions: Versions, execute = runCommand): Promise<Resolution> {
-  const input = catalogManifest(versions);
+export async function resolveCatalogLock(manager: Manager, node: string, versions: Versions, execute = runCommand, seed?: Versions): Promise<Resolution> {
+  let input = catalogManifest(versions);
   if (!stableVersion(node) || !valid(node)) throw new Error("Moteur non confirmé");
   const npm = "npm install --package-lock-only --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund";
   const pnpm = "npx --yes --ignore-scripts --package=pnpm@11.25.0 -- pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile --strict-peer-dependencies --config.engine-strict=true";
-  const command = "mkdir /tmp/plan && cd /tmp/plan && cat >package.json && " +
+  // Give npm a starting lock with the observed implicit peers. Resolve again
+  // with the original roots and no overrides. Never reuse the first output.
+  let prepare = "";
+  if (seed) {
+    if (manager!=="npm" || Object.keys(seed).some(n=>Object.hasOwn(versions,n))) throw new Error("Amorce invalide");
+    input = catalogManifest({...versions,...seed})+"\n"+input;
+    prepare = 'IFS= read -r first && printf "%s" "$first" >package.json && '+npm+' </dev/null >&2 && ';
+  }
+  const command = "mkdir /tmp/plan && cd /tmp/plan && "+prepare+"cat >package.json && " +
     (manager === "pnpm" ? pnpm+" >&2 && cat pnpm-lock.yaml" : npm+" >&2 && cat package-lock.json");
   let refusal: ReturnType<typeof catalogConflict>;
   try {

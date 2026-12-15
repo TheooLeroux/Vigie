@@ -67,7 +67,7 @@ export type WordPressManualUpdate = { package: string; version: string; target?:
 export type ManagedNode = { provider: "vercel"; version: string; latestLts: string; branchLatest?: string; migrationAvailable?: boolean; updatePending: boolean; securityUpdate: boolean | null; checkedAt: string };
 export type CatalogLockReport = {
   manager: "npm" | "pnpm";
-  status: "resolved" | "review" | "blocked" | "incomplete";
+  status: "resolved" | "review" | "blocked" | "incomplete" | "regression";
   attempts: number;
   reasons: string[];
   requested: string[];
