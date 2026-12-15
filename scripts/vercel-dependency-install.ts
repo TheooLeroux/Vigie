@@ -355,6 +355,8 @@ async function installPlan(state: State, plan: HostedNpmPlan) {
     writeFileSync("package.json", content);
     const { winner } = selectLock(lockFile, state.originalLock, plan.versions);
     if (!winner) throw new Error("La combinaison retenue ne se résout pas sur les sources Vercel.");
+    if (!state.baseline && plan.lockDigest && digest(winner.lock)!==plan.lockDigest)
+      throw new Error("Le verrou construit ne correspond pas au plan figé.");
     const audit = spawnSync("npm", ["audit", "--package-lock-only", "--json", "--include=dev", "--include=optional", "--include=peer"], { encoding: "utf8", timeout: 180_000, maxBuffer: 16_000_000 });
     if (audit.error || audit.signal || ![0, 1].includes(audit.status ?? -1)) throw new Error("Audit npm interrompu.");
     const findings = npmAlerts(JSON.parse(audit.stdout), winner.lock);
