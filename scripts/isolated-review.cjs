@@ -8,15 +8,17 @@ function matchesDiagnostic(output, probe) {
   const lines = output.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).map(s => s.trim().replace(/^\.\//,""));
   const file = probe.file;
   if (probe.rule === "unused-import") {
-    return lines.some((s,i) => {
-      if (s !== file) return false;
-      for (const line of lines.slice(i+1,i+12)) {
+    const missing = new Set(probe.symbol.split(", "));
+    for (const [i,s] of lines.entries()) {
+      if (s !== file) continue;
+      for (const line of lines.slice(i+1,i+40)) {
         if (!line.startsWith("Line ")) break;
-        if (line.startsWith("Line "+probe.line+":") && line.includes("'"+probe.symbol+"'") &&
-            line.endsWith("@typescript-eslint/no-unused-vars")) return true;
+        if (!line.startsWith("Line "+probe.line+":") || !line.endsWith("@typescript-eslint/no-unused-vars")) continue;
+        const name = /^Line \d+:\d+:\s+['"]([\w$]+)['"]/.exec(line)?.[1];
+        if (name) missing.delete(name);
       }
-      return false;
-    });
+    }
+    return missing.size === 0;
   }
   return lines.some((s,i) => {
     // tsc points at the enum call, while a framework may point at its options.
@@ -31,6 +33,23 @@ function matchesDiagnostic(output, probe) {
   });
 }
 
+// CRA may stop at the test script before printing its lint diagnostics.
+// Only use the project's own lint configuration. Ignore non-JSON and unrelated rules.
+function lintEvidence(raw, probe) {
+  try {
+    const reports = JSON.parse(raw);
+    if (!Array.isArray(reports) || reports.length !== 1 || !reports[0].filePath.endsWith("/"+probe.file)) return;
+    const messages = reports[0].messages;
+    if (!Array.isArray(messages) || messages.some(m=>m.fatal || !m.ruleId)) return;
+    const warnings = messages.filter(m=>m.ruleId === "@typescript-eslint/no-unused-vars");
+    const names = probe.symbol.split(", ");
+    const matches = (name, line) => warnings.some(m => (line === undefined || m.line === line) &&
+      (m.message.startsWith("'"+name+"' ") || m.message.startsWith('"'+name+'" ')));
+    if (names.every(name=>matches(name,probe.line))) return "matched";
+    if (!names.some(name=>matches(name))) return "clear";
+  } catch { /* Leave the normal build as the source of evidence. */ }
+}
+
 function exercise(profile, source = "/source", prepared = "/prepared", spawn = spawnSync) {
   const root = mkdtempSync(join(require("node:os").tmpdir(), "trial-"));
   const cwd = join(root, profile.member || "");
@@ -43,11 +62,14 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       const out = String(child.stderr || "") + "\n" + String(child.stdout || "");
       const reason = child.error?.code === "ETIMEDOUT" ? "timeout" :
         /No Project Settings found|not linked to a project|VERCEL_|\.vercel\/|vercel CLI|convex deploy|CONVEX_DEPLOY_KEY/i.test(out) ? "hosting" :
-        /ENETUNREACH|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|ENOTCACHED/i.test(out) ? "network" :
+        /next\/font|fonts\.googleapis\.com|Failed to fetch .{0,80} from Google Fonts/i.test(out) ? "fonts" :
+        /No tests found/i.test(out) ? "no-tests" :
+        /ENETUNREACH|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|ENOTCACHED|network socket disconnected/i.test(out) ? "network" :
         /missing.*env|environment variable|not configured|must be set|is required/i.test(out) ? "environment" :
         /MODULE_NOT_FOUND|Cannot find module|Cannot find package/i.test(out) ? "module" :
-        /error TS\d{4}/.test(out) ? "typescript" : "exit";
-      const matched = profile.probe && !child.error && ["typecheck","type-check","build"].includes(step) &&
+        /error TS\d{4}|Type error:/.test(out) ? "typescript" :
+        /\[eslint\]|@typescript-eslint\//.test(out) ? "lint" : "exit";
+      const matched = profile.probe && !child.error && ["tsc","typecheck","type-check","build"].includes(step) &&
         matchesDiagnostic(out,profile.probe);
       throw Object.assign(new Error("step"), { step, reason, matched });
     }
@@ -81,6 +103,19 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       const scripts = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).scripts || {};
       const build = profile.git ? "vercel-build" : profile.custom ? "build:vercel" : "build";
       if ((profile.custom || profile.git) && !scripts[build]) throw new Error("Missing build script");
+      // Match the dedicated check in the Vercel worker. A Next build can fail before type checking.
+      if (profile.probe?.rule === "zod4" && existsSync(join(cwd,"tsconfig.json")) &&
+          existsSync(join(cwd,"node_modules/typescript/bin/tsc"))) {
+        invoke("tsc", "node", ["node_modules/typescript/bin/tsc","--noEmit","--incremental","false","--pretty","false"]);
+        passed.push("tsc");
+      }
+      if (profile.probe?.rule === "unused-import" && existsSync(join(cwd,"node_modules/eslint/bin/eslint.js"))) {
+        const scan = spawn("node", ["node_modules/eslint/bin/eslint.js","--format","json","--",profile.probe.file],
+          {cwd, env, encoding:"utf8", timeout:90000, maxBuffer:4000000});
+        const evidence = !scan.error && [0,1].includes(scan.status) && lintEvidence(scan.stdout,profile.probe);
+        if (evidence === "matched") throw Object.assign(new Error("lint"),{step:"eslint",reason:"lint",matched:true});
+        if (profile.corrected && evidence === "clear") passed.push("eslint");
+      }
       for (const step of ["typecheck", "type-check", "test", build]) {
         if (!Object.hasOwn(scripts, step)) continue;
         if (step === "test" && /no test specified/i.test(scripts[step])) continue;
@@ -99,5 +134,5 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     return { passed, step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   }
 }
-module.exports = { exercise, matchesDiagnostic };
+module.exports = { exercise, matchesDiagnostic, lintEvidence };
 if (require.main === module) console.log(JSON.stringify(exercise(JSON.parse(process.argv[2]))));

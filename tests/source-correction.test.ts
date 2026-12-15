@@ -9,11 +9,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UpdateTrials } from "../src/components/update-trials";
 import { assessmentResultIsSafe } from "../src/lib/updates/assessment";
-import { correctionDiagnostic, correctedSource, planCorrection, type CorrectionTrial } from "../src/lib/updates/source-correction";
+import { correctionDiagnostic, correctedSource, explainUnmatched, planCorrection, type CorrectionTrial } from "../src/lib/updates/source-correction";
 import { compareCorrection, trialKind, runCorrectionTrial, offlineArguments } from "../src/lib/updates/isolated-review";
 import type { UpdateTarget } from "../src/lib/updates/types";
 
-const {matchesDiagnostic} = createRequire(import.meta.url)("../scripts/isolated-review.cjs");
+const {matchesDiagnostic,lintEvidence} = createRequire(import.meta.url)("../scripts/isolated-review.cjs");
 const reason = "Mise à jour bloquée. components/contact-content.tsx, ligne 3 (TS2769). Zod 4 refuse l’option errorMap. Adaptez le schéma du formulaire.";
 const zod = correctionDiagnostic(reason)!;
 const eslint = correctionDiagnostic("Mise à jour bloquée. src/pages/onboarding/Step8Results.tsx, ligne 6. Corrigez la règle ESLint @typescript-eslint/no-unused-vars pour que la compilation CI réussisse.")!;
@@ -51,6 +51,41 @@ test("ESLint ne retire qu’un import unique sans référence JSX, type ou valeu
   for (const input of ['import { A, B } from "x";','import A from "x"; void A;', 'import React from "react";',
     'import { A } from "x"; const x = <A />;', 'import "x";','const a = request();', 'import { A } from "x"; eval(A);'])
     assert.equal(unused(input),undefined);
+});
+
+test("ESLint exige chaque nom sur la même ligne avant l’essai d’un import groupé",()=>{
+  const header = "\n".repeat(5);
+  const edit = correctedSource(eslint,header+'import React, { A, B, C } from "x"; const u = <B />;',true);
+  assert.equal(edit?.content.trim(),'import React, { B } from "x"; const u = <B />;');
+  assert.equal(edit?.symbol,"A, C");
+  const probe = {...eslint,symbol:edit!.symbol};
+  const text = eslint.file+"\n  Line 6:10:  'A' is defined but never used  @typescript-eslint/no-unused-vars";
+  const second = "\n  Line 6:18:  'C' is defined but never used  @typescript-eslint/no-unused-vars";
+  assert.ok(!matchesDiagnostic(text,probe));
+  assert.ok(!matchesDiagnostic(text+second.replace("6:18","7:18"),probe));
+  assert.ok(matchesDiagnostic(text+second,probe));
+  const lint = (...ids:string[]) => JSON.stringify([{filePath:"/tmp/"+probe.file,
+    messages:ids.map(id=>({ruleId:"@typescript-eslint/no-unused-vars",line:6,message:"'"+id+"' is defined but never used."}))}]);
+  assert.equal(lintEvidence(lint("A","C"),probe),"matched");
+  assert.equal(lintEvidence(lint("A"),probe),undefined);
+  assert.equal(lintEvidence(lint(),probe),"clear");
+  assert.equal(lintEvidence(lint().replace(probe.file,"other.tsx"),probe),undefined);
+  assert.match(explainUnmatched(eslint,header+"const n = request()"),/variable/);
+  assert.match(explainUnmatched(eslint,header+'import React from "react"'),/Import/);
+  assert.match(explainUnmatched(eslint,header+"interface Props {}"),/TypeScript/);
+});
+
+test("Le contrôle TypeScript distingue les types corrigés et la construction encore bloquée",async()=>{
+  for (const [passed,expected] of [[["tsc"],"typechecked"],[[],"incomplete"]] as const) {
+    const trial = correction();
+    await compareCorrection(trial,"24",undefined,async after=>JSON.stringify({node:"24.1.0",...(after ?
+      {passed,step:"build",reason:"fonts"} : {passed:[],step:"tsc",matched:true,reason:"typescript"})}));
+    assert.equal(trial.description.status,expected);
+  }
+  const trial = correction();
+  await compareCorrection(trial,"24",undefined,async after=>JSON.stringify({node:"24.1.0",...(after ?
+    {passed:["build"]} : {passed:[],step:"tsc",matched:true,reason:"typescript"})}));
+  assert.equal(trial.description.status,"incomplete");
 });
 
 test("Le plan exige la révision, le chemin du fichier et une version Zod 4 admissible",async()=>{

@@ -9,13 +9,15 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
     {correction && <section>
       <strong>Correction du code · {({
         incomplete:"Essai incomplet", unconfirmed:"Erreur non reproduite",
+        linted:"Avertissement ciblé levé, compilation à confirmer",
+        typechecked:"Types validés, compilation à confirmer",
         blocked:"Essai en échec", compiled:"Compilation réussie en isolation",
       })[correction.status]}</strong>
       <p><code>{correction.file}</code> · ligne {correction.line} · révision <code>{correction.commit.slice(0,8)}</code></p>
       {correction.rule === "zod4"
         ? <p>Remplacer <code>errorMap</code> par <code>error</code> en conservant le message du formulaire.
           {" "}Essai avec Zod {correction.zod?.before} → {correction.zod?.after}. Vérifier les messages de validation du formulaire.</p>
-        : <p>Retirer l’import inutilisé <code>{correction.symbol}</code>. Vérifier les effets éventuels du chargement du module.</p>}
+        : <p>Retirer de l’import les noms inutilisés <code>{correction.symbol}</code>. Vérifier les effets éventuels du chargement du module.</p>}
       <p>Proposition à examiner séparément du catalogue. Aucune modification du dépôt ni autorisation de publication.</p>
     </section>}
     {decision && <>
