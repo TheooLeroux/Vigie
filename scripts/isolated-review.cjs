@@ -9,6 +9,7 @@ function hostedFailure(out) {
   if (/CONVEX_DEPLOY_KEY|convex deploy|Convex deployment/i.test(out)) return "convex";
   if (/binaries\.prisma\.sh|Prisma.*engine.*download/i.test(out)) return "prisma";
   if (/ENOTCACHED|cache mode is 'only-if-cached'/i.test(out)) return "cache";
+  if (/registry\.npmjs\.org/i.test(out) && /ENETUNREACH|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed/i.test(out)) return "registry";
   if (/not a git repository|fatal:.*(?:bad revision|unknown revision|not a valid object)/i.test(out)) return "metadata";
   if (/No Project Settings found|not linked to a project|VERCEL_|\.vercel\/|vercel CLI/i.test(out)) return "hosting";
 }
@@ -128,8 +129,8 @@ function verifiedFonts(cwd) {
 }
 
 function exercise(profile, source = "/source", prepared = "/prepared", spawn = spawnSync) {
-  const root = mkdtempSync(join(require("node:os").tmpdir(), "trial-"));
-  const cwd = join(root, profile.member || "");
+  let root = mkdtempSync(join(require("node:os").tmpdir(), "trial-"));
+  let cwd = join(root, profile.member || "");
   const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", CI: "true", HUSKY: "0",
     GIT_CONFIG_NOSYSTEM: "1", npm_config_offline: "true", NEXT_TELEMETRY_DISABLED: "1" };
   const passed = [];
@@ -139,8 +140,9 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     const child = spawn(program, args, { cwd: dir, env, encoding: "utf8", timeout: 150000, maxBuffer: 4000000 });
     if (child.error || child.status !== 0) {
       const out = String(child.stderr || "") + "\n" + String(child.stdout || "");
+      const hosted=hostedFailure(out);
       const reason = child.error?.code === "ETIMEDOUT" ? "timeout" :
-        hostedFailure(out) ? hostedFailure(out) :
+        hosted ? hosted :
         /next\/font|fonts\.googleapis\.com|Failed to fetch .{0,80} from Google Fonts/i.test(out) ? "fonts" :
         step === "test" && !child.error && child.status === 1 &&
           /^\s*No tests found(?:, exiting with code 1)?\s*$/im.test(out) ? "no-tests" :
@@ -188,7 +190,8 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       git("init", "--quiet");
       git("add", "-f", "--", ".");
       git("-c", "user.name=Vigie", "-c", "user.email=trial@localhost", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "snapshot");
-      git("archive", "--format=tar", "--output=" + join(root, ".git", "trial.tar"), "HEAD", "--", "package-lock.json", profile.member + "/package.json");
+      const paths=profile.standalone ? [] : ["--", "package-lock.json", profile.member + "/package.json"];
+      git("archive", "--format=tar", "--output=" + join(root, ".git", "trial.tar"), "HEAD", ...paths);
       env.VERCEL_GIT_COMMIT_SHA = git("rev-parse","HEAD").trim();
       if (rehearsal) {
         const snapshot=join(root,".git","trial.tar");
@@ -196,7 +199,14 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
           const content=invoke("git","tar",["-xOf",snapshot,"--",name],root);
           if (content!==readFileSync(join(prepared,name),"utf8")) throw Object.assign(new Error("archive"),{step:"git",reason:"metadata"});
         }
-        if (existsSync("/npm-cache/_cacache")) {
+        if (profile.standalone) {
+          // A separate build from the exported tree must not depend on an enclosing repository.
+          const dest=mkdtempSync(join(require("node:os").tmpdir(),"export-"));
+          invoke("git","tar",["-xf",snapshot,"-C",dest],root);
+          if (existsSync(join(dest,".git"))) throw Object.assign(new Error("archive"),{step:"git",reason:"metadata"});
+          root=dest;
+          cwd=join(root,profile.member);
+        } else if (existsSync("/npm-cache/_cacache")) {
           cpSync("/npm-cache/_cacache","/tmp/.npm/_cacache",{recursive:true});
           env.npm_config_cache="/tmp/.npm";
         }
@@ -216,8 +226,30 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       if (profile.corrected) cpSync("/correction.tsx",join(cwd,profile.probe.file));
       if (profile.additional) cpSync("/additional",cwd,{recursive:true});
       const scripts = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).scripts || {};
-      const build = profile.git ? "vercel-build" : profile.custom ? "build:vercel" : "build";
-      if ((profile.custom || profile.git) && !scripts[build]) throw new Error("Missing build script");
+      const build = profile.standalone ? "build" : profile.git ? "vercel-build" : profile.custom ? "build:vercel" : "build";
+      if ((profile.custom || profile.git) && !scripts[build])
+        throw Object.assign(new Error("Missing build script"),{step:build,reason:"missing"});
+      if (profile.standalone && profile.git) {
+        // Build only the internal dependencies reachable from the selected npm member.
+        const members=new Map();
+        for (const [member,entry] of Object.entries(JSON.parse(readFileSync(join(root,"package-lock.json"),"utf8")).packages || {})) {
+          if (!/^[\w-]+(?:\/[\w-]+)+$/.test(member) || member.split("/").includes("node_modules") ||
+              !existsSync(join(root,member,"package.json"))) continue;
+          const pkg=JSON.parse(readFileSync(join(root,member,"package.json"),"utf8"));
+          if (pkg.name && !entry.link) members.set(pkg.name,{pkg,member});
+        }
+        const visited=new Set([profile.member]);
+        function prepare(pkg) {
+          for (const name of Object.keys({...pkg.dependencies,...pkg.devDependencies,...pkg.optionalDependencies,...pkg.peerDependencies})) {
+            const dep=members.get(name);
+            if (!dep || visited.has(dep.member)) continue;
+            visited.add(dep.member);
+            prepare(dep.pkg);
+            if (dep.pkg.scripts?.build) invoke("workspace","npm",["run","build"],join(root,dep.member));
+          }
+        }
+        prepare(JSON.parse(readFileSync(join(cwd,"package.json"),"utf8")));
+      }
       if (profile.fontCache) {
         const version = JSON.parse(readFileSync(join(cwd,"node_modules/next/package.json"),"utf8")).version;
         const turbo = !scripts[build].includes("--webpack") && (parseInt(version)>=16 || scripts[build].includes("--turbo"));

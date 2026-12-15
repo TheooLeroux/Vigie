@@ -5,7 +5,20 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
   if (!decision && !trials?.length && !correction) return null;
   const count=decision?.selected.length ?? 0;
   const pending=trials?.filter(t=>t.status!=="passed" && !t.scope.startsWith("Candidat ·")) ?? [];
+  const simulations=trials?.filter(t=>t.simulation && t.status==="passed");
   return <div className="update-trials">
+    {!!simulations?.length && <section>
+      <strong>Vercel · essais réussis sur copie</strong>
+      <ul>{simulations.map((t,i)=><li key={i}>{t.scope}
+        {!!t.testedChanges?.length && <details>
+          <summary>Versions testées</summary>
+          <ul>{t.testedChanges.map(c=><li key={c}>{c}</li>)}</ul>
+        </details>}
+      </li>)}</ul>
+      {simulations.some(t=>t.simulation==="application") && <p>La compilation de l’application seule exclut la commande build:vercel.</p>}
+      {simulations.some(t=>t.simulation==="export") && <p>L’export utilise les dépendances préparées et la commande build du service, sans vercel-build.</p>}
+      <p>Essais hors réseau. Le reçu de construction Vercel reste obligatoire avant publication.</p>
+    </section>}
     {correction && <section>
       <strong>Correction du code · {({
         incomplete:"Essai incomplet", unconfirmed:"Erreur non reproduite",

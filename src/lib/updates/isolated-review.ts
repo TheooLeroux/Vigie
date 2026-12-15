@@ -16,7 +16,7 @@ import { additionalEdits, correctionDiagnostic, explainUnmatched, planCorrection
 import type { UpdateResult, UpdateTarget } from "./types";
 
 export type Trial = NonNullable<NonNullable<UpdateResult["review"]>["trials"]>[number];
-type Profile = { git: boolean; member: string; custom: boolean; node: string; pnpm: boolean; rehearsal?:Rehearsal; requireBuild?:boolean };
+type Profile = { git: boolean; member: string; custom: boolean; node: string; pnpm: boolean; rehearsal?:Rehearsal; requireBuild?:boolean; standalone?:boolean };
 
 // Keep offers separate from a solver decision. These inputs are used only for disposable tests.
 export function directOffers(service: string, updates: readonly string[], versions: Record<string,string>) {
@@ -28,7 +28,7 @@ export function directOffers(service: string, updates: readonly string[], versio
     return [match[1]+" · "+match[2]+" → "+match[3]];
   });
 }
-const steps = z.enum(["tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
+const steps = z.enum(["workspace","tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
 const lintIssue = z.object({
   file:z.string().max(160).regex(/^src\/(?:[\w@()-][\w.@()-]*\/){0,14}[\w@()-][\w.@()-]*\.[jt]sx?$/),
   line:z.number().int().min(1).max(999999),
@@ -42,15 +42,16 @@ const checks = z.array(z.object({kind:z.enum(["nextPage","reactPage","schemaChec
 const fingerprint=z.string().regex(/^[a-f0-9]{64}$/).optional();
 const report = z.object({ manifestHash:fingerprint,lockHash:fingerprint,checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
   lint:z.array(lintIssue).max(24).optional(), missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
-  reason: z.enum(["cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
-const reasons = { cache:"le script demande un paquet absent du cache npm hors ligne",
+  reason: z.enum(["missing","registry","cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
+const reasons = { missing:"script absent du manifeste",registry:"le script interroge le registre npm pendant la compilation hors ligne",
+  cache:"le script demande un paquet absent du cache npm hors ligne",
   convex:"déploiement ou configuration Convex requis, aucun accès au service externe",
   metadata:"révision ou contenu de l’archive Git non confirmé",
   prisma:"moteur Prisma absent du conteneur",fonts:"polices indisponibles ou configuration next/font à vérifier", "no-tests":"aucun test détecté",
   lint:"autres diagnostics ESLint à traiter", network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
   timeout:"délai dépassé", module:"module introuvable", hosting:"paramètres de l’hébergeur requis",
   typescript:"erreur TypeScript", exit:"commande en échec" };
-const labels = { eslint:"contrôle ESLint des noms inutilisés", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
+const labels = { workspace:"compilation d’une dépendance du workspace",eslint:"contrôle ESLint des noms inutilisés", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
   build:"compilation", "build:vercel":"build:vercel", "vercel-build":"vercel-build", typecheck:"types", "type-check":"types" };
 
 export function trialReport(scope: string, raw: string, expected: string, engine?: unknown): Trial {
@@ -350,20 +351,21 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     await imageFor(profile);
     const worker=await readFile(join(process.cwd(),"scripts/isolated-review.cjs"),"utf8");
     let runtime = node;
-    const attempt = async (chosen:string[], correction?: CorrectionTrial, rehearsal?:Rehearsal, updateWorkspace=false):Promise<Trial> => {
+    const attempt = async (chosen:string[], correction?: CorrectionTrial, rehearsal?:Rehearsal, updateWorkspace=false, standalone=false):Promise<Trial> => {
       const prepared = await trialDirectory(work);
       const cache = git && rehearsal ? await trialDirectory(work) : undefined;
       try {
         const aligned=rehearsal?.mode==="aligned" && manifest && artifacts && exact && active
           ? alignedNpm(manifest,artifacts,exact,active) : undefined;
         if (rehearsal?.mode==="aligned" && !aligned) return unavailable("Alignement du moteur incompatible avec le verrou de la copie.");
-        const attemptProfile={...profile,rehearsal,node:aligned ? active! : node};
+        const attemptProfile={...profile,rehearsal,standalone,node:aligned ? active! : node};
         const {tag,image}=await imageFor(attemptProfile);
         const args = offlineArguments(source,prepared,attemptProfile).map(a=>a===tag ? image : a);
         if (cache) args.splice(1,0,...mount(cache,"/npm-cache"));
         const pkg = manifest && JSON.parse(aligned?.manifest ?? manifest);
         if (chosen.length && trialChanges(pkg,chosen,false).length!==chosen.length) return unavailable("Contraintes du manifeste non confirmées.");
-        const scope = rehearsal ? ({aligned:"Copie Node "+active+".x",receipt:"Simulation du contrôle npm",
+        const scope = standalone ? "Application seule"+(chosen.length?" · "+chosen.length+" changement(s)":"") :
+          rehearsal ? ({aligned:"Copie Node "+active+".x",receipt:"Simulation du contrôle npm",
           preview:"build:vercel · prévisualisation",production:"build:vercel · production simulée",
           workspace:updateWorkspace?"Archive Git · verrou recalculé":"Archive Git · verrou déployé"})[rehearsal.mode]+
           (chosen.length?" · "+chosen.length+" changement(s)":"") :
@@ -404,7 +406,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         }
         const preparedManifest=requireBuild ? await readFile(join(prepared,member,"package.json"),"utf8") : "";
         const key=trialKey([target.id,repo,target.root,commit,deployment,branch,attemptProfile,updateWorkspace,image,worker,artifacts,resolved,pkg,chosen]);
-        return await reuseTrial(key,async()=>{
+        const runBuild=(key:string,args:string[],scope:string,ordinary:boolean)=>reuseTrial(key,async()=>{
           const output=await runCommand("docker",args,{timeout:660_000});
           stage="Lecture du rapport isolé";
           return JSON.stringify(report.parse(JSON.parse(output)));
@@ -412,9 +414,21 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
           raw=>{
             const result=trialReport(scope,raw,attemptProfile.node,aligned?.node || engine || undefined);
             if (!rehearsal) runtime=JSON.parse(raw).node;
-            return requireBuild ? checkedBuild(result,raw,git?"vercel-build":custom?"build:vercel":"build",
+            return requireBuild ? checkedBuild(result,raw,ordinary?"build":git?"vercel-build":custom?"build:vercel":"build",
               preparedManifest,resolved,git) : result;
           });
+        const outcome=await runBuild(key,args,scope,standalone);
+        if (git && rehearsal && outcome.status!=="passed") {
+          // Reuse the identical, read-only dependency set in a clean container.
+          const second=[...args];
+          second[second.length-1]=JSON.stringify({...attemptProfile,standalone:true});
+          const label=updateWorkspace?"Export sans .git · verrou recalculé":"Export sans .git · verrou déployé";
+          const other=await runBuild(trialKey([key,"export"]),second,label,true)
+            .catch(()=>({...unavailable("Compilation indépendante non confirmée."),scope:label}));
+          trials.push({...other,simulation:"export"});
+        }
+        return rehearsal ? {...outcome,simulation:standalone?"application":rehearsal.mode,
+          ...(standalone && chosen.length && outcome.status==="passed" ? {testedChanges:chosen} : {})} : outcome;
       } catch {
         return unavailable(stage+" non confirmée.");
       } finally {
@@ -441,12 +455,33 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     }
     // Simulations stay separate from the selection of version changes.
     if (git && modes.length) {
-      trials.push(await attempt([],undefined,modes[0]),await attempt([],undefined,modes[0],true));
+      for (const update of [false,true]) trials.push(await attempt([],undefined,modes[0],update));
       return trials;
     }
     const baseline=await attempt([]);
     trials.push(baseline);
     for (const mode of modes) trials.push(await attempt([],undefined,mode));
+    if (custom && manifest && review && modes.length && baseline.status!=="passed") {
+      const scripts=JSON.parse(manifest).scripts;
+      const production=modes.find(m=>m.mode==="production");
+      if (production && scripts?.build && scripts.build!==scripts["build:vercel"]) {
+        const ordinary=await attempt([],undefined,production,false,true);
+        trials.push(ordinary);
+        if (ordinary.status==="passed" && changes.length && review.offers.length) {
+          stage="Contrôle des versions de l’application seule";
+          const all=await screened(trialChanges(JSON.parse(manifest),review.offers,false))
+            .catch(()=>{trials.push(unavailable("Versions de l’application seule non confirmées."));return [];});
+          if (all.length) {
+            const candidate=await attempt(all,undefined,production,false,true);
+            trials.push(candidate);
+            if (candidate.status!=="passed") {
+              const smaller=trialChanges(JSON.parse(manifest),all,true);
+              if (smaller.length && smaller.length<all.length) trials.push(await attempt(smaller,undefined,production,false,true));
+            }
+          }
+        }
+      }
+    }
     if (!manifest || git || !changes.length || !review || baseline.status!=="passed") return trials;
     const pkg=JSON.parse(manifest);
     stage="Contrôle des alertes des versions proposées";
