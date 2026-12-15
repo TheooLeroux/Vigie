@@ -9,7 +9,9 @@ import type { packageCatalog } from "./versions";
 import { createNodeRemediator } from "./remediation";
 import type { CatalogLockReport, CatalogPin, SecurityFinding } from "./types";
 
-export type CatalogContext = { manager: Manager; inventory?: PackageIdentity[] };
+export type CatalogContext = { manager: Manager; inventory?: PackageIdentity[];
+  trial?: (versions:Versions, lock:Lock, pins:CatalogPin[], node:string) =>
+    Promise<NonNullable<NonNullable<CatalogLockReport["partial"]>["trials"]>> };
 export const changedVersions = (before: Versions, after: Versions) =>
   Object.entries(after).filter(([name,v])=>before[name]!==v).map(([name,v])=>name+" · "+before[name]+" → "+v);
 
@@ -144,6 +146,7 @@ export async function inspectCatalog(input: Input, io: Tools = dependencies) {
     const initialAttempts=report.attempts;
     const attemptsLeft=()=>report.attempts-initialAttempts<5 && Date.now()<deadline;
     let winner: {changes:number; pins:CatalogPin[]; findings:number} | undefined;
+    let trialLock: Lock | undefined;
     const tryOption=async (versions:Versions,pins:CatalogPin[])=>{
       if (!attemptsLeft()) return;
       const signature=JSON.stringify([Object.entries(versions).sort(),undefined,pins]);
@@ -171,6 +174,7 @@ export async function inspectCatalog(input: Input, io: Tools = dependencies) {
       if (winner && (findings.size>winner.findings || findings.size===winner.findings &&
         (changes<winner.changes || changes===winner.changes && pins.length>=winner.pins.length))) return;
       winner={changes,pins,findings:findings.size};
+      trialLock=next;
       best=versions;
       report.status="review";
       report.manual=true;
@@ -203,7 +207,12 @@ export async function inspectCatalog(input: Input, io: Tools = dependencies) {
     } catch { /* An incomplete graph never authorizes a fallback. */ }
     if(report.partial){
       report.partial.attempts=report.attempts-initialAttempts;
-      report.reasons.push("Alternative sans alerte OSV supplémentaire. Vérifier le manifeste et les tests avant toute installation.");
+      report.reasons.push("Alternative sans alerte OSV supplémentaire. Validation requise avant toute installation.");
+      // Only the final winner enters the trial. Its lock never goes into the database.
+      if(input.trial && trialLock && report.added===0) {
+        try { report.partial.trials=await input.trial(best,trialLock,report.partial.pins,node); }
+        catch { report.partial.trials=[{scope:"Essai isolé",status:"incomplete",message:"Essai interrompu. Aucune publication autorisée."}]; }
+      }
       introduced=[];
     }
   }

@@ -43,8 +43,19 @@ function lock(manager:"npm"|"pnpm",versions:Versions,child:string,otherChild?:st
 
 for(const manager of ["npm","pnpm"] as const){
   test(manager+" · conserve les changements avec une règle ciblée et un contrôle OSV complet",async()=>{
-    const checked=await inspectCatalog({...input,manager},{...tools,
+    let runs=0;
+    const checked=await inspectCatalog({...input,manager,trial:async(versions,selected,pins,node)=>{
+      runs++;
+      assert.deepEqual(versions,proposed);
+      assert.deepEqual(pins,rules);
+      assert.equal(node,input.node);
+      assert.equal(selected.hash,lock(manager,proposed,release).hash);
+      return [{scope:"Compilation",status:"blocked",message:"Erreur de types"}];
+    }},{...tools,
       resolve:async(m,_,v,__,___,pins)=>lock(m,v,pins?.[0]?.to??(v.app===before.app?"1.0.1":"1.0.0"))});
+    assert.equal(runs,1);
+    assert.equal(checked.report.partial?.trials?.[0].status,"blocked");
+    assert.doesNotMatch(JSON.stringify(checked.report),/registry.npmjs.org/);
     assert.deepEqual(checked.versions,proposed);
     assert.deepEqual(checked.report.partial?.pins,rules);
     assert.equal(checked.report.status,"review");
