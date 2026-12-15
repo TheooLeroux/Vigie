@@ -17,6 +17,13 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
       {correction.rule === "zod4"
         ? <p>Remplacer <code>errorMap</code> par <code>error</code> en conservant le message du formulaire.
           {" "}Essai avec Zod {correction.zod?.before} → {correction.zod?.after}. Vérifier les messages de validation du formulaire.</p>
+        : correction.variable
+        ? <p>Retirer la déclaration inutilisée de <code>{correction.symbol}</code>. {({
+          call:"Conserver l’appel à sa place pour préserver ses effets.",
+          constant:"Vérifier que la constante reste sans usage.",
+          array:"Laisser la position vide dans le tableau et conserver les autres positions.",
+          object:"Conserver les autres propriétés. Vérifier les effets éventuels de la lecture de la propriété retirée.",
+        })[correction.variable]}</p>
         : <p>Retirer de l’import les noms inutilisés <code>{correction.symbol}</code>. Vérifier les effets éventuels du chargement du module.</p>}
       <p>Proposition à examiner séparément du catalogue. Aucune modification du dépôt ni autorisation de publication.</p>
     </section>}

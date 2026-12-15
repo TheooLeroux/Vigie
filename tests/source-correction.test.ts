@@ -75,6 +75,42 @@ test("ESLint exige chaque nom sur la même ligne avant l’essai d’un import g
   assert.match(explainUnmatched(eslint,header+"interface Props {}"),/TypeScript/);
 });
 
+test("ESLint garde les appels et les positions lors du retrait des variables locales",()=>{
+  const edit = (body:string) => correctedSource(eslint,"\n".repeat(4)+"const view = () => {\n"+body+"\n};",true);
+  assert.match(edit("const x = request();")!.content,/void \(request\(\)\);/);
+  assert.match(edit("const [x, setX] = useState(1); setX(2);")!.content,/const \[, setX\]/);
+  assert.match(edit("const [x, setX] = useState(1); return x;")!.content,/const \[x, ,\]/);
+  assert.match(edit("const [x, setX,] = useState(1); return x;")!.content,/const \[x, ,\]/);
+  assert.equal(edit("const {unused: local, a, b} = props; return b;")?.symbol,"local, a");
+  assert.match(edit("const {a, b}: Props = props; return b;")!.content,/const \{b\}: Props = props/);
+  assert.doesNotMatch(edit("const name = 'abc';")!.content,/abc/);
+  for (const body of ["let x = effect();","const x = effect(); return x;", "const x = effect(); const y = effect();",
+    "const x = effect(), y = 1;", "const [x,y] = effect();", "const {x, ...rest} = effect(); return rest;",
+    "const {x = effect(), y} = obj; return y;", "const x = /* garder */ effect();", "const x = obj.value;",
+    "const X = () => null; return <X />;", "for (const x of items) {}"]) assert.equal(edit(body),undefined,body);
+  assert.equal(correctedSource(eslint,"\n".repeat(5)+"export const x = effect();",true),undefined);
+});
+
+test("Le bilan décrit la variable et ne conserve ni source ni argument de l’appel",async()=>{
+  const dir = mkdtempSync(join(tmpdir(),"local-constant-"));
+  try {
+    mkdirSync(join(dir,"src/pages/onboarding"),{recursive:true});
+    const body = "\n".repeat(5)+'const unused = prepare("private");';
+    writeFileSync(join(dir,eslint.file),body);
+    const trial = await planCorrection(eslint,commit,dir,[eslint.file],"{}","{}","24");
+    assert.equal(trial?.description.variable,"call");
+    assert.equal(readFileSync(join(dir,eslint.file),"utf8"),body);
+    const trials = await compareCorrection(trial!,"24",undefined,async after=>JSON.stringify(after ?
+      {node:"24.1.0",passed:["eslint"],step:"test",reason:"no-tests"} :
+      {node:"24.1.0",passed:[],step:"eslint",matched:true,reason:"lint"}));
+    assert.equal(trial!.description.status,"linted");
+    const review = {kind:"catalog" as const,offers:[],blocker:"ESLint",correction:trial!.description,trials};
+    const html = renderToStaticMarkup(createElement(UpdateTrials,{review}));
+    assert.match(html,/Conserver l’appel/);
+    assert.doesNotMatch(html+JSON.stringify(review),/private|prepare\(|de l’import/);
+  } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
 test("Le contrôle TypeScript distingue les types corrigés et la construction encore bloquée",async()=>{
   for (const [passed,expected] of [[["tsc"],"typechecked"],[[],"incomplete"]] as const) {
     const trial = correction();

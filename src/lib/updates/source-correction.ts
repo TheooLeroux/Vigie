@@ -128,6 +128,62 @@ function unusedEdit(program: ReturnType<typeof tree>, source: string, line: numb
   return edits.length === 1 ? edits[0] : undefined;
 }
 
+// Only propose local const edits in a statement list. The original warning
+// must still be reproduced for each binding in the disposable container.
+function variableEdit(program: ReturnType<typeof tree>, source: string, line: number) {
+  const occurrences = new Map<string, Set<number>>();
+  const statements = [];
+  for (const n of nodes(program)) {
+    if (n.type === "Identifier" || n.type === "JSXIdentifier") {
+      // Babel represents a shorthand property as two nodes at the same offset.
+      const offsets = occurrences.get(n.name) ?? new Set<number>();
+      offsets.add(n.start!);
+      occurrences.set(n.name, offsets);
+    }
+    if (n.type === "Program" || n.type === "BlockStatement") {
+      for (const s of n.body) {
+        if (s.type === "VariableDeclaration" && s.kind === "const" && s.declarations.length === 1 &&
+            s.declarations[0].id.loc!.start.line <= line && s.declarations[0].id.loc!.end.line >= line) statements.push(s);
+      }
+    }
+  }
+  if (statements.length !== 1) return;
+  const statement = statements[0];
+  const {id,init} = statement.declarations[0];
+  const start = statement.start!, end = statement.end!;
+  if (!init || /\/[*/]/.test(source.slice(start,end))) return;
+  const candidate = (n:Node) => n.type === "Identifier" && n.loc?.start.line === line &&
+    /^[a-zA-Z_$][\w$]{0,63}$/.test(n.name) && n.name !== "React" && occurrences.get(n.name)?.size === 1;
+  const trial = (symbol:string, variable:NonNullable<SourceCorrection["variable"]>, replacement:string,
+    from = start, to = end) => ({start:from,end:to,replacement,symbol,variable,callLine:line,editLine:line});
+  if (id.type === "Identifier" && candidate(id)) {
+    if (["StringLiteral","NumericLiteral","BooleanLiteral","NullLiteral","BigIntLiteral",
+         "ArrowFunctionExpression","FunctionExpression"].includes(init.type))
+      return trial(id.name,"constant","");
+    if (init.type === "CallExpression" || init.type === "AwaitExpression" || init.type === "NewExpression")
+      return trial(id.name,"call","void ("+source.slice(init.start!,init.end!)+");");
+  }
+  if (id.type === "ArrayPattern" && id.elements.every(n => !n || n.type === "Identifier")) {
+    const targets = id.elements.filter(n => n && candidate(n));
+    if (targets.length !== 1 || targets[0]?.type !== "Identifier") return;
+    const target = targets[0];
+    // An elision must still advance the iterator, including for the last element.
+    const comma = /^\s*,/.test(source.slice(target.end!,id.end!)) ? "" : ",";
+    return trial(target.name,"array",comma,target.start!,target.end!);
+  }
+  if (id.type === "ObjectPattern" && id.properties.length > 1) {
+    const names = [];
+    const retained = [];
+    for (const p of id.properties) {
+      if (p.type !== "ObjectProperty" || p.computed || p.value.type !== "Identifier") return;
+      if (candidate(p.value)) names.push(p.value.name);
+      else retained.push(source.slice(p.start!,p.end!));
+    }
+    if (names.length && names.length <= 8 && retained.length)
+      return trial(names.join(", "),"object",retained.join(", "),id.properties[0].start!,id.properties.at(-1)!.end!);
+  }
+}
+
 export function explainUnmatched(diagnostic: Diagnostic, source: string) {
   if (source.length > 256000 || source.includes("\uFFFD")) return "Taille ou encodage du fichier à vérifier.";
   const {file,line,rule} = diagnostic;
@@ -143,7 +199,7 @@ export function explainUnmatched(diagnostic: Diagnostic, source: string) {
       if (n.type === "TSInterfaceDeclaration" || n.type === "TSTypeAliasDeclaration")
         return "Déclaration TypeScript à vérifier. Examiner les références au type avant de le retirer.";
     }
-    return "Aucun import admissible à cette ligne. Vérifier le diagnostic ESLint sur la révision active.";
+    return "Aucun import ou variable admissible à cette ligne. Vérifier le diagnostic ESLint sur la révision active.";
   } catch { return "Le fichier ne peut pas être analysé comme source TypeScript."; }
 }
 
@@ -152,10 +208,13 @@ export function correctedSource(diagnostic: Diagnostic, source: string, grouped 
   try {
     const program = tree(source,diagnostic.file);
     const edit = diagnostic.rule === "zod4" ? zodEdit(program,diagnostic.line) : unusedEdit(program,source,diagnostic.line,grouped);
-    if (!edit) return;
-    const content = source.slice(0,edit.start) + edit.replacement + source.slice(edit.end);
+    const local = !edit && grouped && diagnostic.rule === "unused-import" ? variableEdit(program,source,diagnostic.line) : undefined;
+    const selected = edit ?? local;
+    if (!selected) return;
+    const {start,end,replacement,symbol,callLine,editLine} = selected;
+    const content = source.slice(0,start) + replacement + source.slice(end);
     tree(content,diagnostic.file);
-    return {content,symbol:edit.symbol,callLine:edit.callLine,editLine:edit.editLine};
+    return {content,symbol,callLine,editLine,variable:local?.variable};
   } catch { return; }
 }
 
@@ -170,6 +229,7 @@ export async function planCorrection(diagnostic: Diagnostic, commit: string, roo
   const edit = correctedSource(diagnostic, await readFile(path,"utf8"), true);
   if (!edit) return;
   const description: SourceCorrection = {...diagnostic, line:edit.editLine, commit, symbol:edit.symbol, status:"incomplete"};
+  if (edit.variable) description.variable = edit.variable;
   const changes: string[] = [];
   if (diagnostic.rule === "zod4") {
     const pkg = JSON.parse(manifest);

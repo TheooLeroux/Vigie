@@ -53,6 +53,21 @@ test("Les ouvertures découvertes hors GitHub sont réclamées une fois dans leu
   assert.deepEqual((await Promise.all([claimWatchAlerts("wordpress"), claimWatchAlerts("wordpress")])).sort(), [0, 1]);
 });
 
+test("Un relevé Railway annulé ne déclenche pas son analyse et laisse Vercel indépendant", async () => {
+  const { observations, providers } = parse(await readFile(".github/workflows/vigie-wordpress-agents.yml", "utf8")).jobs;
+  const marker = observations.steps.at(-1);
+  assert.equal(marker.id, "observed");
+  assert.match(marker.if, /success\(\)/);
+  assert.match(marker.run, /\$\{VIGIE_CONTROL_PROVIDER\}=true/);
+  assert.equal(observations.env.VIGIE_CONTROL_PROVIDER, "${{ matrix.provider }}");
+  for (const host of providers.strategy.matrix.provider) {
+    assert.equal(observations.outputs[host], "${{ steps.observed.outputs." + host + " }}");
+  }
+  const plan = providers.steps.find((s: { id?: string }) => s.id === "plan");
+  assert.ok(plan.if.includes("&& (inputs.project_id != '' || needs.observations.outputs[matrix.provider] == 'true')"));
+  assert.match(providers.steps.find((s: { id?: string }) => s.id === "scanners").if, /steps\.plan\.outputs\.needed == 'true'/);
+});
+
 test("Le workflow séquence les dépendances WordPress et garde les pannes d’exécution visibles", async () => {
   const workflow = parse(await readFile(".github/workflows/vigie-wordpress-agents.yml", "utf8"));
   assert.equal(workflow.on.schedule[0].cron, "2-59/5 * * * *");
