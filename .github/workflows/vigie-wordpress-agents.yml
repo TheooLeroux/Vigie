@@ -92,6 +92,11 @@ jobs:
           VIGIE_CONTROL_FORCE: ${{ github.event_name == 'push' || github.event_name == 'deployment_status' || inputs.project_id != '' }}
   observations:
     needs: scheduled-gate
+    # A queued observation can be replaced while another provider finishes successfully.
+    # Each matrix leg sets only its own output after inventory collection.
+    outputs:
+      vercel: ${{ steps.observed.outputs.vercel }}
+      railway: ${{ steps.observed.outputs.railway }}
     concurrency:
       group: ${{ matrix.provider == 'o2switch' && 'hosting-discovery-o2switch' || format('hosting-observation-{0}', matrix.provider) }}
       cancel-in-progress: false
@@ -130,6 +135,10 @@ jobs:
         if: ${{ !cancelled() && steps.railway-versions.outputs.needed == 'true' }}
         timeout-minutes: 12
         run: node --import tsx scripts/railway-versions-worker.ts
+      - name: Confirmer la collecte pour cet hébergeur
+        id: observed
+        if: ${{ success() && matrix.provider != 'o2switch' }}
+        run: echo "${VIGIE_CONTROL_PROVIDER}=true" >> "$GITHUB_OUTPUT"
   wordpress-observations:
     needs: scheduled-gate
     concurrency:
@@ -197,9 +206,12 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
         id: dependencies
+      - name: Signaler une collecte interrompue sur le parc
+        if: ${{ !cancelled() && inputs.project_id == '' && needs.observations.outputs[matrix.provider] != 'true' }}
+        run: echo "::notice::Collecte non confirmée pour $VIGIE_CONTROL_PROVIDER. Analyse reportée au prochain relevé."
       - name: Identifier les analyses horaires ou les nouveaux déploiements
         id: plan
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && (inputs.project_id != '' || needs.observations.outputs[matrix.provider] == 'true') }}
         run: node --import tsx scripts/automatic-control-worker.ts --plan
       - id: scanners
         name: Installer les scanners de sécurité vérifiés
