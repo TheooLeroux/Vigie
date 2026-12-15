@@ -28,24 +28,34 @@ export async function assessHosted(target: UpdateTarget, result: UpdateResult, i
     throw new ApiError("La production Vercel a changé depuis le début du bilan.", 409);
   result.previousDeploymentId = scope.productionId;
   const request = deployments[0][2];
-  const coverage = control && control.targetId === target.id && control.identity === identity &&
-    !control.coverage && automaticControlFresh(control) ? control.securityCoverage : undefined;
+  const evidence = control && control.targetId === target.id && control.identity === identity &&
+    automaticControlFresh(control) ? control.securityCoverage : undefined;
+  const coverage = !control?.coverage ? evidence : undefined;
   const build = coverage?.source === "vercel" && coverage.deploymentId === scope.productionId &&
     coverage.vercelBuild?.manager === manager ? coverage.vercelBuild : undefined;
-  const receipt = build && typeof request === "string" ? await readers.receipt(target, request) : undefined;
   const [, , , digest] = deployments[0];
+  // An exact copy of the published lock can support a simulation. It never
+  // certifies the physical installation and cannot supply a missing digest.
+  const copy = evidence?.reproducedLock;
+  const reproduced = control?.coverage === "partial" && manager === "npm" && catalogNode &&
+    evidence?.source === "vercel" && evidence.deploymentId === scope.productionId &&
+    copy && copy.digest === digest && copy.entries >= (evidence.packages ?? 0) &&
+    evidence.inventory?.length && evidence.inventory.length === evidence.packages ? evidence.inventory : undefined;
+  const receipt = (build || reproduced) && typeof request === "string" ? await readers.receipt(target, request) : undefined;
   // Only the verified build log of this deployment may supply an absent digest.
-  const recorded = build && receipt && receipt.manager === manager &&
-    (!build.lockDigest || build.lockDigest === receipt.lockDigest) ?
-    receiptVersions(receipt, [[scope.productionId, deployments[0][1], request, digest ?? build.lockDigest]], scope.commit) : undefined;
-  const pairs = new Set(coverage?.inventory?.map(p => p.name + "@" + p.version));
+  const recorded = receipt?.manager === manager && (
+    build && (!build.lockDigest || build.lockDigest === receipt.lockDigest) ||
+    reproduced && receipt.nodeVersion === catalogNode?.split(".")[0] + ".x"
+  ) ? receiptVersions(receipt, [[scope.productionId, deployments[0][1], request, digest ?? build?.lockDigest]], scope.commit) : undefined;
+  const pairs = new Set((reproduced ?? coverage?.inventory)?.map(p => p.name + "@" + p.version));
   const git = !build && deployments[0].length === 2 && !target.vercelArchive &&
     control?.sourceQualification?.commit === scope.commit && !control.sourceQualification.sharedLock;
   const versions = git ? coverage?.directVersions : recorded &&
     Object.entries(recorded).every(([name, version]) => pairs.has(name + "@" + version)) ? recorded : undefined;
-  const node = build?.node ?? (git ? catalogNode : undefined);
+  const node = build?.node ?? (git || reproduced ? catalogNode : undefined);
+  if (versions && reproduced) result.warnings.push("Simulation fondée sur le reçu et la copie exacte du verrou de production. Installation initiale non attestée.");
   if (versions && node) return assessCatalog(result, versions, node, scope.productionId, !build || manager === "pnpm", readers.propose, {},
-    workerCatalog({ manager, inventory: coverage?.lockVersions ?? coverage?.inventory }));
+    workerCatalog({ manager, inventory: reproduced ?? coverage?.lockVersions ?? coverage?.inventory }));
   preliminary(result, `Source et configuration Vercel vérifiées. La sélection des versions ${manager} et les tests restent à effectuer lors de la mise à jour.`);
 }
 

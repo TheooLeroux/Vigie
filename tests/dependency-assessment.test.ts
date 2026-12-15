@@ -115,3 +115,38 @@ test("Catalogue Vercel : reçu, inventaire et verrou concordants, aucun statut d
   git.sourceQualification.sharedLock = true;
   await assessHosted(service, result(), git.identity, git, { ...readers, propose: async () => assert.fail() });
 });
+
+test("Le verrou npm reproduit permet seulement une simulation quand le reçu et la production concordent", async () => {
+  const now = new Date().toISOString(), digest = "d".repeat(64), service = { ...target, provider: "vercel" as const };
+  const identity = JSON.stringify([target.id, target.projectId, "", "", "", [["dpl_1", commit, "r", digest]]]);
+  const proof = { scope: "dependencies" as const, source: "vercel" as const, deploymentId: "dpl_1", packages: 1,
+    inventory: [{ name: "lib", version: "1.0.0", origin: "verrou" }], limitations: [], reproducedLock: { digest, entries: 1 } };
+  const control = { targetId: service.id, identity, checkedAt: now, attemptedAt: now, checks: [], warnings: [], updates: [],
+    coverage:"partial" as const, securityCoverage:proof };
+  const receipt = { requestId: "r", environment: "production" as const, state: "ready" as const, productionId: "old",
+    deploymentId: "dpl_1", manager: "npm" as const, lockDigest: digest, commit, message: "", startedAt: now, nodeVersion:"24.x",
+    changes: [{ name: "lib", from: "1.0.0", to: "1.0.0" }] };
+  const readers = {
+    preflight: async () => ({ scope: { teamId: "team_1", projectId: target.remoteId, productionId: "dpl_1", commit },
+      source: { name: "site", workspaceHash: undefined }, framework: "nextjs", manager: "npm" as const,
+      catalogNode:"24.2.0", staticFramework: undefined, hostedRoutes: undefined }),
+    receipt: async () => receipt,
+    propose: async (before: Record<string, string>) => ({ before, proposed: { lib: "1.1.0" }, changed: 1,
+      status: "proposition sur dépendances directes", currentAlerts: [], proposedAlerts: [], failureEvidence: [], warnings: [],
+      metrics: { npmRequests: 1, osvRequests: 1, solverCalls: 1, reusedDecisions: 0, osvPairsChecked: 1, elapsedMs: 1 } }),
+  };
+  const report = result();
+  await assessHosted(service, report, identity, control, readers);
+  assert.equal(assessmentResultIsSafe(report), false);
+  assert.equal(report.catalogSelection?.simulated, true);
+  assert.match(report.warnings.join(" "), /Installation initiale non attestée/);
+  for (const bad of [{ identity:identity.replace(digest,"") }, { checkedAt:"2000-01-01" },
+    { securityCoverage:{ ...proof, packages:2 } }, { securityCoverage:{ ...proof, deploymentId:"dpl_2" } },
+    { securityCoverage:{ ...proof, inventory:[{ ...proof.inventory[0], version:"2.0.0" }] } }]) {
+    const invalid = { ...control, ...bad };
+    await assessHosted(service, result(), invalid.identity, invalid, { ...readers, propose: async () => assert.fail() });
+  }
+  for (const bad of [{nodeVersion:"22.x"}, {lockDigest:"b".repeat(64)}, {requestId:"old"}]) {
+    await assessHosted(service, result(), identity, control, { ...readers, receipt:async()=>({...receipt,...bad}), propose:async()=>assert.fail() });
+  }
+});
