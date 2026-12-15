@@ -1,0 +1,32 @@
+import type { UpdateResult } from "@/lib/updates/types";
+
+type Selection = NonNullable<UpdateResult["catalogSelection"]>;
+
+export const resolutionLabels = {
+  resolved: "Verrou reconstitué · tests à effectuer",
+  blocked: "Conflit de dépendances",
+  review: "Examen manuel requis",
+  incomplete: "Résolution non confirmée",
+};
+
+export function CatalogResolution({selection}: {selection?: Selection}) {
+  const lock = selection?.lock;
+  if (!lock || !selection) return null;
+  const different = lock.requested.some(c=>!selection.changes.includes(c));
+  return <details>
+    <summary>Résolution stricte {lock.manager} · {lock.attempts} {lock.attempts === 1 ? "essai" : "essais"}</summary>
+    <p>Simulation à partir de {selection.examined} dépendances directes. Les réglages privés, les scripts et la compilation du projet restent à vérifier.</p>
+    {lock.previousFindings !== undefined && <p>Signalements OSV sur l’inventaire de départ · {lock.previousFindings}. Sur le verrou simulé · {lock.findings}, dont {lock.added} nouveaux.</p>}
+    {lock.packages !== undefined && lock.previousFindings === undefined && <p>Comparaison de sécurité initiale indisponible. Aucun gain confirmé.</p>}
+    {!!lock.affected?.length && <p className="maintenance-warning">Paquets signalés · {lock.affected.join(", ")}</p>}
+    {!!lock.reasons.length && <ul>{lock.reasons.map((s,i)=><li key={i}>{s}</li>)}</ul>}
+    {different && <details>
+      <summary>Versions initialement envisagées puis écartées</summary>
+      <ul>{lock.requested.filter(c=>!selection.changes.includes(c)).map(c=><li key={c}>{c}</li>)}</ul>
+    </details>}
+    {!!selection.changes.length && <details>
+      <summary>Versions du verrou simulé ({selection.changes.length} changements)</summary>
+      <ul>{selection.changes.map(c=><li key={c}>{c}</li>)}</ul>
+    </details>}
+  </details>;
+}

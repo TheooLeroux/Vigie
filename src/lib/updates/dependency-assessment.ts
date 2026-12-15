@@ -8,6 +8,7 @@ import { runCommand } from "./process";
 import { activeNpmReleaseSource } from "./npm-release-source";
 import { railwayPnpmPreflight } from "./railway-pnpm";
 import { CompatibilitySelectionError } from "./versions";
+import { changedVersions, inspectCatalog, type CatalogContext } from "./catalog-plan";
 import type { UpdateTarget, UpdateResult } from "./types";
 
 function preliminary(result: UpdateResult, message: string) {
@@ -43,18 +44,52 @@ export async function assessHosted(target: UpdateTarget, result: UpdateResult, i
   const versions = git ? coverage?.directVersions : recorded &&
     Object.entries(recorded).every(([name, version]) => pairs.has(name + "@" + version)) ? recorded : undefined;
   const node = build?.node ?? (git ? catalogNode : undefined);
-  if (versions && node) return assessCatalog(result, versions, node, scope.productionId, !build || manager === "pnpm", readers.propose);
+  if (versions && node) return assessCatalog(result, versions, node, scope.productionId, !build || manager === "pnpm", readers.propose, {},
+    workerCatalog({ manager, inventory: coverage?.lockVersions ?? coverage?.inventory }));
   preliminary(result, `Source et configuration Vercel vérifiées. La sélection des versions ${manager} et les tests restent à effectuer lors de la mise à jour.`);
 }
 
+export function workerCatalog(context: CatalogContext) {
+  return process.env.VIGIE_ISOLATED_REVIEWS === "1" && process.env.VIGIE_UPDATE_EXPECT_PURPOSE === "assessment" ? context : undefined;
+}
+
 export async function assessCatalog(result: UpdateResult, versions: Record<string, string>, node: string, deploymentId: string,
-  simulated: boolean, propose = proposeObservedNpm, limits: Record<string, string> = {}) {
-    const report = await propose(versions, node, deploymentId, ":memory:", fetch, [], undefined, limits).catch(error => {
+  simulated: boolean, propose = proposeObservedNpm, limits: Record<string, string> = {}, context?: CatalogContext, inspect = inspectCatalog) {
+    let floors = versions;
+    const solve = (constraints: Record<string,string>) => propose(floors, node, deploymentId, ":memory:", fetch, [], undefined, constraints);
+    let report = await solve(limits).catch(error => {
       if (error instanceof CompatibilitySelectionError && error.message.includes("Aucune version admissible pour @types/node.") &&
           versions["@types/node"] && versions["@types/node"].split(".")[0] !== node.split(".")[0]) return;
       throw error;
     });
+    if (!report && context && Number(versions["@types/node"].split(".")[0]) > Number(node.split(".")[0]) && !limits["@types/node"]) {
+      // Only a simulation can look below the installed types. Always compare
+      // and display the result against the real production inventory.
+      const major = node.split(".")[0];
+      floors = {...versions,"@types/node":major+".0.0"};
+      limits = {...limits,"@types/node":"^"+major};
+      report = await solve(limits).catch(()=>undefined);
+    }
     if (!report) return preliminary(result, `Types Node ${versions["@types/node"]} et Node ${node} de versions majeures différentes. Vérification du verrou et du paquet requise avant de retenir une combinaison.`);
+    if (context) {
+      const plans = [report];
+      const {report: lock, versions: resolved} = await inspect({...context, before:versions, proposed:report.proposed, node, limits,
+        replan: async constraints => {
+          const next = await solve(constraints);
+          plans.push(next);
+          return next.proposed;
+        }});
+      const selected = plans.find(plan=>plan.proposed===resolved);
+      const changes = resolved ? changedVersions(versions,resolved) : [];
+      result.catalogSelection = { examined:Object.keys(versions).length, node, simulated:true, changes,
+        residual:(selected ?? report).proposedAlerts.length, lock };
+      if (selected) result.warnings.push(...selected.warnings);
+      const summary = lock.status==="blocked" ? "Conflit de dépendances. Aucune combinaison retenue." :
+        lock.status==="incomplete" ? "Contrôle incomplet. Aucune combinaison retenue." :
+        `Verrou reconstitué pour ${lock.packages} versions. ${lock.findings} signalement(s) OSV.`+
+          (lock.status==="review" ? " Examen manuel requis." : " Tests du projet encore nécessaires.");
+      return preliminary(result,`Simulation ${context.manager} sous Node ${node}. ${summary} Aucune autorisation de publication.`);
+    }
     const changes = Object.entries(report.proposed).filter(([name, v]) => versions[name] !== v);
     const selection = result.catalogSelection = { examined: Object.keys(versions).length, node,
       simulated, residual: report.proposedAlerts.length,

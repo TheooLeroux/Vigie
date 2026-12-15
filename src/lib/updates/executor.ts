@@ -800,7 +800,9 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
     await withAuditActor(run.actor, async () => {
       await progress("checking", "Vérification des accès et de la configuration du projet.");
       if (process.env.VIGIE_UPDATES_RUNNER_SETUP_OK !== undefined && process.env.VIGIE_UPDATES_RUNNER_SETUP_OK !== "true") throw new ApiError("L’installation vérifiée des outils de sécurité ou de déploiement a échoué. Aucun service n’a été modifié.", 503);
-      const controls = !executeGroup ? await readAutomaticControls(run.targets.filter(t => t.mode === "git").map(t => t.id)) : new Map();
+      if (!executeGroup && run.purpose === "assessment" && run.targets.some(t=>t.provider==="vercel" || t.provider==="railway"))
+        await refreshProjectHosting(run.projectId);
+      const controls = !executeGroup ? await readAutomaticControls(run.targets.filter(t => t.mode === "git" || t.provider === "vercel").map(t => t.id)) : new Map();
       const dependencyChecks = new Set(run.targets.filter(t => !executeGroup && run.purpose === "assessment" && !t.sharedLock &&
         (t.provider === "vercel" || t.provider === "railway" && t.npmDeploymentId)).map(t => t.id));
       const hostedTargets = new Set(run.targets.filter(t => !executeGroup && !run.purpose && t.mode === "git" && (vercelStaticTarget(t) || !!t.browserValidation)).map(t => t.id));
