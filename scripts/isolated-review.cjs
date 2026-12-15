@@ -56,6 +56,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
   const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", CI: "true", HUSKY: "0",
     GIT_CONFIG_NOSYSTEM: "1", npm_config_offline: "true", NEXT_TELEMETRY_DISABLED: "1" };
   const passed = [];
+  let missingTests = false;
   function invoke(step, program, args, dir = cwd) {
     const child = spawn(program, args, { cwd: dir, env, encoding: "utf8", timeout: 150000, maxBuffer: 4000000 });
     if (child.error || child.status !== 0) {
@@ -63,7 +64,8 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       const reason = child.error?.code === "ETIMEDOUT" ? "timeout" :
         /No Project Settings found|not linked to a project|VERCEL_|\.vercel\/|vercel CLI|convex deploy|CONVEX_DEPLOY_KEY/i.test(out) ? "hosting" :
         /next\/font|fonts\.googleapis\.com|Failed to fetch .{0,80} from Google Fonts/i.test(out) ? "fonts" :
-        /No tests found/i.test(out) ? "no-tests" :
+        step === "test" && !child.error && child.status === 1 &&
+          /^\s*No tests found(?:, exiting with code 1)?\s*$/im.test(out) ? "no-tests" :
         /ENETUNREACH|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|ENOTCACHED|network socket disconnected/i.test(out) ? "network" :
         /missing.*env|environment variable|not configured|must be set|is required/i.test(out) ? "environment" :
         /MODULE_NOT_FOUND|Cannot find module|Cannot find package/i.test(out) ? "module" :
@@ -121,6 +123,12 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         if (step === "test" && /no test specified/i.test(scripts[step])) continue;
         try { invoke(step, "npm", ["run", step]); }
         catch(error) {
+          // A correction is a diagnostic only. Keep the missing suite visible,
+          // and never turn this fallback into a successful installation check.
+          if (profile.probe && step === "test" && error.reason === "no-tests" && scripts[build]) {
+            missingTests = true;
+            continue;
+          }
           if (step === build && build !== "build" && scripts.build && scripts.build !== scripts[build]) {
             try { invoke("build", "npm", ["run","build"]); passed.push("build"); } catch { /* Preserve the original hosting failure. */ }
           }
@@ -129,9 +137,9 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         passed.push(step);
       }
     }
-    return { passed, node: process.versions.node };
+    return { passed, ...(missingTests && {missingTests:true}), node: process.versions.node };
   } catch (error) {
-    return { passed, step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
+    return { passed, ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   }
 }
 module.exports = { exercise, matchesDiagnostic, lintEvidence };

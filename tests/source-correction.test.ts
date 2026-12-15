@@ -199,6 +199,44 @@ test("Docker applique la correction uniquement au second conteneur et conserve l
   } finally {rmSync(work,{recursive:true,force:true});}
 });
 
+test("Une suite vide permet de diagnostiquer la compilation sans valider le bilan",async()=>{
+  const base = mkdtempSync(join(tmpdir(),"checks-no-tests-"));
+  const src = join(base,"source"), prepared = join(base,"prepared");
+  const {exercise} = createRequire(import.meta.url)("../scripts/isolated-review.cjs");
+  try {
+    mkdirSync(src);
+    mkdirSync(prepared);
+    writeFileSync(join(src,"package.json"),JSON.stringify({scripts:{test:"jest",build:"build"}}));
+    const replay = (probe:boolean, output:string, build=0) => {
+      let copy = "";
+      try {
+        return exercise({probe:probe ? {...eslint,symbol:"unused"} : undefined},src,prepared,(_cmd:string,args:string[],options:{cwd:string})=>{
+          copy = options.cwd;
+          return args[1]==="test" ? {status:1,stdout:output} : {status:build,stdout:""};
+        });
+      } finally { if (copy.startsWith(join(tmpdir(),"trial-"))) rmSync(copy,{recursive:true,force:true}); }
+    };
+    const empty = "No tests found, exiting with code 1\n";
+    assert.equal(replay(false,empty).step,"test");
+    assert.equal(replay(true,"AssertionError: No tests found").step,"test");
+    assert.equal(replay(true,empty,1).step,"build");
+    const result = replay(true,empty);
+    assert.deepEqual(result.passed,["build"]);
+    assert.equal(result.missingTests,true);
+    const trial = correction();
+    trial.description = {...trial.description,...eslint,symbol:"prevStep",variable:"object"};
+    const run = async (after:boolean)=>JSON.stringify(after ? {...result,passed:["eslint","build"]} :
+      {passed:[],step:"eslint",reason:"lint",matched:true,node:result.node});
+    const outcomes = await compareCorrection(trial,process.versions.node,undefined,run);
+    assert.equal(trial.description.status,"compiled-untested");
+    assert.equal(outcomes[1].status,"incomplete");
+    assert.match(outcomes[1].message,/Aucun test détecté/);
+    const review = {kind:"catalog" as const,offers:[],blocker:"ESLint",correction:trial.description,trials:outcomes};
+    assert.match(renderToStaticMarkup(createElement(UpdateTrials,{review})),/Compilation réussie en isolation, aucun test détecté/);
+    assert.equal(assessmentResultIsSafe({review,targetId:"x",name:"test",warnings:[],message:"",stage:"completed",assessment:{changes:["x"]}}),false);
+  } finally {rmSync(base,{recursive:true,force:true});}
+});
+
 test("Une erreur différente, des tests seuls ou une compilation en échec ne valident rien",async()=>{
   const fixed = correction();
   await compareCorrection(fixed,"24",undefined,async after=>{
