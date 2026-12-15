@@ -109,6 +109,19 @@ test("Catalogue · un pair indirect observé sans ambiguïté peut amorcer un ve
   await assert.rejects(resolveCatalogLock("npm",node,proposed,undefined,{app:"1.0.0"}),/invalide/);
 });
 
+test("Catalogue · une chaîne de consommateurs facultatifs ne masque pas le conflit sur le pair réutilisé",async()=>{
+  const raw = 'npm error code ERESOLVE\nnpm error   peer react@"^19.3.0" from react-native@0.89.0\n'+
+    'npm error   peerOptional react-native@"*" from use-context-selector@1.4.4';
+  const blocked = await resolveCatalogLock("npm",node,proposed,async (_,__,options)=>{
+    options!.failureDiagnostic!(raw.split("\n").reverse(),"");
+    throw Error("conflit");
+  },{react:"18.3.1"});
+  assert.ok("reason" in blocked);
+  assert.equal(blocked.reason,"react-native 0.89.0 exige react ^19.3.0.");
+  assert.equal(catalogConflict(raw,proposed)?.reason,blocked.reason);
+  assert.doesNotMatch(catalogConflict('ERESOLVE\npeerOptional lib@"*" from other@1.0.0',proposed)!.reason,/exige/);
+});
+
 test("Catalogue · un conflit sans piste, une répétition et un scan incomplet ne valident rien",async()=>{
   for(const mode of ["conflict","same","scan","network"]){
     const checked=await inspectCatalog({...input,replan:async()=>proposed},{...defaults,
