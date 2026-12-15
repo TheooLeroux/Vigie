@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lt, satisfies, valid } from "semver";
 import { packageAdvisories, type PackageIdentity } from "./advisories";
-import { resolveCatalogLock, type Manager, type Versions } from "./catalog-lock";
+import { resolveCatalogLock, type Manager, type Resolution, type Versions } from "./catalog-lock";
+import { implicatedRoots, indirectOptions, verifyPins } from "./catalog-partial";
+import type { packageCatalog } from "./versions";
 import { createNodeRemediator } from "./remediation";
-import type { CatalogLockReport, SecurityFinding } from "./types";
+import type { CatalogLockReport, CatalogPin, SecurityFinding } from "./types";
 
 export type CatalogContext = { manager: Manager; inventory?: PackageIdentity[] };
 export const changedVersions = (before: Versions, after: Versions) =>
@@ -37,7 +39,9 @@ type Input = CatalogContext & {
   before: Versions; proposed: Versions; node: string; limits: Versions;
   replan: (limits: Versions) => Promise<Versions>;
 };
-export async function inspectCatalog(input: Input, io = dependencies) {
+type Tools = typeof dependencies & {catalog?:typeof packageCatalog};
+type Lock = Exclude<Resolution,{reason:string}>;
+export async function inspectCatalog(input: Input, io: Tools = dependencies) {
   const {before, proposed, manager, inventory, node} = input;
   const report: CatalogLockReport = {manager,status:"incomplete",requested:changedVersions(before,proposed),attempts:0,reasons:[]};
   const seen = new Set<string>();
@@ -45,6 +49,7 @@ export async function inspectCatalog(input: Input, io = dependencies) {
   let candidate = proposed, constraints = {...input.limits};
   let seed: Versions | undefined;
   let best: Versions | undefined, previous: Set<string> | undefined;
+  let rejected: {lock:Lock; problems:Alert[]; constraints:Versions} | undefined;
   let triedRepair = false, bestSignals = new Set<string>(), introduced: string[] = [];
   const deadline = Date.now()+420_000;
   const identity = new Set(inventory?.map(key));
@@ -99,7 +104,8 @@ export async function inspectCatalog(input: Input, io = dependencies) {
       const newAlerts = previous && [...findings].filter(id=>!previous!.has(id));
       // A retry is useful only if it removes findings without exchanging one
       // affected package/advisory for another.
-      if (best && (findings.size>=report.findings! || [...findings].some(id=>!bestSignals.has(id)))) {
+      if (best && !(introduced.length && newAlerts?.length===0) &&
+          (findings.size>=report.findings! || [...findings].some(id=>!bestSignals.has(id)))) {
         report.reasons.push("Le repli n’améliore pas les alertes du premier verrou. Essai écarté.");
         break;
       }
@@ -115,6 +121,8 @@ export async function inspectCatalog(input: Input, io = dependencies) {
       report.previousFindings = previous?.size;
       report.added = newAlerts?.length;
       introduced = newAlerts ?? [];
+      rejected = introduced.length ? {lock:resolved,constraints,
+        problems:alerts.filter(a=>a.ids.some(id=>introduced.includes(a.name+" "+id)))} : undefined;
       report.affected = alerts.slice(0,20).map(key);
       if (!alerts.length || triedRepair || !resolved.npmLock || alerts.length>20) break;
       triedRepair = true;
@@ -128,6 +136,75 @@ export async function inspectCatalog(input: Input, io = dependencies) {
     } catch {
       report.reasons.push(step+" n’a pas abouti. Aucun changement approuvé.");
       break;
+    }
+  }
+  if (best && rejected && baseline && previous && !seed && Date.now()<deadline) {
+    const original = best;
+    const {lock,problems,constraints:limits}=rejected;
+    const initialAttempts=report.attempts;
+    const attemptsLeft=()=>report.attempts-initialAttempts<5 && Date.now()<deadline;
+    let winner: {changes:number; pins:CatalogPin[]; findings:number} | undefined;
+    const tryOption=async (versions:Versions,pins:CatalogPin[])=>{
+      if (!attemptsLeft()) return;
+      const signature=JSON.stringify([Object.entries(versions).sort(),undefined,pins]);
+      if (seen.has(signature) || Object.keys(versions).length!==Object.keys(before).length ||
+        Object.keys(before).some(n=>!Object.hasOwn(versions,n) || !valid(versions[n]) ||
+          lt(versions[n],before[n]) && (n!=="@types/node" || versions[n]!==original[n]) ||
+          Object.hasOwn(limits,n) && !satisfies(versions[n],limits[n]))) return;
+      const changes=changedVersions(before,versions).length;
+      if(!changes)return;
+      seen.add(signature);
+      report.attempts++;
+      const next=await io.resolve(manager,node,versions,undefined,undefined,pins.length?pins:undefined);
+      if ("reason" in next || pins.length && !verifyPins(lock,next,pins)) return;
+      const union=new Map([...baseline,...next.packages].map(p=>[key(p),p]));
+      const checked=await io.scan([...union.values()]);
+      const scanned=new Map(checked.map(p=>[key(p),p]));
+      if (checked.length!==union.size || [...union.keys()].some(id=>!scanned.has(id))) return;
+      const current=signals(baseline.map(p=>scanned.get(key(p))!));
+      if (current.size!==previous!.size || [...current].some(id=>!previous!.has(id))) return;
+      const alerts=next.packages.map(p=>scanned.get(key(p))!).filter(p=>p.ids.length);
+      const findings=signals(alerts);
+      if ([...findings].some(id=>!current.has(id))) return;
+      // Never trade security for extra updates. At equal risk keep the most
+      // direct changes, preferring the solution without indirect rules.
+      if (winner && (findings.size>winner.findings || findings.size===winner.findings &&
+        (changes<winner.changes || changes===winner.changes && pins.length>=winner.pins.length))) return;
+      winner={changes,pins,findings:findings.size};
+      best=versions;
+      report.status="review";
+      report.manual=true;
+      report.digest=next.hash;
+      report.packages=next.packages.length;
+      report.findings=findings.size;
+      report.added=0;
+      report.affected=alerts.slice(0,20).map(key);
+      report.partial={avoided:introduced,pins,attempts:0,
+        held:Object.keys(original).filter(n=>original[n]!==versions[n] && versions[n]===before[n])};
+    };
+    try {
+      const groups=implicatedRoots(lock,problems,before,original);
+      const options=await indirectOptions(lock,problems,original,baseline,node,io.scan,io.catalog).catch(()=>[]);
+      for(const pins of options) {
+        await tryOption(original,pins).catch(()=>undefined);
+        if(report.partial)break;
+      }
+      // A pinned parent may itself be unchanged. Only back off roots actually
+      // reaching the offending packages. Re-solve peers for each restriction.
+      const bounded=groups.length>5 ? [...groups.slice(0,4),groups.at(-1)!] : groups;
+      for(const names of bounded) {
+        if(!attemptsLeft())break;
+        if(names.some(n=>Object.hasOwn(limits,n) && !satisfies(before[n],limits[n])))continue;
+        try {
+          const subset=await input.replan({...limits,...Object.fromEntries(names.map(n=>[n,before[n]]))});
+          if (names.every(n=>subset[n]===before[n])) await tryOption(subset,[]);
+        } catch { /* A refused subset does not invalidate the other options. */ }
+      }
+    } catch { /* An incomplete graph never authorizes a fallback. */ }
+    if(report.partial){
+      report.partial.attempts=report.attempts-initialAttempts;
+      report.reasons.push("Alternative sans alerte OSV supplémentaire. Vérifier le manifeste et les tests avant toute installation.");
+      introduced=[];
     }
   }
   if (introduced.length) {

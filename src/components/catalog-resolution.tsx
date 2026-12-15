@@ -17,6 +17,15 @@ export function CatalogResolution({selection}: {selection?: Selection}) {
   return <details>
     <summary>Résolution stricte {lock.manager} · {lock.attempts} {lock.attempts === 1 ? "essai" : "essais"}</summary>
     <p>Simulation à partir de {selection.examined} dépendances directes. Les réglages privés, les scripts et la compilation du projet restent à vérifier.</p>
+    {lock.partial && <>
+      <p>Alternative à valider · {selection.changes.length} changement(s) direct(s) · aucune alerte supplémentaire détectée.</p>
+      {!!lock.partial.held.length && <p>Versions maintenues pour éviter une régression · {lock.partial.held.join(", ")}</p>}
+      {!!lock.partial.pins.length && <>
+        <p>Règles indirectes nécessaires dans la simulation. Elles remplacent les versions demandées par les parents indiqués. Compatibilité à confirmer.</p>
+        <ul>{lock.partial.pins.map(p=><li key={p.parent+">"+p.child}>{p.parent} → {p.child} · {p.from} → {p.to}</li>)}</ul>
+      </>}
+      <p>Signalements évités · {lock.partial.avoided.join(", ")}</p>
+    </>}
     {lock.previousFindings !== undefined && <p>Signalements OSV sur l’inventaire de départ · {lock.previousFindings}. Sur le verrou simulé · {lock.findings}, dont {lock.added} nouveaux.</p>}
     {lock.packages !== undefined && lock.previousFindings === undefined && <p>Comparaison de sécurité initiale indisponible. Aucun gain confirmé.</p>}
     {!!lock.affected?.length && <p className="maintenance-warning">Paquets signalés · {lock.affected.join(", ")}</p>}
