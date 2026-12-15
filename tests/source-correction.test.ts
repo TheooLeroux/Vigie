@@ -328,6 +328,23 @@ test("Un effet conserve la portée du composant et ne référence pas une foncti
   assert.equal(edit('const steps=[call()]; useEffect(()=>{show(steps);}, []); return steps;',"steps")?.mode,undefined);
 });
 
+test("Les contrôles ciblés restent distincts des tests du projet et des autorisations",async()=>{
+  const trial=correction();
+  const checks=[{kind:"listCheck",status:"passed"},{kind:"reactPage",status:"unknown"}];
+  const trials=await compareCorrection(trial,"24",undefined,async after=>JSON.stringify({node:"24.1.0",...(after ?
+    {passed:["eslint","build"],checks,missingTests:true} : {passed:[],step:"eslint",matched:true,reason:"lint"})}));
+  assert.deepEqual(trial.description.checks,checks);
+  assert.equal(trial.description.status,"compiled-untested");
+  assert.equal(trials.at(-1)?.status,"incomplete");
+  const review={kind:"catalog" as const,offers:[],blocker:reason,correction:trial.description,trials};
+  const html=renderToStaticMarkup(createElement(UpdateTrials,{review}));
+  assert.match(html,/DOM simulé — non confirmé/);
+  assert.match(html,/données fictives — réussi/);
+  assert.equal(assessmentResultIsSafe({review,targetId:"x",name:"test",warnings:[],message:"",stage:"completed",assessment:{changes:["x"]}}),false);
+  await assert.rejects(compareCorrection(correction(),"24",undefined,async()=>JSON.stringify({
+    node:"24.1.0",passed:["build"],checks:[{kind:"raw text",status:"passed"}]})));
+});
+
 test("Une erreur différente, des tests seuls ou une compilation en échec ne valident rien",async()=>{
   const fixed = correction();
   await compareCorrection(fixed,"24",undefined,async after=>{

@@ -91,6 +91,7 @@ export type SourceCorrection = {
   additional?: {file:string; line:number; symbol:string; hook?:string; mode?:"inside"|"useCallback"|"useMemo"}[];
   remaining?: {file:string; line:number; rule:string}[];
   fonts?: number;
+  checks?: {kind:"nextPage"|"reactPage"|"schemaCheck"|"listCheck";status:"passed"|"failed"|"unknown"}[];
   symbol: string;
   zod?: { before: string; after: string };
   status: "incomplete" | "unconfirmed" | "blocked" | "typechecked" | "linted" | "compiled" | "compiled-untested";

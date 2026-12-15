@@ -224,7 +224,23 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         passed.push(step);
       }
     }
-    return { passed, ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
+    const checks=[];
+    if (profile.corrected && profile.check && passed.includes("build")) {
+      const probe=(kind,data={})=>{
+        const result=spawn("node",["/behavior.cjs",kind,JSON.stringify(data)],{
+          cwd,env,timeout:25000,stdio:"ignore"
+        });
+        checks.push({kind,status:result.error ? "unknown" : result.status===0 ? "passed" : result.status===1 ? "failed" : "unknown"});
+      };
+      if (profile.probe.rule==="zod4") {
+        probe("schemaCheck",profile.probe);
+        if (existsSync(join(cwd,".next/BUILD_ID"))) probe("nextPage");
+      } else {
+        if (existsSync(join(cwd,"build/index.html"))) probe("reactPage");
+        if (profile.memo) probe("listCheck",profile.memo);
+      }
+    }
+    return { passed, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
   } catch (error) {
     return { passed, ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   } finally { server?.kill(); }
