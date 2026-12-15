@@ -65,7 +65,9 @@ export type WordPressMaintenanceSettings = {
 };
 export type WordPressManualUpdate = { package: string; version: string; target?: string; reason: string; action: string; closed?: true };
 export type ManagedNode = { provider: "vercel"; version: string; latestLts: string; branchLatest?: string; migrationAvailable?: boolean; updatePending: boolean; securityUpdate: boolean | null; checkedAt: string };
+export type CatalogPin = { parent: string; child: string; from: string; to: string };
 export type CatalogLockReport = {
+  partial?: { avoided: string[]; pins: CatalogPin[]; held: string[]; attempts: number };
   manager: "npm" | "pnpm";
   status: "resolved" | "review" | "blocked" | "incomplete" | "regression";
   attempts: number;

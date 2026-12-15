@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { inspectCatalog } from "../src/lib/updates/catalog-plan";
+import { verifyPins } from "../src/lib/updates/catalog-partial";
 import { catalogConflict, catalogManifest, readCatalogLock, resolveCatalogLock, type Versions } from "../src/lib/updates/catalog-lock";
 import { assessCatalog } from "../src/lib/updates/dependency-assessment";
 import { assessmentResultIsSafe } from "../src/lib/updates/assessment";
@@ -28,6 +29,12 @@ test("Catalogue · Docker confirme les verrous npm et pnpm et refuse un conflit 
       const checked=await resolveCatalogLock(manager,node,{"is-odd":"3.0.1"});
       assert.ok("packages" in checked);
       assert.ok(checked.packages.some(p=>p.name==="is-number"));
+      const debug={debug:"4.3.4"};
+      const rules=[{parent:"debug@4.3.4",child:"ms",from:"2.1.2",to:"2.1.3"}];
+      const original=await resolveCatalogLock(manager,node,debug);
+      const patched=await resolveCatalogLock(manager,node,debug,undefined,undefined,rules);
+      assert.ok("packages" in original && "packages" in patched);
+      assert.ok(verifyPins(original,patched,rules));
       const blocked=await resolveCatalogLock(manager,node,{react:"18.3.1","react-dom":"19.2.0"});
       assert.ok("reason" in blocked);
       if (manager==="npm") {

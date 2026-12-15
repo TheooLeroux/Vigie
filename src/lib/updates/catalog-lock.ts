@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { parse } from "yaml";
-import { valid, validRange, satisfies } from "semver";
+import { valid, validRange, satisfies, gt, major } from "semver";
+import type { CatalogPin } from "./types";
 import { publicLock } from "./isolated-review";
 import { npmPeerConflicts, runCommand } from "./process";
 import { stableVersion } from "./versions";
@@ -9,7 +10,7 @@ import type { PackageIdentity } from "./advisories";
 export type Manager = "npm" | "pnpm";
 export type Versions = Record<string, string>;
 type Conflict = { name: string; range?: string };
-export type Resolution = { packages: PackageIdentity[]; hash: string; npmLock?: string } |
+export type Resolution = { packages: PackageIdentity[]; hash: string; npmLock?: string; pnpmLock?: string } |
   { reason: string; conflicts: Conflict[]; implicit?: string[] };
 const namePattern = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i;
 const isPackage = (name: string) => name.length <= 214 && namePattern.test(name) && !Object.hasOwn(Object.prototype, name);
@@ -47,7 +48,24 @@ export function readCatalogLock(raw: string, manager: Manager, versions: Version
     packages.set(name + "@" + version, { name, version });
   }
   if (packages.size > 15000 || Object.entries(versions).some(([name, v]) => !packages.has(name + "@" + v))) throw new Error("Inventaire incomplet");
-  return { packages: [...packages.values()], hash: createHash("sha256").update(raw).digest("hex"), ...(!pnpm && { npmLock: raw }) };
+  return { packages: [...packages.values()], hash: createHash("sha256").update(raw).digest("hex"), ...(pnpm ? {pnpmLock:raw} : {npmLock:raw}) };
+}
+
+// Exact parent selectors only. Neither manager receives global overrides.
+export function pinnedInput(manager:Manager, versions:Versions, pins:CatalogPin[]) {
+  const manifest = JSON.parse(catalogManifest(versions));
+  const npm:Record<string,Versions> = {}, pnpm:Versions = {};
+  if (!pins.length || pins.length>12) throw new Error("Nombre de règles incorrect.");
+  for (const {parent,child,from,to} of pins) {
+    const split = parent.lastIndexOf("@"), version = parent.slice(split+1);
+    if (split<1 || !isPackage(parent.slice(0,split)) || !isPackage(child) || Object.hasOwn(versions,child) ||
+        ![version,from,to].every(v=>stableVersion(v)&&!!valid(v)) || !gt(to,from) || major(to)!==major(from) ||
+        Object.hasOwn(pnpm,parent+">"+child)) throw new Error("Règle indirecte invalide.");
+    (npm[parent]??={})[child]=to;
+    pnpm[parent+">"+child]=to;
+  }
+  return manager==="npm" ? JSON.stringify({...manifest,overrides:npm}) :
+    JSON.stringify({overrides:pnpm})+"\n"+JSON.stringify(manifest);
 }
 
 export function catalogConflict(raw: string, versions: Versions): Extract<Resolution, {reason:string}> | undefined {
@@ -82,7 +100,7 @@ export function catalogConflict(raw: string, versions: Versions): Extract<Resolu
 
 // No source tree, configuration file, credentials, hooks or writable host mount.
 // Only exact, public package coordinates enter the disposable container.
-export async function resolveCatalogLock(manager: Manager, node: string, versions: Versions, execute = runCommand, seed?: Versions): Promise<Resolution> {
+export async function resolveCatalogLock(manager: Manager, node: string, versions: Versions, execute = runCommand, seed?: Versions, pins?: CatalogPin[]): Promise<Resolution> {
   let input = catalogManifest(versions);
   if (!stableVersion(node) || !valid(node)) throw new Error("Moteur non confirmé");
   const npm = "npm install --package-lock-only --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund";
@@ -90,6 +108,11 @@ export async function resolveCatalogLock(manager: Manager, node: string, version
   // Give npm a starting lock with the observed implicit peers. Resolve again
   // with the original roots and no overrides. Never reuse the first output.
   let prepare = "";
+  if (pins) {
+    if (seed) throw new Error("Hypothèses incompatibles.");
+    input = pinnedInput(manager,versions,pins);
+    if (manager==="pnpm") prepare = 'IFS= read -r config && printf "%s" "$config" >pnpm-workspace.yaml && ';
+  }
   if (seed) {
     if (manager!=="npm" || Object.keys(seed).some(n=>Object.hasOwn(versions,n))) throw new Error("Amorce invalide");
     input = catalogManifest({...versions,...seed})+"\n"+input;

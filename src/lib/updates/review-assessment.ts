@@ -106,7 +106,8 @@ export async function reviewBlockedService(run: UpdateRun, target: UpdateTarget,
       const independent = directOffers(target.name,control.updates,sc.directVersions ?? {});
       // A types rollback is a separate hypothesis. Never send that downgrade
       // into the ordinary trials; they can still test the other offers.
-      const changes = catalog?.lock?.manual && catalog.changes.some(c=>c.startsWith("@types/node · ")) ? independent :
+      const changes = catalog?.lock?.partial ? [] :
+        catalog?.lock?.manual && catalog.changes.some(c=>c.startsWith("@types/node · ")) ? independent :
         catalog?.lock && catalog.lock.status!=="resolved" ? [] : catalog?.changes ?? independent;
       const trials = await isolatedReviews(target, source.commit, source.deploymentId, branch ?? undefined, changes,result.review);
       if (trials.length) {
