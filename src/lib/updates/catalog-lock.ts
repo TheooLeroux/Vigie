@@ -69,9 +69,12 @@ export function catalogConflict(raw: string, versions: Versions): Extract<Resolu
     conflicts.set(name,{name,...(range && validRange(range) ? {range} : {})});
     reasons.add("Contrainte de pair non satisfaite pour "+name+" "+versions[name]+".");
   }
-  if (!reasons.size && peers.length) {
-    const last = peers.at(-1)!;
-    reasons.add(last.consumer+" "+last.version+" exige "+last.peer+" "+last.range+".");
+  // npm often ends with a chain of optional consumers. They provide context,
+  // not the version constraint that caused the resolver to stop.
+  if (!reasons.size) {
+    const required = npmPeerConflicts(clean.replace(/^.*\bpeerOptional\s+.*$/gm,""));
+    const last = required.findLast(p=>validRange(p.range)!=="*" && !Object.hasOwn(versions,p.peer));
+    if (last) reasons.add(last.consumer+" "+last.version+" exige "+last.peer+" "+last.range+".");
   }
   const implicit = [...new Set(peers.map(p=>p.peer).filter(n=>isPackage(n) && !Object.hasOwn(versions,n)))];
   return { conflicts:[...conflicts.values()], implicit, reason:[...reasons].slice(0,2).join(" ") || "Conflit de dépendances homologues lors de la résolution stricte." };
@@ -101,7 +104,7 @@ export async function resolveCatalogLock(manager: Manager, node: string, version
       "-e","HOME=/tmp","-e","CI=true","-e","npm_config_ignore_scripts=true","-e","npm_config_registry=https://registry.npmjs.org",
       "node:"+node+"-bookworm","sh","-ec",command], {
       input, timeout:180000, failureDiagnostic(lines) {
-        refusal = catalogConflict([...lines].reverse().join("\n"),versions);
+        refusal = catalogConflict([...lines].reverse().join("\n"),{...versions,...seed});
         return refusal?.reason;
       }
     });
