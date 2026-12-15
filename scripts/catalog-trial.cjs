@@ -9,9 +9,13 @@ function diagnose(child) {
   const code=text.match(/\bTS\d{4,5}\b/)?.[0];
   const loc=text.match(/(?:^|\n)\s*(?:\.\/)?([\w@./()-]{1,160}\.[jt]sx?)(?:\(|:)(\d{1,6})[,:]/);
   const pkg=text.match(/(?:Cannot find (?:module|package)|Can't resolve|Could not resolve)\s+["']((?:@[\w.-]+\/)?[\w.-]+)["']/)?.[1];
-  const flag=child.error?.code==="ETIMEDOUT"?"timeout":
+  const flag=/Timeout .*waiting .*webServer|webServer.*timed out|Timed out waiting .*config.webServer/i.test(text)?"server":
+    /Executable doesn't exist|missing dependencies to run browsers|browserType.launch:/i.test(text)?"browser":
+    child.error?.code==="ETIMEDOUT"?"timeout":
     /No tests found|No test files found|no test specified/i.test(text)?"empty":
+    /tailwindcss.{0,60}directly as a PostCSS plugin|@tailwindcss\/postcss/i.test(text)?"postcss":
     /next\/font|fonts\.googleapis\.com|Failed to fetch .{0,80} from Google Fonts/i.test(text)?"fonts":
+    /binaries\.prisma\.sh/i.test(text)?"prismaEngine":
     /ENETUNREACH|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|ENOTCACHED|network socket disconnected/i.test(text)?"network":
     /DATABASE_URL|missing.*env|environment variable|not configured|must be set|api key|missing required|is required/i.test(text)?"env":
     /prisma generate|@prisma\/client did not initialize|\.prisma\/client/i.test(text)?"prisma":
@@ -20,6 +24,24 @@ function diagnose(child) {
     /\[eslint\]|@typescript-eslint\//.test(text)?"lint":
     /ERR_REQUIRE_ESM|ERR_PACKAGE_PATH_NOT_EXPORTED/i.test(text)?"esm":"exit";
   return {flag,code,pkg,...(loc&&{file:loc[1],line:Number(loc[2])})};
+}
+
+function staticHome(html) {
+  const content=html.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi,"");
+  return /<body\b[^>]*>[\s\S]*?<(main|h1|form|nav|header)\b/i.test(content) &&
+    !!content.split(/<body\b[^>]*>/i)[1]?.replace(/<[^>]+>/g,"").trim();
+}
+
+function probe(cwd,env,versions) {
+  if(versions.astro) {
+    const html=fs.readFileSync(join(cwd,"dist/index.html"),"utf8");
+    return staticHome(html)?{step:"staticPage"}:{step:"staticPage",flag:"unconfirmed"};
+  }
+  const step=versions.next?"nextPage":versions["react-scripts"]?"reactPage":null;
+  if(!step)return;
+  const child=spawnSync("node",["/behavior.cjs",step,"{}"],{cwd,env,timeout:25000,stdio:"ignore"});
+  if(child.error || child.status!==0) return {step,flag:child.status===1?"render":"unconfirmed"};
+  return {step};
 }
 
 function run(profile) {
@@ -41,11 +63,14 @@ function run(profile) {
   }
   const scripts=app.scripts||{};
   function invoke(step,bin,args) {
-    const child=spawnSync(bin,args,{cwd,env,encoding:"utf8",timeout:180000,maxBuffer:6000000});
+    const testing=step==="test";
+    const child=spawnSync(bin,args,{cwd,env:testing?{...env,NODE_ENV:"test",...(profile.browser && {PLAYWRIGHT_BROWSERS_PATH:"/ms-playwright"})}:env,
+      encoding:"utf8",timeout:testing && profile.browser?360000:180000,maxBuffer:6000000});
     const result={step};
     if(child.error||child.status!==0) Object.assign(result,diagnose(child));
-    else if(step==="test" && /No tests found|No test files found|0 passing|\btests 0\b/i.test(child.stdout+"\n"+child.stderr))
+    else if(testing && /No tests found|No test files found|\b0 passing|\btests 0\b/i.test(child.stdout+"\n"+child.stderr))
       result.flag="empty";
+    else if(testing && profile.browser && !/\b[1-9]\d* passed\b/.test(child.stdout+"\n"+child.stderr))result.flag="unverified";
     out.push(result);
     return result;
   }
@@ -55,7 +80,8 @@ function run(profile) {
   else if (scripts["type-check"]) script("type-check");
   else if(has("tsconfig.json") && has("node_modules/typescript/bin/tsc"))
     invoke("tsc","node",["node_modules/typescript/bin/tsc","--noEmit","--incremental","false","--pretty","false"]);
-  if(scripts.test && !/no test specified/i.test(scripts.test)) script("test");
+  if(profile.browser)invoke("test","sh",["-ec",profile.tests.map(name=>"npm run "+name).join(" && ")]);
+  else if(scripts.test && !/no test specified/i.test(scripts.test)) script("test");
   else out.push({step:"test",flag:"absent"});
   if(!scripts.build) out.push({step:"build",flag:"absent"});
   else {
@@ -72,9 +98,13 @@ function run(profile) {
       const b=script("build");
       if(!b.flag && (!has(artifact) || !fs.statSync(join(cwd,artifact)).size)) b.flag="artifact";
       if(!b.flag && profile.fonts && !require("/review.cjs").verifiedFonts(cwd)) b.flag="fonts";
+      if(!b.flag) {
+        const page=probe(cwd,env,plan.dependencies);
+        if(page)out.push(page);
+      }
     } finally {server?.kill();}
   }
   return {node:process.versions.node,steps:out};
 }
-module.exports={diagnose};
+module.exports={diagnose,staticHome};
 if(require.main===module)console.log(JSON.stringify(run(JSON.parse(process.argv[2]))));

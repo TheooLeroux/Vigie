@@ -1,9 +1,61 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { catalogTrialReport, installArgs, trialInputs } from "../src/lib/updates/catalog-trial";
+import { createRequire } from "node:module";
+import { browserPlan, catalogTrialReport, comparisonName, extractCatalog, installArgs, trialInputs } from "../src/lib/updates/catalog-trial";
+import { runCommand } from "../src/lib/updates/process";
+import { mkdtemp, rm, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { readCatalogLock } from "../src/lib/updates/catalog-lock";
 
 const node="24.24.0";
+test("Un contre-essai cible un seul import modifié ou une seule montée majeure",()=>{
+  const before={chart:"3.0.0",css:"3.0.0","@types/node":"24.0.0"};
+  const after={chart:"3.1.0",css:"4.0.0","@types/node":"22.0.0"};
+  assert.equal(comparisonName(before,after), "css");
+  assert.equal(comparisonName(before,after,'import { Chart } from "chart";'), "chart");
+  assert.equal(comparisonName(before,after,'import x from "css"; import y from "chart";'),undefined);
+  assert.equal(comparisonName(before,after,'import x from "unrelated"'),undefined);
+});
+test("Seule la version Playwright du verrou est utilisée et les commandes gardent des noms fixes",()=>{
+  const lock=(version:string)=>JSON.stringify({packages:{"node_modules/playwright-core":{version}}});
+  const scripts={test:"npm run test:e2e","test:e2e":"playwright test","test:integration":"npm run extra","custom":"playwright test"};
+  assert.deepEqual(browserPlan(lock("1.61.0"),scripts),{version:"1.61.0",tests:["test","test:integration"]});
+  assert.equal(browserPlan(lock("latest"),scripts),undefined);
+  assert.equal(browserPlan(lock("1.60.0"),{test:"node --test"}),undefined);
+});
+test("L’archive d’essai omet les configurations privées et refuse les chemins dangereux",async()=>{
+  const tmp=await mkdtemp(join(tmpdir(),"catalog-archive-"));
+  const zip=join(tmp,"input.zip"), root=join(tmp,"root");
+  try {
+    const pack=(name:string)=>runCommand("python3",["-c",
+      "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'w'); z.writestr('repo/package.json','{}'); z.writestr('repo/'+sys.argv[2],'ignored'); z.close()",zip,name]);
+    for (const name of [".npmrc","sub/.env.local","db/server.key",".env.secret/app.js"]){
+      await pack(name);
+      assert.deepEqual(await extractCatalog(zip,root),{files:["package.json"],omitted:true});
+      assert.deepEqual(await readdir(root),["package.json"]);
+    }
+    await pack("../.env");
+    await assert.rejects(extractCatalog(zip,root),/Chemin non autorisé/);
+  } finally {await rm(tmp,{recursive:true,force:true});}
+});
+test("Le contrôle de la page complète le build sans masquer des tests absents",()=>{
+  const steps=[{step:"test",flag:"absent"},{step:"build"}];
+  for(const [name,step] of [["next","nextPage"],["react-scripts","reactPage"],["astro","staticPage"]]){
+    const report=(raw:unknown[])=>catalogTrialReport(JSON.stringify({node,steps:raw}),node,[],{[name]:"1.2.3"});
+    assert.throws(()=>report(steps));
+    assert.throws(()=>report([steps[0],{step:"build",flag:"exit"},{step}]));
+    assert.deepEqual(report([...steps,{step}]).map(t=>t.status),["incomplete","passed","passed"]);
+    assert.equal(report([...steps,{step,flag:"render"}])[2].status,"blocked");
+  }
+});
+
+test("Un accueil vide et un script imitant du contenu ne constituent pas une page Astro",()=>{
+  const {staticHome,diagnose}=createRequire(import.meta.url)("../scripts/catalog-trial.cjs");
+  assert.ok(staticHome("<body><main>Bonjour</main></body>"));
+  assert.ok(!staticHome("<body><script>'<h1>Bonjour</h1>'</script><main></main></body>"));
+  assert.equal(diagnose({stderr:"trying to use tailwindcss directly as a PostCSS plugin"}).flag,"postcss");
+});
 test("Le verrou et les versions doivent correspondre à la proposition testée",()=>{
   const versions={lib:"1.0.0"};
   const raw=JSON.stringify({lockfileVersion:3,packages:{"":{dependencies:versions},"node_modules/lib":{
