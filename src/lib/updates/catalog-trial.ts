@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { satisfies } from "semver";
+import { gt, major, satisfies } from "semver";
 import { z } from "zod";
-import { catalogManifest, pinnedInput, readCatalogLock, type Manager, type Resolution, type Versions } from "./catalog-lock";
+import { coversTestScript, invokesPlaywright } from "../../../scripts/hosted-test-environment";
+import { catalogManifest, pinnedInput, readCatalogLock, resolveCatalogLock, type Manager, type Resolution, type Versions } from "./catalog-lock";
+import { verifyPins } from "./catalog-partial";
+import { packageAdvisories, type PackageIdentity } from "./advisories";
 import { githubUpdateToken, repositoryAllowed } from "./github";
 import { hardening, mount, offlineArguments, trialDirectory, type Trial } from "./isolated-review";
 import { runCommand } from "./process";
@@ -15,32 +18,46 @@ import type { CatalogPin, UpdateTarget } from "./types";
 type Proposal = {manager:Manager; versions:Versions; lock:Exclude<Resolution,{reason:string}>; pins:CatalogPin[]; node:string};
 const scope="Essai isolé";
 const incomplete=(message:string):Trial=>({scope,status:"incomplete",message});
-const labels={tsc:"TypeScript",typecheck:"Types","type-check":"Types",test:"Tests applicatifs",build:"Compilation"};
+const pages={
+  nextPage:"La page d’accueil servie localement par Next.js répond en HTML avec du contenu structuré.",
+  reactPage:"L’application React compilée affiche du contenu dans un DOM simulé hors ligne.",
+  staticPage:"La page d’accueil Astro générée contient du texte et du balisage structuré."
+};
+const labels={tsc:"TypeScript",typecheck:"Types","type-check":"Types",test:"Tests applicatifs",build:"Compilation",
+  nextPage:"Accueil Next.js",reactPage:"Rendu React",staticPage:"Accueil Astro"};
 const reasons={
   absent:"commande absente", empty:"aucun test détecté", timeout:"délai dépassé", fonts:"polices non confirmées hors ligne",
   network:"accès réseau requis", env:"configuration privée à vérifier", prisma:"génération du client Prisma à vérifier",
   module:"module introuvable", types:"erreur de types", lint:"contrôle ESLint en échec", esm:"format de module incompatible",
-  exit:"commande en échec", artifact:"fichier de sortie non confirmé"
+  exit:"commande en échec", artifact:"fichier de sortie non confirmé", postcss:"intégration de Tailwind avec PostCSS à vérifier",
+  render:"accueil en échec hors ligne", unconfirmed:"rendu non confirmé hors ligne",
+  server:"serveur de test local indisponible dans le délai",browser:"lancement du navigateur à vérifier",unverified:"aucun test Playwright réussi confirmé",
+  prismaEngine:"téléchargement du moteur Prisma indisponible hors ligne"
 };
 const schema=z.object({
   node:z.string(),steps:z.array(z.object({
-    step:z.enum(["tsc","typecheck","type-check","test","build"]),
-    flag:z.enum(["absent","empty","timeout","fonts","network","env","prisma","module","types","lint","esm","exit","artifact"]).optional(),
+    step:z.enum(["tsc","typecheck","type-check","test","build","nextPage","reactPage","staticPage"]),
+    flag:z.enum(["absent","empty","timeout","fonts","network","env","prisma","prismaEngine","module","types","lint","esm","exit","artifact","postcss","render","unconfirmed","server","browser","unverified"]).optional(),
     code:z.string().regex(/^TS\d{4,5}$/).optional(),file:z.string().max(160).optional(),
     line:z.number().int().positive().max(999999).optional(),pkg:z.string().max(214).regex(/^(?:@[\w.-]+\/)?[\w.-]+$/).optional()
-  })).min(2).max(3)
+  })).min(2).max(4)
 });
 
 export function catalogTrialReport(raw:string,node:string,files:string[],versions:Versions):Trial[]{
   const report=schema.parse(JSON.parse(raw));
   const names=new Set(report.steps.map(s=>s.step));
-  if(report.node!==node || names.size!==report.steps.length || !names.has("test") || !names.has("build"))
+  const page=versions.astro?"staticPage":versions.next?"nextPage":versions["react-scripts"]?"reactPage":undefined;
+  const afterBuild=page && report.steps.some(s=>s.step==="build" && !s.flag);
+  if(report.node!==node || names.size!==report.steps.length || !names.has("test") || !names.has("build") ||
+    [...names].some(n=>Object.hasOwn(pages,n) && (!afterBuild || n!==page)) ||
+    afterBuild && report.steps.at(-1)?.step!==page)
     throw Error("Contrôles incomplets");
   return report.steps.map(({step,flag,code,file,line,pkg})=>{
     const location=file && line && files.includes(file) ? " · "+file+" ligne "+line : "";
     const module=pkg && Object.hasOwn(versions,pkg) ? " · "+pkg : "";
-    return {scope:labels[step],status:!flag?"passed":["types","lint","exit","esm","module"].includes(flag)?"blocked":"incomplete",
+    return {scope:labels[step],status:!flag?"passed":["types","lint","exit","esm","module","postcss","render"].includes(flag)?"blocked":"incomplete",
       message:flag?reasons[flag]+(code?" · "+code:"")+location+module+".":
+        Object.hasOwn(pages,step)?pages[step as keyof typeof pages]:
         step==="build"?"Compilation hors ligne réussie et fichier de sortie confirmé.":"Commande réussie hors ligne."};
   });
 }
@@ -88,12 +105,41 @@ export async function exerciseCatalog(work:string,root:string,files:string[],pla
     stage="Exécution hors ligne";
     const fonts=plan.versions.next?await prepareFonts(root,files,work).catch(()=>undefined):undefined;
     const args=offlineArguments(root,prepared,{node:plan.node,member:"",git:false,custom:false,pnpm:plan.manager==="pnpm"});
-    args.splice(1,0,...mount(join(process.cwd(),"scripts/catalog-trial.cjs"),"/catalog.cjs"),...(fonts?mount(fonts,"/fonts"):[]));
-    args.splice(-4,4,image,"node","/catalog.cjs",JSON.stringify({fonts:!!fonts}));
-    const output=await run("docker",args,{timeout:640000});
+    args.splice(1,0,...mount(join(process.cwd(),"scripts/catalog-trial.cjs"),"/catalog.cjs"),
+      ...mount(join(process.cwd(),"scripts/isolated-behavior.cjs"),"/behavior.cjs"),...(fonts?mount(fonts,"/fonts"):[]));
+    let runtime=image,browser=false;
+    const scripts=JSON.parse(await readFile(join(root,"package.json"),"utf8")).scripts||{};
+    const candidate=browserPlan(plan.lock.npmLock,scripts);
+    if(candidate){
+      try {
+        const node=join(work,"node");
+        const container=(await run("docker",["create","--network=none",image,"node","--version"])).trim();
+        if(!/^[a-f0-9]{64}$/.test(container))throw Error();
+        try {await run("docker",["cp",container+":/usr/local/bin/node",node]);}
+        finally {await run("docker",["rm","-f",container]);}
+        const tag="mcr.microsoft.com/playwright:v"+candidate.version+"-noble";
+        await run("docker",["pull",tag],{timeout:240000});
+        const digest=(await run("docker",["image","inspect","--format={{.Id}}",tag])).trim();
+        if(!/^sha256:[a-f0-9]{64}$/.test(digest))throw Error();
+        args.splice(args.indexOf("--user=node"),1,"--user=1000:1000","--shm-size=1g",...mount(node,"/usr/local/bin/node"));
+        runtime=digest;
+        browser=true;
+      } catch {result.push(incomplete("Image Playwright non confirmée. Seule la commande de test par défaut sera essayée."));}
+    }
+    args.splice(-4,4,runtime,"node","/catalog.cjs",JSON.stringify({fonts:!!fonts,browser,tests:candidate?.tests}));
+    const output=await run("docker",args,{timeout:browser?850000:640000});
     result.push(...catalogTrialReport(output,plan.node,files,plan.versions));
+    if(browser && candidate)result.push({scope:"Environnement navigateur",status:"passed",message:"Image Playwright "+candidate.version+" et Node "+plan.node+" utilisés sans réseau. Aucun reçu de publication émis."});
   } catch { result.push(incomplete(stage+" non confirmé. Aucun résultat de publication.")); }
   return result;
+}
+
+export function browserPlan(lock:string|undefined,scripts:Record<string,unknown>){
+  if(!lock || !invokesPlaywright(scripts))return;
+  const version=JSON.parse(lock).packages?.["node_modules/playwright-core"]?.version;
+  if(typeof version!=="string" || !/^\d+\.\d+\.\d+$/.test(version))return;
+  const tests=["test","test:integration","test:e2e"].filter(k=>typeof scripts[k]==="string" && !coversTestScript(scripts.test,k));
+  return {version,tests};
 }
 
 // An active Vigie build can pin Node independently of the project default.
@@ -112,7 +158,7 @@ async function host(target:UpdateTarget,commit:string,deployment:string,request:
   return {scope,status:"passed",message:"Révision Git, déploiement et branche Node confirmés. La construction Vercel reste à valider."};
 }
 
-export async function runCatalogTrial(target:UpdateTarget,commit:string,deployment:string,request:string|undefined,plan:Proposal):Promise<Trial[]>{
+export async function runCatalogTrial(target:UpdateTarget,commit:string,deployment:string,request:string|undefined,plan:Proposal,before?:Versions):Promise<Trial[]>{
   const repo=target.repository;
   if(process.env.VIGIE_ISOLATED_REVIEWS!=="1" || process.env.VIGIE_UPDATE_EXPECT_PURPOSE!=="assessment" ||
     target.provider!=="vercel" || target.mode!=="git" || target.root || target.sharedLock || target.vercelArchive ||
@@ -124,12 +170,13 @@ export async function runCatalogTrial(target:UpdateTarget,commit:string,deployme
   let stage="Identification de la production";
   try {
     trials.push(await host(target,commit,deployment,request,plan.node));
-    const {downloadGitArchive,extractArchive}=await import("./executor");
+    const {downloadGitArchive}=await import("./executor");
     const root=join(work,"source"),zip=join(work,"source.zip");
     stage="Lecture de la révision Git";
     await downloadGitArchive(repo,commit,zip,"browser-test");
     stage="Vérification de l’archive";
-    const files=await extractArchive(zip,root,"browser-test");
+    const {files,omitted}=await extractCatalog(zip,root);
+    if(omitted)trials.push({scope:"Archive",status:"incomplete",message:"Fichiers de configuration exclus de la copie. Confirmer les réglages nécessaires chez l’hébergeur."});
     stage="Vérification du manifeste";
     const pkg=JSON.parse(await readFile(join(root,"package.json"),"utf8"));
     const names=new Set([pkg.dependencies,pkg.devDependencies,pkg.optionalDependencies].flatMap(s=>Object.keys(s||{})));
@@ -141,11 +188,61 @@ export async function runCatalogTrial(target:UpdateTarget,commit:string,deployme
       trials.push({scope:"Installation",status:"incomplete",message:"Des scripts d’installation du projet restent à qualifier. Ils ne sont pas exécutés pendant la préparation."});
     if(pkg.overrides || pkg.resolutions || pkg.pnpm?.overrides || files.includes("pnpm-workspace.yaml") || files.includes(".npmrc"))
       trials.push({scope:"Manifeste",status:"incomplete",message:"Comparer les règles du dépôt et les réglages d’installation avec le verrou simulé."});
-    trials.push(...await exerciseCatalog(work,root,files,plan));
+    const original=await exerciseCatalog(work,root,files,plan);
+    trials.push(...original);
+    if(before && plan.manager==="npm" && original.some(t=>t.status==="blocked")){
+      const compared=await compareDirect(root,files,plan,before,original).catch(()=>[incomplete("Contre-essai non confirmé.")]);
+      trials.push(...compared);
+    }
     stage="Nouvelle vérification du déploiement";
     await host(target,commit,deployment,request,plan.node);
     return trials;
-  } catch {return stage==="Nouvelle vérification du déploiement"?[incomplete("Production non confirmée après essai. Bilan à refaire.")]:
+  } catch(error) {
+    if(stage==="Vérification de l’archive" && error instanceof Error && archiveIssues.has(error.message))
+      return [...trials,incomplete(error.message+".")];
+    return stage==="Nouvelle vérification du déploiement"?[incomplete("Production non confirmée après essai. Bilan à refaire.")]:
     [...trials,incomplete(stage+" non confirmée.")];}
   finally {await rm(work,{recursive:true,force:true});}
+}
+
+const archiveIssues=new Set(["Archive trop volumineuse","Liens et fichiers spéciaux non autorisés",
+  "Chemin non autorisé dans les sources","Archive chiffrée ou dupliquée","Racine GitHub incohérente"]);
+export async function extractCatalog(zip:string,root:string):Promise<{files:string[];omitted:boolean}>{
+  return JSON.parse(await runCommand("python3",["-X","utf8",join(process.cwd(),"scripts/update-archive.py"),"extract-catalog",zip,root],{
+    failureDiagnostic:lines=>lines.filter(l=>l.startsWith("ValueError: ")).map(l=>l.slice(12)).find(s=>archiveIssues.has(s))
+  }));
+}
+
+// A diagnostic copy only. Neither its lock nor its results can replace the proposal.
+export function comparisonName(before:Versions,versions:Versions,source?:string){
+  const upgrades=Object.keys(versions).filter(n=>before[n] && gt(versions[n],before[n]) && !n.startsWith("@types/"));
+  const imported=new Set(Array.from(source?.matchAll(/\bfrom\s*["']((?:@[\w.-]+\/)?[\w.-]+)(?:\/[^'"]*)?["']/g)??[],m=>m[1]));
+  const candidates=upgrades.filter(n=>source!==undefined?imported.has(n):major(versions[n])>major(before[n]));
+  return candidates.length===1?candidates[0]:undefined;
+}
+
+async function compareDirect(root:string,files:string[],plan:Proposal,before:Versions,original:Trial[]):Promise<Trial[]>{
+  const type=original.find(t=>t.status==="blocked" && ["TypeScript","Types"].includes(t.scope));
+  const file=type?.message.match(/ · ([\w@./()-]+\.[jt]sx?) ligne \d+/)?.[1];
+  if(!file && !original.some(t=>t.scope==="Compilation" && t.status==="blocked"))return [];
+  const source=file && files.includes(file)?await readFile(join(root,file),"utf8"):undefined;
+  const name=comparisonName(before,plan.versions,source);
+  if(!name)return [];
+  const versions={...plan.versions,[name]:before[name]};
+  const label="Contre-essai avec "+name+" "+before[name];
+  const lock=await resolveCatalogLock(plan.manager,plan.node,versions,undefined,undefined,plan.pins.length?plan.pins:undefined);
+  if("reason" in lock || plan.pins.length && !verifyPins(plan.lock,lock,plan.pins.map(p=>({...p,from:p.to}))))
+    return [incomplete(label+" écarté. Verrou ou règles indirectes non reproduits.")];
+  const key=(p:PackageIdentity)=>p.name+"@"+p.version;
+  const scan=await packageAdvisories([...plan.lock.packages,...lock.packages]);
+  const byKey=new Map(scan.map(a=>[key(a),a.ids]));
+  const signals=(packages:PackageIdentity[])=>new Set(packages.flatMap(p=>byKey.get(key(p))!.map(id=>p.name+" "+id)));
+  const initial=signals(plan.lock.packages),next=signals(lock.packages);
+  if([...next].some(id=>!initial.has(id)))return [incomplete(label+" écarté. Signalement OSV supplémentaire.")];
+  const work=await mkdtemp(join(tmpdir(),"vigie-comparison-"));
+  try {
+    const checked=await exerciseCatalog(work,root,files,{...plan,versions,lock});
+    return [incomplete(label+". Autres versions directes conservées, "+next.size+" signalements OSV sur le nouveau verrou. Diagnostic uniquement."),
+      ...checked.map(t=>({...t,scope:"Contre-essai · "+t.scope}))];
+  } finally {await rm(work,{recursive:true,force:true});}
 }

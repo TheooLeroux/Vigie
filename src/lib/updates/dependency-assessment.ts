@@ -59,7 +59,7 @@ export async function assessHosted(target: UpdateTarget, result: UpdateResult, i
       trial: async (chosen,lock,pins,runtime) => {
         const { runCatalogTrial } = await import("./catalog-trial");
         return runCatalogTrial(target,scope.commit,scope.productionId,typeof request==="string"?request:undefined,
-          {manager,versions:chosen,lock,pins,node:runtime});
+            {manager,versions:chosen,lock,pins,node:runtime},versions);
       } }));
   preliminary(result, `Source et configuration Vercel vérifiées. La sélection des versions ${manager} et les tests restent à effectuer lors de la mise à jour.`);
 }
