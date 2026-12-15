@@ -206,9 +206,14 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
           if (existsSync(join(dest,".git"))) throw Object.assign(new Error("archive"),{step:"git",reason:"metadata"});
           root=dest;
           cwd=join(root,profile.member);
-        } else if (existsSync("/npm-cache/_cacache")) {
+        }
+        if (existsSync("/npm-cache/_cacache")) {
           cpSync("/npm-cache/_cacache","/tmp/.npm/_cacache",{recursive:true});
+          // Nested installs can start with a clean npm environment. Carry the
+          // disposable cache into that case through the container's HOME too.
           env.npm_config_cache="/tmp/.npm";
+          writeFileSync("/tmp/.npmrc","offline=true\naudit=false\nfund=false\ncache=/tmp/.npm\n",{flag:"wx"});
+          env.npm_config_userconfig="/tmp/.npmrc";
         }
       }
       passed.push("git");
@@ -222,13 +227,16 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       const tests = names.filter(n => /^\w[\w.-]*\.test\.m?js$/.test(n));
       if (tests.length) { invoke("test", "node", ["--test", ...tests]); passed.push("test"); }
     } else {
-      cpSync(prepared, root, { recursive: true, verbatimSymlinks: true });
+      const offlineCi=profile.git && profile.standalone && profile.rehearsal && existsSync("/npm-cache/_cacache");
+      if (offlineCi) {
+        invoke("offline-ci","npm",["ci","--offline","--ignore-scripts","--no-audit","--no-fund","--include=dev"],root);
+        passed.push("offline-ci");
+      } else cpSync(prepared, root, { recursive: true, verbatimSymlinks: true });
       if (profile.corrected) cpSync("/correction.tsx",join(cwd,profile.probe.file));
       if (profile.additional) cpSync("/additional",cwd,{recursive:true});
       const scripts = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).scripts || {};
       const build = profile.standalone ? "build" : profile.git ? "vercel-build" : profile.custom ? "build:vercel" : "build";
-      if ((profile.custom || profile.git) && !scripts[build])
-        throw Object.assign(new Error("Missing build script"),{step:build,reason:"missing"});
+      const missingBuild=(profile.custom || profile.git) && !scripts[build];
       if (profile.standalone && profile.git) {
         // Build only the internal dependencies reachable from the selected npm member.
         const members=new Map();
@@ -290,6 +298,19 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
           if (!fonts) throw Object.assign(new Error("fonts"),{step,reason:"fonts"});
         }
         passed.push(step);
+      }
+      if (missingBuild) {
+        const compiler=[cwd,root].map(dir=>join(dir,"node_modules/typescript/bin/tsc")).find(file=>existsSync(file));
+        if (!profile.git || !profile.standalone || !compiler || !existsSync(join(cwd,"tsconfig.json")))
+          throw Object.assign(new Error("Missing build script"),{step:build,reason:"missing"});
+        // An independent JS emission is useful on services that only expose
+        // vercel-build. Never count it as a successful provider command.
+        const output=mkdtempSync(join(require("node:os").tmpdir(),"emit-"));
+        invoke("emit","node",[compiler,"--project","tsconfig.json","--noEmit","false","--noEmitOnError",
+          "--emitDeclarationOnly","false","--outDir",output,"--pretty","false"]);
+        const js=readdirSync(output,{recursive:true}).filter(name=>/\.[cm]?js$/.test(name));
+        if (!js.length) throw Object.assign(new Error("No JS"),{step:"emit",reason:"empty"});
+        passed.push("emit");
       }
     }
     const checks=[];
