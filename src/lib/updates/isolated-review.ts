@@ -33,7 +33,7 @@ const reasons = { fonts:"polices indisponibles ou configuration next/font à vé
   lint:"autres diagnostics ESLint à traiter", network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
   timeout:"délai dépassé", module:"module introuvable", hosting:"paramètres de l’hébergeur requis",
   typescript:"erreur TypeScript", exit:"commande en échec" };
-const labels = { eslint:"contrôle des imports ESLint", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
+const labels = { eslint:"contrôle ESLint des noms inutilisés", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
   build:"compilation", "build:vercel":"build:vercel", "vercel-build":"vercel-build", typecheck:"types", "type-check":"types" };
 
 export function trialReport(scope: string, raw: string, expected: string, engine?: unknown): Trial {
