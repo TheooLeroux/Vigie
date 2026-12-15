@@ -221,6 +221,62 @@ export function correctedSource(diagnostic: Diagnostic, source: string, grouped 
 export type LintIssue = {file:string;line:number;rule:string;name?:string;
   suggestion?:{start:number;end:number;deps:string[]}};
 
+// A fresh array or function in a dependency list would rerun the effect
+// on every render. Limit edits to declarations in the same statement list.
+function scopedDependency(program:ReturnType<typeof tree>, source:string, effect:Node, callback:Node,
+  name:string, withDeps:string) {
+  if (callback.type!=="ArrowFunctionExpression" && callback.type!=="FunctionExpression") return;
+  for (const block of nodes(program)) {
+    if (block.type!=="BlockStatement") continue;
+    const statement=block.body.find(s=>s.type==="ExpressionStatement" && s.expression===effect);
+    if (!statement) continue;
+    for (const decl of block.body) {
+      const variable=decl.type==="VariableDeclaration" && decl.kind==="const" && decl.declarations.length===1
+        ? decl.declarations[0] : undefined;
+      const init=variable?.id.type==="Identifier" && variable.id.name===name ? variable.init :
+        decl.type==="FunctionDeclaration" && decl.id?.name===name ? decl : undefined;
+      if (!init || !["ArrowFunctionExpression","FunctionExpression","FunctionDeclaration","ArrayExpression"].includes(init.type)) continue;
+      const start=decl.start!, end=decl.end!, before=start<statement.start!;
+      const value=source.slice(start,end);
+      if (/eslint-|@ts-|\/\*/.test(value) || decl.leadingComments?.some(c=>/eslint-|@ts-/.test(c.value))) return;
+      const shared=[...nodes(block)].some(n=>(n.type==="Identifier" || n.type==="JSXIdentifier") && n.name===name &&
+        (n.start!<start || n.start!>=end) && (n.start!<callback.start! || n.start!>=callback.end!));
+      const isArray=init.type==="ArrayExpression";
+      if (isArray && [...nodes(init)].some(n=>/CallExpression|NewExpression|SpreadElement|Assignment|UpdateExpression|Await/.test(n.type))) return;
+      if (!shared && callback.body.type==="BlockStatement" && !callback.body.directives.length) {
+        const pos=callback.body.start!+1;
+        const insert="\n"+value+(value.endsWith(";")?"":";")+"\n";
+        const content=before ? source.slice(0,start)+source.slice(end,pos)+insert+source.slice(pos)
+          : source.slice(0,pos)+insert+source.slice(pos,start)+source.slice(end);
+        return {content,mode:"inside" as const};
+      }
+      if (isArray && !before) return;
+      const mode=isArray ? "useMemo" as const : "useCallback" as const;
+      const react=program.body.find((n):n is ImportDeclaration=>n.type==="ImportDeclaration" &&
+        n.source.value==="react" && n.importKind!=="type");
+      if (!react || react.end!>Math.min(start,statement.start!)) return;
+      const already=react.specifiers.find(s=>s.type==="ImportSpecifier" && s.importKind!=="type" &&
+        s.imported.type==="Identifier" && s.imported.name===mode);
+      if (!already && [...nodes(program)].some(n=>n.type==="Identifier" && n.name===mode)) return;
+      const helper=already?.local.name ?? mode;
+      const initText=source.slice(init.start!,init.end!);
+      const prefix=init===decl ? "const "+name+" = " : source.slice(start,init.start!);
+      const replacement=prefix+helper+"("+(isArray?"() => ":"")+initText+", []);";
+      // The dependency array is inside the effect. All subsequent offsets
+      // shift by exactly its length difference.
+      const delta=withDeps.length-source.length;
+      let content=before ? withDeps.slice(0,start)+replacement+withDeps.slice(end)
+        : withDeps.slice(0,statement.start!)+replacement+"\n"+withDeps.slice(statement.start!,start+delta)+withDeps.slice(end+delta);
+      if (!already) {
+        const first=react.specifiers.find(s=>s.type==="ImportSpecifier");
+        if (first) content=content.slice(0,first.start!)+mode+", "+content.slice(first.start!);
+        else content=content.slice(0,react.end!)+"\nimport { "+mode+" } from 'react';\n"+content.slice(react.end!);
+      }
+      return {content,mode};
+    }
+  }
+}
+
 // Independently check the exact range against the source before applying
 // an ESLint suggestion. No deletion, executable expression or suppression.
 export function hookEdit(source:string, issue:LintIssue) {
@@ -248,17 +304,20 @@ export function hookEdit(source:string, issue:LintIssue) {
           refs.add(source.slice(part.start!,part.end!));
       }
       if (!added.every(dep=>refs.has(dep))) continue;
-      const content=source.slice(0,fix.start)+"["+fix.deps.join(", ")+"]"+source.slice(fix.end);
+      const withDeps=source.slice(0,fix.start)+"["+fix.deps.join(", ")+"]"+source.slice(fix.end);
+      const scoped=added.length===1 && /Effect$/.test(hook)
+        ? scopedDependency(program,source,n,fn,added[0],withDeps) : undefined;
+      const content=scoped?.content ?? withDeps;
       tree(content,issue.file);
-      return {content,symbol:added.join(", "),hook};
+      return {content,symbol:added.join(", "),hook,...(scoped && {mode:scoped.mode})};
     }
   } catch { /* Leave uncertain forms for manual review. */ }
 }
 
 // An optional second pass is restricted to warnings reproduced by the CI build.
 // Work backwards so earlier diagnostic line numbers still refer to the same source.
-export async function additionalEdits(root:string, files:string[], trial:CorrectionTrial, issues:LintIssue[]) {
-  const sources = new Map<string,string>();
+export async function additionalEdits(root:string, files:string[], trial:CorrectionTrial, issues:LintIssue[], prior?:Map<string,string>) {
+  const sources = new Map(prior);
   const edits: NonNullable<SourceCorrection["additional"]> = [];
   const groups = new Map<string,LintIssue[]>();
   for (const issue of issues) {
@@ -278,7 +337,7 @@ export async function additionalEdits(root:string, files:string[], trial:Correct
     const hook = group.length===1 && hookEdit(source,group[0]);
     if (hook) {
       sources.set(file,hook.content);
-      edits.push({file,line,symbol:hook.symbol,hook:hook.hook});
+      edits.push({file,line,symbol:hook.symbol,hook:hook.hook,...(hook.mode && {mode:hook.mode})});
       continue;
     }
     const edit = correctedSource({file,line,rule:"unused-import"},source,true);

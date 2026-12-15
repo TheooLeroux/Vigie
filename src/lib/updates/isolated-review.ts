@@ -226,17 +226,27 @@ export async function runCorrectionTrial(correction: CorrectionTrial, work: stri
     const result = await run(corrected);
     if (!archive || !corrected || rule!=="unused-import" || !result.passed.includes("eslint") ||
         result.step!=="build" || result.reason!=="lint" || !result.lint?.length) return JSON.stringify(result);
-    const {sources,edits} = await additionalEdits(archive.root,archive.files,correction,result.lint);
-    if (!edits.length) return JSON.stringify(result);
-    const extra = join(work,"additional");
-    for (const [file,content] of sources) {
-      await mkdir(join(extra,file,".."),{recursive:true});
-      await writeFile(join(extra,file),content,{flag:"wx",mode:0o644});
+    let previous=result;
+    let sources=new Map<string,string>();
+    // Moving a helper inside an effect may reveal new captured dependencies.
+    // Require another exact lint suggestion from the edited copy, at most once.
+    for (let pass=0; pass<2; pass++) {
+      const issues=(previous.lint ?? []).filter(i=>!pass || i.suggestion && sources.has(i.file));
+      const next = await additionalEdits(archive.root,archive.files,correction,issues,sources);
+      if (!next.edits.length) break;
+      const extra = join(work,"additional-"+pass);
+      for (const [file,content] of next.sources) {
+        await mkdir(join(extra,file,".."),{recursive:true});
+        await writeFile(join(extra,file),content,{flag:"wx",mode:0o644});
+      }
+      const retried = await run(true,extra);
+      if (retried.node!==result.node || !retried.passed.includes("eslint")) break;
+      previous=retried;
+      sources=next.sources;
+      correction.description.additional=[...correction.description.additional ?? [],...next.edits];
+      if (!next.edits.some(item=>item.mode) || retried.reason!=="lint") break;
     }
-    const retried = await run(true,extra);
-    if (retried.node!==result.node || !retried.passed.includes("eslint")) return JSON.stringify(result);
-    correction.description.additional=edits;
-    return JSON.stringify(retried);
+    return JSON.stringify(previous);
   });
 }
 
