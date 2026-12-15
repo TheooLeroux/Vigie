@@ -31,6 +31,9 @@ export function CatalogResolution({selection}: {selection?: Selection}) {
       {preview && preview.originalDigest===lock.digest && <>
         <strong>Prévisualisation Vercel · {({ready:"protégée",blocked:"bloquée",incomplete:"à confirmer"})[preview.status]}</strong>
         <p>{preview.message}</p>
+        {preview.homepage && <p className={preview.homepage.http>=500?"maintenance-warning":undefined}>
+          <strong>Accueil · HTTP {preview.homepage.http}</strong> — {preview.homepage.message}
+        </p>}
         {!!preview.held.length && <p>Versions maintenues pour cet essai · {preview.held.join(", ")}</p>}
         {preview.plan && <p>Verrou testé · {preview.plan.lockDigest.slice(0,12)} · OSV {preview.initial} → {preview.findings}</p>}
         {preview.plan && Object.entries(preview.plan.overrides).map(([parent,pins])=>

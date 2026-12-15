@@ -12,7 +12,7 @@ import { hostedTestEnvironment, invokesPlaywright, coversTestScript } from "./ho
 import { checkPackageVersions, packageAdvisories } from "../src/lib/updates/advisories";
 import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
-import { pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
+import { catalogApp, catalogInput, pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
 import { buildSuspect, compilerBranchAfterError, generatesPrismaClient, hasMultipleTypeFailures, needsTailwind3 } from "./vercel-dependency-diagnostic";
 import { checkHostedLockSources, freshLock, npm, originalNpmProblem, selectLock, strict, verifyRecoveryAudit, verifyInstalledTree } from "./vercel-dependency-lock";
 import { improveSecurity } from "./vercel-dependency-security";
@@ -342,21 +342,52 @@ async function build(state: State) {
   if (process.env.VIGIE_EXPECTED_NPM_LOCK && process.env.VIGIE_EXPECTED_NPM_LOCK !== finalLock)
     throw new Error("Le verrou final diffère du déploiement actif.");
   console.log("VIGIE_BASE_LOCK " + digest(state.originalLock));
+  if (state.pinned?.catalog) {
+    console.log("VIGIE_NPM_MANIFEST " + digest(readFileSync("package.json","utf8")));
+    console.log("VIGIE_NPM_NODE " + process.versions.node);
+  }
   console.log("VIGIE_NPM_LOCK " + finalLock);
   console.log("VIGIE_NPM_OK");
   await collectInstalledBuildLog().catch(() => console.warn("Vigie · relevé des paquets du build incomplet."));
+}
+// Recreate the isolated runner's input outside the checkout. Never fall back
+// to a nearby lock when registry contents or the npm release have changed.
+function recreateCatalogLock(plan: HostedNpmPlan) {
+  const dir=mkdtempSync(join(tmpdir(),"vigie-catalog-"));
+  try {
+    writeFileSync(join(dir,"package.json"),catalogInput(plan));
+    npm(["install","--package-lock-only","--ignore-scripts","--strict-peer-deps","--engine-strict","--no-audit","--no-fund"],
+      dir,{NODE_ENV:"development",PATH:process.env.PATH,HOME:dir,CI:"true",npm_config_registry:"https://registry.npmjs.org"});
+    const lock=readFileSync(join(dir,"package-lock.json"),"utf8");
+    if (digest(lock)!==plan.lockDigest) throw new Error("Le verrou de prévisualisation a changé.");
+    checkHostedLockSources(JSON.parse(lock).packages);
+    return {lock};
+  } finally {
+    rmSync(dir,{recursive:true,force:true});
+  }
 }
 async function installPlan(state: State, plan: HostedNpmPlan) {
     if (plan.commit !== state.sha) throw new Error("Révision de la proposition différente.");
     const manifest = JSON.parse(state.originalManifest);
     const lockFile = state.file;
-    pinHostedManifest(manifest, plan);
-    const content = JSON.stringify(manifest, null, 2) + "\n";
-    writeFileSync("package.json", content);
-    const { winner } = selectLock(lockFile, state.originalLock, plan.versions);
+    const frozen=plan.catalog;
+    let content:string;
+    if (frozen) {
+      if (state.baseline || lockFile!=="package-lock.json" || existsSync(".npmrc") || plan.node!==process.versions.node ||
+        plan.productionId!==process.env.VIGIE_PRODUCTION_BASE || plan.allowances.length)
+        throw new Error("Environnement différent de la prévisualisation.");
+      content=catalogApp(manifest,plan);
+      if (digest(content)!==frozen.manifest) throw new Error("Manifeste différent de la prévisualisation.");
+    } else {
+      pinHostedManifest(manifest, plan);
+      content=JSON.stringify(manifest,null,2)+"\n";
+    }
+    writeFileSync("package.json", frozen ? catalogInput(plan) : content);
+    const winner = frozen ? recreateCatalogLock(plan) : selectLock(lockFile, state.originalLock, plan.versions).winner;
     if (!winner) throw new Error("La combinaison retenue ne se résout pas sur les sources Vercel.");
     if (!state.baseline && plan.lockDigest && digest(winner.lock)!==plan.lockDigest)
       throw new Error("Le verrou construit ne correspond pas au plan figé.");
+    if (frozen) writeFileSync(lockFile,winner.lock);
     const audit = spawnSync("npm", ["audit", "--package-lock-only", "--json", "--include=dev", "--include=optional", "--include=peer"], { encoding: "utf8", timeout: 180_000, maxBuffer: 16_000_000 });
     if (audit.error || audit.signal || ![0, 1].includes(audit.status ?? -1)) throw new Error("Audit npm interrompu.");
     const findings = npmAlerts(JSON.parse(audit.stdout), winner.lock);
@@ -369,7 +400,11 @@ async function installPlan(state: State, plan: HostedNpmPlan) {
     }
     if (findings.some(f => !plan.allowances.some(a => a.name === f.name && a.id === f.id && a.severity === f.severity && (f.usage === "development" || a.usage === "production"))))
       throw new Error("L’audit du verrou Vercel dépasse les alertes de la proposition.");
-    npm(["ci", "--no-audit", ...strict]);
+    npm(["ci", "--no-audit", ...strict, ...(frozen ? ["--ignore-scripts"] : [])]);
+    if (frozen) {
+      if (readFileSync("package.json","utf8")!==catalogInput(plan)) throw new Error("Installation modifiée.");
+      writeFileSync("package.json",content);
+    }
     verifyInstalledTree();
     state.candidate = { versions: plan.versions, manifestHash: digest(content), lockHash: digest(winner.lock) };
     verifyFiles(lockFile, state.candidate);
