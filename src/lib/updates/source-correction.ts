@@ -77,7 +77,7 @@ function zodEdit(program: ReturnType<typeof tree>, line: number) {
   return edits.length === 1 ? edits[0] : undefined;
 }
 
-function unusedEdit(program: ReturnType<typeof tree>, source: string, line: number) {
+function unusedEdit(program: ReturnType<typeof tree>, source: string, line: number, grouped: boolean) {
   const edits = [];
   const used = new Set<string>();
   for (const statement of program.body) {
@@ -89,11 +89,26 @@ function unusedEdit(program: ReturnType<typeof tree>, source: string, line: numb
   for (const decl of program.body) {
     if (decl.type !== "ImportDeclaration" || decl.attributes?.length || decl.assertions?.length) continue;
     const specs = decl.specifiers;
+    const candidates = specs.filter(s => s.local.loc?.start.line === line &&
+      /^[a-zA-Z_$][\w$]{0,63}$/.test(s.local.name) && s.local.name !== "React" && !used.has(s.local.name));
+    // A group is tested only if the container reproduces the ESLint warning for every symbol.
+    if (grouped && candidates.length && candidates.length <= 8 && specs.length > 1 &&
+        (candidates.length > 1 || specs[0].type === "ImportDefaultSpecifier") &&
+        !/\/[*/]/.test(source.slice(decl.start!,decl.end!))) {
+      const remaining = specs.filter(s => !candidates.includes(s));
+      const named = remaining.filter(s => s.type === "ImportSpecifier");
+      const plain = remaining.filter(s => s.type !== "ImportSpecifier");
+      const original = (s:Node) => source.slice(s.start!,s.end!);
+      const parts = plain.map(original);
+      if (named.length) parts.push("{ "+named.map(original).join(", ")+" }");
+      const replacement = parts.length ? "import "+(decl.importKind === "type" ? "type " : "")+
+        parts.join(", ")+" from "+original(decl.source)+";" : "";
+      edits.push({start:decl.start!,end:decl.end!,replacement,symbol:candidates.map(s=>s.local.name).join(", "),callLine:line,editLine:line});
+      continue;
+    }
     for (const [i,s] of specs.entries()) {
       const symbol = s.local.name;
-      if (s.local.loc?.start.line !== line || !/^[a-zA-Z_$][\w$]{0,63}$/.test(symbol) || symbol === "React") continue;
-      // Count type references, JSX names and shorthand properties too. False negatives are preferable to deleting a use.
-      if (used.has(symbol)) continue;
+      if (!candidates.includes(s)) continue;
       let start = s.start!, end = s.end!;
       const adjacent = specs[i + 1]?.type === s.type ? specs[i+1] : undefined;
       if (specs.length === 1) {
@@ -113,11 +128,30 @@ function unusedEdit(program: ReturnType<typeof tree>, source: string, line: numb
   return edits.length === 1 ? edits[0] : undefined;
 }
 
-export function correctedSource(diagnostic: Diagnostic, source: string) {
+export function explainUnmatched(diagnostic: Diagnostic, source: string) {
+  if (source.length > 256000 || source.includes("\uFFFD")) return "Taille ou encodage du fichier à vérifier.";
+  const {file,line,rule} = diagnostic;
+  try {
+    const program = tree(source,file);
+    if (rule === "zod4") return "La forme du schéma ou la version admissible de Zod reste à vérifier.";
+    for (const n of nodes(program)) {
+      if (!n.loc || n.loc.start.line > line || n.loc.end.line < line) continue;
+      if (n.type === "ImportDeclaration")
+        return "Import à examiner. La ligne ne permet pas de retirer un nom sans ambiguïté. Vérifier les références JSX et les types.";
+      if (n.type === "VariableDeclarator" && n.id.loc?.start.line === line)
+        return "ESLint vise une déclaration de variable. Vérifier ses usages et les effets de son initialisation avant de la retirer.";
+      if (n.type === "TSInterfaceDeclaration" || n.type === "TSTypeAliasDeclaration")
+        return "Déclaration TypeScript à vérifier. Examiner les références au type avant de le retirer.";
+    }
+    return "Aucun import admissible à cette ligne. Vérifier le diagnostic ESLint sur la révision active.";
+  } catch { return "Le fichier ne peut pas être analysé comme source TypeScript."; }
+}
+
+export function correctedSource(diagnostic: Diagnostic, source: string, grouped = false) {
   if (source.length > 256000 || source.includes("\uFFFD")) return;
   try {
     const program = tree(source,diagnostic.file);
-    const edit = diagnostic.rule === "zod4" ? zodEdit(program,diagnostic.line) : unusedEdit(program,source,diagnostic.line);
+    const edit = diagnostic.rule === "zod4" ? zodEdit(program,diagnostic.line) : unusedEdit(program,source,diagnostic.line,grouped);
     if (!edit) return;
     const content = source.slice(0,edit.start) + edit.replacement + source.slice(edit.end);
     tree(content,diagnostic.file);
@@ -133,7 +167,7 @@ export async function planCorrection(diagnostic: Diagnostic, commit: string, roo
       diagnostic.file.split("/").some(part => !/^[\w@()-][\w.@()-]*$/.test(part))) return;
   const path = join(root,diagnostic.file);
   if ((await stat(path)).size > 256000) return;
-  const edit = correctedSource(diagnostic, await readFile(path,"utf8"));
+  const edit = correctedSource(diagnostic, await readFile(path,"utf8"), true);
   if (!edit) return;
   const description: SourceCorrection = {...diagnostic, line:edit.editLine, commit, symbol:edit.symbol, status:"incomplete"};
   const changes: string[] = [];

@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, mkdir, readFile, writeFile, rm, copyFile } from "node:fs/promises";
+import { stat, chmod, mkdtemp, mkdir, readFile, writeFile, rm, copyFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { valid, gt, satisfies, major } from "semver";
@@ -10,7 +10,7 @@ import { PeerResolutionError, runCommand } from "./process";
 import { readRailwayInstance } from "./providers";
 import { inspectHost, prepareRailpack } from "./trial-host";
 import { repairReasons } from "./project-repair";
-import { correctionDiagnostic, planCorrection, type CorrectionTrial } from "./source-correction";
+import { correctionDiagnostic, explainUnmatched, planCorrection, type CorrectionTrial } from "./source-correction";
 import type { UpdateResult, UpdateTarget } from "./types";
 
 export type Trial = NonNullable<NonNullable<UpdateResult["review"]>["trials"]>[number];
@@ -26,13 +26,14 @@ export function directOffers(service: string, updates: readonly string[], versio
     return [match[1]+" · "+match[2]+" → "+match[3]];
   });
 }
-const steps = z.enum(["syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
+const steps = z.enum(["tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
 const report = z.object({ matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
-  reason: z.enum(["network","environment","timeout","module","hosting","typescript","exit"]).optional() });
-const reasons = { network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
+  reason: z.enum(["fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
+const reasons = { fonts:"polices indisponibles ou configuration next/font à vérifier", "no-tests":"aucun test détecté",
+  lint:"autres diagnostics ESLint à traiter", network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
   timeout:"délai dépassé", module:"module introuvable", hosting:"paramètres de l’hébergeur requis",
   typescript:"erreur TypeScript", exit:"commande en échec" };
-const labels = { git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
+const labels = { eslint:"contrôle des imports ESLint", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
   build:"compilation", "build:vercel":"build:vercel", "vercel-build":"vercel-build", typecheck:"types", "type-check":"types" };
 
 export function trialReport(scope: string, raw: string, expected: string, engine?: unknown): Trial {
@@ -170,17 +171,20 @@ export async function compareCorrection(correction: CorrectionTrial, node: strin
   const change = correction.description;
   const before = report.parse(JSON.parse(await execute(false)));
   const prior = trialReport("Avant correction",JSON.stringify(before),node,engine);
-  if (!before.matched || !before.step || !["typecheck","type-check","build"].includes(before.step)) {
+  if (!before.matched || !before.step || !["tsc","eslint","typecheck","type-check","build"].includes(before.step)) {
     change.status = "unconfirmed";
     return [prior, {scope:"Correction",status:"incomplete",message:"L’erreur ciblée n’a pas été reproduite. Aucun changement testé."}];
   }
   const reproduced: Trial = {scope:"Avant correction",status:"blocked",message:"Erreur reproduite sur le fichier et la ligne signalés."};
   const after = report.parse(JSON.parse(await execute(true)));
   const result = trialReport("Après correction",JSON.stringify(after),node,engine);
-  if (result.status === "passed" && (!after.passed.includes("build") || after.node !== before.node || after.matched)) {
+  const focused = before.step === "tsc" || before.step === "eslint";
+  const comparable = after.node === before.node && !after.matched && (!focused || after.passed.includes(before.step));
+  if (result.status === "passed" && (!after.passed.includes("build") || !comparable)) {
     return [reproduced,{scope:result.scope,status:"incomplete",message:"Compilation comparable non confirmée."}];
   }
-  change.status = result.status === "passed" ? "compiled" : result.status;
+  change.status = result.status === "passed" ? "compiled" :
+    comparable && focused ? (before.step === "tsc" ? "typechecked" : "linted") : result.status;
   return [reproduced,result];
 }
 
@@ -323,8 +327,13 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         return [...trials,unavailable("Correction à vérifier manuellement. Un verrou npm et une commande de compilation sont requis.")];
       stage = "Préparation de la correction";
       const correction = await planCorrection(diagnostic,commit,root,files,artifacts,manifest,node);
-      if (!correction)
-        return [...trials,unavailable("Correction non déterminée. Vérifier la ligne, les usages et les versions admissibles du projet.")];
+      if (!correction) {
+        const path = join(root,diagnostic.file);
+        const reason = !files.includes(diagnostic.file) ? "Fichier absent de la révision déployée." :
+          (await stat(path)).size > 256000 ? "Fichier trop volumineux pour une correction automatique." :
+          explainUnmatched(diagnostic,await readFile(path,"utf8"));
+        return [...trials,unavailable(reason)];
+      }
       review.correction = correction.description;
       trials.push(await attempt(correction.changes,correction));
       return trials;

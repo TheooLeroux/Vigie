@@ -86,7 +86,7 @@ export type SourceCorrection = {
   rule: "zod4" | "unused-import";
   symbol: string;
   zod?: { before: string; after: string };
-  status: "incomplete" | "unconfirmed" | "blocked" | "compiled";
+  status: "incomplete" | "unconfirmed" | "blocked" | "typechecked" | "linted" | "compiled";
 };
 
 export type UpdateResult = {
