@@ -328,6 +328,25 @@ test("Un effet conserve la portée du composant et ne référence pas une foncti
   assert.equal(edit('const steps=[call()]; useEffect(()=>{show(steps);}, []); return steps;',"steps")?.mode,undefined);
 });
 
+test("Le contrôle Zod vérifie les valeurs statiques, le refus et le message sans appeler le code applicatif",()=>{
+  const {schemaCheck}=createRequire(import.meta.url)("../scripts/isolated-behavior.cjs");
+  const directory=mkdtempSync(join(tmpdir(),"vigie-zod-"));
+  const file=join(directory,"form.tsx");
+  const check=(field:string,options='error:()=>({message:"Choisir"})')=>{
+    writeFileSync(file,'const choices=["a","b"] as const;\nconst field=z.'+field+'{'+options+'});');
+    return schemaCheck({file,line:2});
+  };
+  try {
+    for (const field of ["literal(true,","literal(false,","literal(42,","literal('a',","enum(choices,","string("])
+      assert.equal(check(field),true,field);
+    assert.equal(check('enum(["a","b"],'),true);
+    assert.equal(check("literal(readFromApp(),"),undefined);
+    assert.equal(check("enum([],"),undefined);
+    assert.equal(check("literal(true,",'error:()=>false?({message:"Choisir"}):"autre"'),undefined);
+    assert.equal(schemaCheck({file,line:1}),undefined);
+  } finally {rmSync(directory,{recursive:true,force:true});}
+});
+
 test("Les contrôles ciblés restent distincts des tests du projet et des autorisations",async()=>{
   const trial=correction();
   const checks=[{kind:"listCheck",status:"passed"},{kind:"reactPage",status:"unknown"}];
