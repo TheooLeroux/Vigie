@@ -68,6 +68,7 @@ export type ManagedNode = { provider: "vercel"; version: string; latestLts: stri
 export type CatalogPin = { parent: string; child: string; from: string; to: string };
 export type CatalogLockReport = {
   partial?: { avoided: string[]; pins: CatalogPin[]; held: string[]; attempts: number;
+      preview?: import("./catalog-preview").CatalogPreview;
     trials?: {scope:string;status:"passed"|"blocked"|"incomplete";message:string}[] };
   manager: "npm" | "pnpm";
   status: "resolved" | "review" | "blocked" | "incomplete" | "regression";

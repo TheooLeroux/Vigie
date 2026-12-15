@@ -44,6 +44,24 @@ function graph(lock:Lock):Graph {
   return {edges,roots};
 }
 
+// A newly resolved parent can invalidate an exact selector. Rebind only if the
+// old parent is entirely absent and the exact affected child is still present.
+export function movedSelectors(lock:Lock,pins:CatalogPin[]){
+  if(!lock.npmLock || !pins.length)return;
+  const {edges}=graph(lock);
+  const updated:CatalogPin[]=[];
+  for(const pin of pins){
+    const split=pin.parent.lastIndexOf("@"),name=pin.parent.slice(0,split),from=pin.parent.slice(split+1);
+    const matches=lock.packages.filter(p=>p.name===name);
+    if(matches.length!==1 || !gt(matches[0].version,from) || major(matches[0].version)!==major(from))return;
+    const parent=name+"@"+matches[0].version;
+    const children=edges.filter(e=>e.parent===parent && e.child===pin.child);
+    if(!children.length || children.some(e=>e.version!==pin.from))return;
+    updated.push({...pin,parent});
+  }
+  return updated;
+}
+
 export function verifyPins(original:Lock, candidate:Lock, pins:CatalogPin[]) {
   const before=graph(original), after=graph(candidate);
   for (const {parent,child,from,to} of pins) {

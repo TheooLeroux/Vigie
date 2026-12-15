@@ -14,6 +14,7 @@ export function CatalogResolution({selection}: {selection?: Selection}) {
   const lock = selection?.lock;
   if (!lock || !selection) return null;
   const different = lock.requested.some(c=>!selection.changes.includes(c));
+  const preview=lock.partial?.preview;
   return <details>
     <summary>Résolution stricte {lock.manager} · {lock.attempts} {lock.attempts === 1 ? "essai" : "essais"}</summary>
     <p>Simulation à partir de {selection.examined} dépendances directes. {lock.partial?.trials ?
@@ -27,6 +28,19 @@ export function CatalogResolution({selection}: {selection?: Selection}) {
         <ul>{lock.partial.pins.map(p=><li key={p.parent+">"+p.child}>{p.parent} → {p.child} · {p.from} → {p.to}</li>)}</ul>
       </>}
       <p>Signalements évités · {lock.partial.avoided.join(", ")}</p>
+      {preview && preview.originalDigest===lock.digest && <>
+        <strong>Prévisualisation Vercel · {({ready:"protégée",blocked:"bloquée",incomplete:"à confirmer"})[preview.status]}</strong>
+        <p>{preview.message}</p>
+        {!!preview.held.length && <p>Versions maintenues pour cet essai · {preview.held.join(", ")}</p>}
+        {preview.plan && <p>Verrou testé · {preview.plan.lockDigest.slice(0,12)} · OSV {preview.initial} → {preview.findings}</p>}
+        {preview.plan && Object.entries(preview.plan.overrides).map(([parent,pins])=>
+          <p key={parent}>Règles testées pour {parent} · {Object.entries(pins).map(([n,v])=>n+" "+v).join(", ")}</p>)}
+        {preview.status==="ready" && preview.url && /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(preview.url) &&
+          <a href={preview.url} target="_blank" rel="noopener noreferrer">Ouvrir la prévisualisation protégée</a>}
+        {preview.trials && <details><summary>Contrôles du candidat</summary>
+          <ul>{preview.trials.map((t,i)=><li key={i}>{t.scope} — {t.message}</li>)}</ul>
+        </details>}
+      </>}
       {!!lock.partial.trials?.length && <>
         <strong>Essais isolés · publication suspendue</strong>
         <ul>{lock.partial.trials.map((t,i)=><li key={i}>

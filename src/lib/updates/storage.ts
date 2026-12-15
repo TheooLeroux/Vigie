@@ -1,7 +1,7 @@
 import { database } from "../db";
 import { openConnectorSecret, sealConnectorSecret } from "../connector-secrets";
 import { isPostgres } from "../storage";
-import type { SourceSettings, UpdateRun } from "./types";
+import type { CatalogLockReport, SourceSettings, UpdateRun } from "./types";
 import { railpackImageReport, type RailpackImageIdentity } from "./railpack-image-report";
 
 export async function updateStorage() {
@@ -49,6 +49,17 @@ export async function readUpdateHistory(projectIds: string[]) {
     const projectHistory = history.get(row.project_id)!;
     if (row.assessment) projectHistory.assessment = run;
     else projectHistory.runs.push(run);
+  }
+  const keys=new Map<string,NonNullable<CatalogLockReport["partial"]>>();
+  for(const {assessment} of history.values())for(const item of assessment?.results??[]){
+    const partial=item.catalogSelection?.lock?.partial;
+    const target=assessment?.targets.find(t=>t.id===item.targetId);
+    if(partial && target?.provider==="vercel")keys.set("vigie:catalog-preview:"+assessment!.id+":"+target.remoteId,partial);
+  }
+  if(keys.size){
+    const {readCatalogReports}=await import("../hosting-storage");
+    const reports=await readCatalogReports<import("./catalog-preview").CatalogPreview>(keys.keys(),new Date().toISOString());
+    for(const [key,preview] of reports)keys.get(key)!.preview=preview;
   }
   return history;
 }
