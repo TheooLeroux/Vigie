@@ -95,6 +95,7 @@ export async function assessCatalog(result: UpdateResult, versions: Record<strin
         residual:(selected ?? report).proposedAlerts.length, lock };
       if (selected) result.warnings.push(...selected.warnings);
       const summary = lock.status==="blocked" ? "Conflit de dépendances. Aucune combinaison retenue." :
+        lock.status==="regression" ? `Combinaison écartée. ${lock.added} nouveau(x) signalement(s) OSV dans le verrou simulé.` :
         lock.status==="incomplete" ? "Contrôle incomplet. Aucune combinaison retenue." :
         `Verrou reconstitué pour ${lock.packages} versions. ${lock.findings} signalement(s) OSV.`+
           (lock.status==="review" ? " Examen manuel requis." : " Tests du projet encore nécessaires.");
