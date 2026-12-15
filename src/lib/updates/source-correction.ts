@@ -218,7 +218,42 @@ export function correctedSource(diagnostic: Diagnostic, source: string, grouped 
   } catch { return; }
 }
 
-export type LintIssue = {file:string;line:number;rule:string;name?:string};
+export type LintIssue = {file:string;line:number;rule:string;name?:string;
+  suggestion?:{start:number;end:number;deps:string[]}};
+
+// Independently check the exact range against the source before applying
+// an ESLint suggestion. No deletion, executable expression or suppression.
+export function hookEdit(source:string, issue:LintIssue) {
+  const fix=issue.suggestion;
+  if (!fix || issue.rule!=="react-hooks/exhaustive-deps" || source.length>256000 ||
+      fix.deps.length>15 || new Set(fix.deps).size!==fix.deps.length ||
+      !fix.deps.every(d=>/^[a-zA-Z_$][\w$]{0,62}(?:\.[a-zA-Z_$][\w$]{0,62}){0,3}$/.test(d))) return;
+  try {
+    const program=tree(source,issue.file);
+    for (const n of nodes(program)) {
+      if (n.type!=="CallExpression" || n.arguments.length!==2) continue;
+      const hook=source.slice(n.callee.start!,n.callee.end!);
+      if (!/^(React\.)?use(Effect|LayoutEffect|Memo|Callback)$/.test(hook)) continue;
+      const [fn,arr]=n.arguments;
+      if ((fn.type!=="ArrowFunctionExpression" && fn.type!=="FunctionExpression") ||
+          arr.type!=="ArrayExpression" || arr.start!==fix.start || arr.end!==fix.end ||
+          arr.loc?.start.line!==issue.line || /\/[*/]/.test(source.slice(arr.start,arr.end))) continue;
+      const old=arr.elements.map(e=>e ? source.slice(e.start!,e.end!) : "");
+      if (old.some(dep=>!fix.deps.includes(dep))) continue;
+      const added=fix.deps.filter(dep=>!old.includes(dep));
+      if (!added.length || added.length>6) continue;
+      const refs=new Set<string>();
+      for (const part of nodes(fn)) {
+        if (part.type==="Identifier" || part.type==="MemberExpression")
+          refs.add(source.slice(part.start!,part.end!));
+      }
+      if (!added.every(dep=>refs.has(dep))) continue;
+      const content=source.slice(0,fix.start)+"["+fix.deps.join(", ")+"]"+source.slice(fix.end);
+      tree(content,issue.file);
+      return {content,symbol:added.join(", "),hook};
+    }
+  } catch { /* Leave uncertain forms for manual review. */ }
+}
 
 // An optional second pass is restricted to warnings reproduced by the CI build.
 // Work backwards so earlier diagnostic line numbers still refer to the same source.
@@ -227,7 +262,9 @@ export async function additionalEdits(root:string, files:string[], trial:Correct
   const edits: NonNullable<SourceCorrection["additional"]> = [];
   const groups = new Map<string,LintIssue[]>();
   for (const issue of issues) {
-    if (!issue.name || issue.rule!=="@typescript-eslint/no-unused-vars" || !files.includes(issue.file) ||
+    const candidate=issue.name && issue.rule==="@typescript-eslint/no-unused-vars" ||
+      issue.suggestion && issue.rule==="react-hooks/exhaustive-deps";
+    if (!candidate || !files.includes(issue.file) ||
       !/^src\/(?:[\w@()-][\w.@()-]*\/){0,14}[\w@()-][\w.@()-]*\.tsx?$/.test(issue.file) ||
       issue.file.endsWith(".d.ts") || issue.file.split("/").includes("node_modules")) continue;
     const key = issue.file+":"+issue.line;
@@ -238,6 +275,12 @@ export async function additionalEdits(root:string, files:string[], trial:Correct
     const path = join(root,file);
     if ((await stat(path)).size>256000) continue;
     const source = sources.get(file) ?? (file===trial.description.file ? trial.content : await readFile(path,"utf8"));
+    const hook = group.length===1 && hookEdit(source,group[0]);
+    if (hook) {
+      sources.set(file,hook.content);
+      edits.push({file,line,symbol:hook.symbol,hook:hook.hook});
+      continue;
+    }
     const edit = correctedSource({file,line,rule:"unused-import"},source,true);
     if (!edit || !edit.symbol.split(", ").every(name=>group.some(w=>w.name===name))) continue;
     sources.set(file,edit.content);

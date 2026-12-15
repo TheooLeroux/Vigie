@@ -28,8 +28,9 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
         : <p>Retirer de l’import les noms inutilisés <code>{correction.symbol}</code>. Vérifier les effets éventuels du chargement du module.</p>}
       {correction.fonts && <p>{correction.fonts} fichiers de polices vérifiés dans la compilation hors ligne.</p>}
       {!!correction.additional?.length && <details>
-        <summary>Autres noms inutilisés retirés dans la copie ({correction.additional.length})</summary>
-        <ul>{correction.additional.map((item,i)=><li key={i}><code>{item.file}</code> · ligne {item.line} · <code>{item.symbol}</code></li>)}</ul>
+        <summary>Autres changements testés dans la copie ({correction.additional.length})</summary>
+        <ul>{correction.additional.map((item,i)=><li key={i}><code>{item.file}</code> · ligne {item.line} · {item.hook ? <>Ajouter à <code>{item.hook}</code></> : "Retirer le nom inutilisé"} <code>{item.symbol}</code></li>)}</ul>
+        {correction.additional.some(item=>item.hook) && <p>Vérifier le comportement des composants lorsque ces dépendances changent et lors du démontage.</p>}
       </details>}
       {!!correction.remaining?.length && <details open>
         <summary>Diagnostics ESLint à traiter ({correction.remaining.length})</summary>
