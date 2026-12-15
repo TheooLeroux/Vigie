@@ -143,7 +143,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         matchesDiagnostic(out,profile.probe);
       const lint = profile.probe && step==="build" && reason==="lint" ? lintLocations(out) : [];
       const files = [...new Set(lint.filter(i=>i.rule==="react-hooks/exhaustive-deps").map(i=>i.file))];
-      if (profile.corrected && !profile.additional && files.length && files.length<=8 &&
+      if (profile.corrected && files.length && files.length<=8 &&
           existsSync(join(cwd,"node_modules/eslint/bin/eslint.js"))) {
         const scan=spawn("node",["node_modules/eslint/bin/eslint.js","--format","json","--",...files],
           {cwd,env,encoding:"utf8",timeout:90000,maxBuffer:4000000});

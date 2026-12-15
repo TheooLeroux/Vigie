@@ -29,7 +29,10 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
       {correction.fonts && <p>{correction.fonts} fichiers de polices vérifiés dans la compilation hors ligne.</p>}
       {!!correction.additional?.length && <details>
         <summary>Autres changements testés dans la copie ({correction.additional.length})</summary>
-        <ul>{correction.additional.map((item,i)=><li key={i}><code>{item.file}</code> · ligne {item.line} · {item.hook ? <>Ajouter à <code>{item.hook}</code></> : "Retirer le nom inutilisé"} <code>{item.symbol}</code></li>)}</ul>
+        <ul>{correction.additional.map((item,i)=><li key={i}><code>{item.file}</code> · ligne {item.line} · {item.mode==="inside"
+          ? <>Déplacer <code>{item.symbol}</code> dans <code>{item.hook}</code></>
+          : item.hook ? <>{item.mode && <>Stabiliser avec <code>{item.mode}</code> puis ajouter </>}<code>{item.symbol}</code> aux dépendances de <code>{item.hook}</code></>
+          : <>Retirer le nom inutilisé <code>{item.symbol}</code></>}</li>)}</ul>
         {correction.additional.some(item=>item.hook) && <p>Vérifier le comportement des composants lorsque ces dépendances changent et lors du démontage.</p>}
       </details>}
       {!!correction.remaining?.length && <details open>

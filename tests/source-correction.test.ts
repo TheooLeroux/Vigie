@@ -301,6 +301,33 @@ test("Une suggestion React doit viser la liste exacte, sans retirer une dépenda
   } finally {rmSync(base,{recursive:true,force:true});}
 });
 
+test("Un effet conserve la portée du composant et ne référence pas une fonction déclarée plus bas",()=>{
+  const header='import React, {useEffect} from "react";\n';
+  const edit=(body:string,name:string)=>{
+    const source=header+"function Demo(){"+body+"}";
+    const start=source.indexOf(", [])")+2;
+    return hookEdit(source,{file:"src/component.tsx",line:2,rule:"react-hooks/exhaustive-deps",
+      suggestion:{start,end:start+2,deps:[name]}});
+  };
+  const helper="const loadSession = async () => {await load();};";
+  const effect="useEffect(()=>{loadSession();}, []);";
+  for (const body of [helper+effect,effect+helper]) {
+    const result=edit(body,"loadSession");
+    assert.equal(result?.mode,"inside");
+    assert.ok(result?.content.includes("useEffect(()=>{\n"+helper+"\nloadSession();}, [])"));
+    assert.equal(result?.content.split(helper).length,2);
+  }
+  const callback=edit(effect+helper+"return loadSession;","loadSession");
+  assert.equal(callback?.mode,"useCallback");
+  assert.ok(callback!.content.indexOf("const loadSession")<callback!.content.indexOf("useEffect("));
+  assert.match(callback!.content,/useCallback\(async \(\) => .*?, \[\]\)/);
+  assert.match(callback!.content,/}, \[loadSession\]\)/);
+  const steps=edit('const steps=["a","b"]; useEffect(()=>{show(steps);}, []); return steps;',"steps");
+  assert.equal(steps?.mode,"useMemo");
+  assert.match(steps!.content,/useMemo\(\(\) => \["a","b"\], \[\]\)/);
+  assert.equal(edit('const steps=[call()]; useEffect(()=>{show(steps);}, []); return steps;',"steps")?.mode,undefined);
+});
+
 test("Une erreur différente, des tests seuls ou une compilation en échec ne valident rien",async()=>{
   const fixed = correction();
   await compareCorrection(fixed,"24",undefined,async after=>{
