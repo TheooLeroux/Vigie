@@ -1,4 +1,7 @@
 import { incidentReport, incidentEvidence, assessmentCounts } from "./incident-history";
+import { readAutomaticControlSchedules } from "./automatic-control-storage";
+import { incidentWatch } from "./incident-watch";
+import { assessmentInterval } from "./updates/assessment";
 import { recoverLegacyIncidents } from "./incident-receipts";
 import { ApiError } from "./http";
 import { z } from "zod";
@@ -15,7 +18,7 @@ const filtersSchema = z.object({
   since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   page: z.coerce.number().int().min(0).max(40_000).default(0),
   view: z.enum(activityViews).optional(),
-  incidentState: z.enum(["open", "unverified", "recovered", "delayed"]).optional(),
+  incidentState: z.enum(["open", "unverified", "recovered", "delayed", "blocked", "partial", "checked", "unknown", "relapsed"]).optional(),
 });
 const pageSize = 25;
 const actionCode = "json_extract(data,'$.action')";
@@ -173,19 +176,28 @@ export async function activityPage(raw: unknown, workspace: Workspace) {
       AND json_extract(data,'$.createdAt')>=? ${filters.projectId ? "AND project_id=?" : ""}`).all(
         new Date(Date.parse(seenAt) - 30 * 86_400_000).toISOString(), ...(filters.projectId ? [filters.projectId] : []),
       ) as {created_at:string}[] : undefined;
-    const { groups, periods } = incidentReport(rows, runs, Date.parse(seenAt), deferrals?.map(row => row.created_at));
+    const now = Date.parse(seenAt);
+    const targets = runs.filter(r => r.purpose === "assessment" && now - Date.parse(r.updatedAt) < assessmentInterval).flatMap(r => r.targets);
+    const controls = await readAutomaticControlSchedules([...new Set(targets)]);
+    const watch = showPeriods ? await incidentWatch(runs, controls, now, filters.projectId) : undefined;
+    const { groups, periods } = incidentReport(rows, runs, now, deferrals?.map(row => row.created_at), controls);
     const selected = !filters.incidentState ? groups : groups.filter(({ incident }) =>
-      filters.incidentState === "delayed" ? incident?.delayed : incident?.state === filters.incidentState);
+      filters.incidentState === "delayed" ? incident?.delayed :
+      filters.incidentState === "relapsed" ? !!incident?.relapses :
+      incident?.state === filters.incidentState || incident?.followUp?.status === filters.incidentState);
     const total = selected.length;
     const page = Math.min(filters.page, Math.max(0, Math.ceil(total / pageSize) - 1));
     const counts = { recovered: 0, open: 0, unverified: 0, delayed: 0 };
+    const followUps = { blocked: 0, partial: 0, checked: 0, unknown: 0, relapsed: 0 };
     for (const { incident } of groups) {
+      if (incident?.followUp) followUps[incident.followUp.status]++;
+      if (incident?.relapses) followUps.relapsed++;
       counts[incident!.state]++;
       if (incident!.delayed) counts.delayed++;
     }
     const assessments = workspace === "live" && !filters.query && !filters.kind && !filters.incidentState
       ? assessmentCounts(runs, filters.since ? args.at(-1) : undefined) : undefined;
-    return { items: selected.slice(page * pageSize, (page + 1) * pageSize), total, page, pageSize, seenAt, counts, assessments, periods };
+    return { items: selected.slice(page * pageSize, (page + 1) * pageSize), total, page, pageSize, seenAt, counts, assessments, periods, followUps, watch };
   }
   const entryKey = filters.view === "focus" ? incidentEntryKey() : filters.view === "complete" ? collectionKey : null;
   const db = database();

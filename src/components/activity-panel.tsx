@@ -1,6 +1,8 @@
 "use client";
 
 import type { AssessmentCounts, IncidentPeriod } from "@/lib/incident-history";
+import { FollowUpFilters, IncidentPeriods, WatchList, type FollowUps } from "./incident-monitoring";
+import type { IncidentWatch } from "@/lib/incident-watch";
 import type { Activity } from "@/lib/types";
 import {
   Activity as ActivityIcon,
@@ -81,48 +83,26 @@ function IncidentDetails({ item }: { item: Activity }) {
   const duration = elapsed >= 60 ? Math.floor(elapsed / 60) + " h " + String(elapsed % 60).padStart(2, "0") : elapsed + " min";
   return <div className="incident-info">
     <div><strong data-state={info.state}>{info.recoveredRead ? "Lecture rétablie" : incidentLabels[info.state]}</strong>
-      <span>{info.origin}</span>
+      <span>{info.area && info.area !== "À préciser" && info.area + " · "}{info.origin}</span>
+      {!!info.relapses && <span className="incident-delay">{info.relapses === 1 ? "1 récidive" : info.relapses + " récidives"}</span>}
       {info.count > 1 && <span>{info.count} occurrences depuis le {formatDate(info.firstAt)}</span>}
       {item.focusClearedAt && <span>Acquitté</span>}
       {info.delayed && <span className="incident-delay">Sans reprise depuis plus d’une heure</span>}
     </div>
+    {info.followUp && <p className="incident-recent">
+      <strong>{({blocked:"Blocage constaté", partial:"Contrôle partiel", checked:"Contrôle réussi", unknown:"Bilan à actualiser"})[info.followUp.status]}</strong>
+      {info.followUp.at && " · " + formatDate(info.followUp.at)}{" "}
+      {info.followUp.note || (info.followUp.status === "unknown" ? "Aucun bilan récent exploitable pour les services concernés."
+        : info.followUp.status === "partial" ? "La vérification reste incomplète." : "Les services concernés ont passé le contrôle. La reprise de l’opération reste à confirmer.")}
+    </p>}
     {info.recoveredAt
       ? <p>Reprise le {formatDate(info.recoveredAt)} · {duration} après le dernier échec.
+        {info.recoveredWithWarnings && " Le bilan a abouti avec des réserves. Aucune installation confirmée."}
         {info.verifiedPublication && " Publication Vercel vérifiée sur le même service."}
         {info.recoveredRead && ` ${info.recoveredRead === "vercel" ? "Inventaire Vercel vérifié" : "Catalogue Tailscale consulté"}. Ce contrôle ne confirme aucune installation.`}</p>
-      : <p>{info.advice}</p>}
+      : !info.followUp || info.followUp.status === "unknown" ? <p>{info.advice}</p>
+      : <details><summary>Conseil lié à l’échec initial</summary><p>{info.advice}</p></details>}
   </div>;
-}
-
-function IncidentPeriods({ periods }: { periods: IncidentPeriod[] }) {
-  const duration = (minutes: number | null) => {
-    if (minutes === null) return "—";
-    if (minutes < 1) return "< 1 min";
-    if (minutes < 60) return minutes + " min";
-    return Math.floor(minutes / 60) + " h " + String(minutes % 60).padStart(2, "0");
-  };
-  return <details>
-    <summary>Récidives et délais sur 7 et 30 jours</summary>
-    <table className="incident-periods" aria-label="Suivi des incidents par période">
-      <thead><tr><th scope="col">Indicateur</th>
-        {periods.map(p => <th scope="col" key={p.days}>{p.days} jours</th>)}</tr></thead>
-      <tbody>
-        <tr><th scope="row">Groupes avec plusieurs échecs</th>
-          {periods.map(p => <td key={p.days}>{p.groups ? p.repeated + "/" + p.groups : "—"}</td>)}</tr>
-        <tr><th scope="row">Récidives après reprise</th>
-          {periods.map(p => <td key={p.days}>{p.recovered ? <>{Math.round(100 * p.relapsed / p.recovered)} % <small>({p.relapsed}/{p.recovered})</small></> : "—"}</td>)}</tr>
-        <tr><th scope="row">Délai moyen de reprise</th>
-          {periods.map(p => <td key={p.days}>{duration(p.meanMinutes)}</td>)}</tr>
-        <tr><th scope="row">Reprises confirmées</th>
-          {periods.map(p => <td key={p.days}>{p.recoveries}</td>)}</tr>
-        <tr><th scope="row">Bilans automatiques évités</th>
-          {periods.map(p => <td key={p.days}>{p.deferred}</td>)}</tr>
-      </tbody>
-    </table>
-    <p>Parmi les groupes rétablis au moins une fois, la récidive mesure la part qui a connu un nouvel échec.
-      Le délai part du dernier échec avant chaque reprise.</p>
-    <p>Seuls les échecs conservés dans la période sont pris en compte. Les reports sont comptés depuis l’activation du suivi, une fois par projet et par jour.</p>
-  </details>;
 }
 
 function ActivityEvent({ item, onProject }: { item: Activity; onProject: (id: string) => void }) {
@@ -250,7 +230,7 @@ export function ActivityPanel({
   if (since) params.set("since", since);
   const queryKey = params.toString();
   const [result, setResult] = useState<{ key: string; items: Activity[]; total: number; page: number; seenAt: string;
-    counts?: { open: number; recovered: number; unverified: number; delayed: number }; assessments?: AssessmentCounts; periods?: IncidentPeriod[] } | null>(null);
+    counts?: { open: number; recovered: number; unverified: number; delayed: number }; assessments?: AssessmentCounts; periods?: IncidentPeriod[]; followUps?: FollowUps; watch?: IncidentWatch } | null>(null);
   const remote = result?.key === queryKey ? result : null;
   const [loading, setLoading] = useState(!!request), [error, setError] = useState(""), [attempt, setAttempt] = useState(0);
   const { subscribe } = useProjectRealtime();
@@ -258,6 +238,19 @@ export function ActivityPanel({
     const selectedProject = projectId || project;
     if (change.activity || (selectedProject ? change.activityProjects.includes(selectedProject) : change.activityProjects.length > 0)) setAttempt(value => value + 1);
   }), [subscribe, projectId, project]);
+  // No event is emitted when a heartbeat stops or an observation expires.
+  useEffect(() => {
+    if (!request || view !== "incidents") return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") setAttempt(value => value + 1);
+    };
+    const timer = setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [request, view]);
   useEffect(() => {
     if (!request) return;
     const controller = new AbortController();
@@ -426,6 +419,11 @@ export function ActivityPanel({
             </button>)}
         </div>
         <p>Les erreurs identiques sont regroupées par projet et par service identifié. Une alerte acquittée reste visible ici.</p>
+        {remote.followUps && <>
+          <p>Dernier bilan des services à vérifier. Les récidives incluent aussi les incidents rétablis.</p>
+          <FollowUpFilters counts={remote.followUps} selected={incidentState} select={value => { setIncidentState(value); setPage(0); }} />
+        </>}
+        {remote.watch && <WatchList watch={remote.watch} onProject={onProject} />}
         {remote.periods && <IncidentPeriods periods={remote.periods} />}
         {remote.assessments && <details>
           <summary>Bilans de maintenance · {countFormat.format(Object.values(remote.assessments).reduce((a,b) => a+b, 0))} tentatives</summary>

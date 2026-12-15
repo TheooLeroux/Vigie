@@ -27,7 +27,7 @@ import { railpackImageIdentity } from "./railpack-image-report";
 import { projectRailpackReports } from "./railpack-image-control";
 import { assessmentHasNoTarget, noAssessmentTargetMessage, failedWordPressInspections } from "./assessment";
 import type { ProjectObservationDetail } from "../types";
-import { changedBlockedSource, deferRepeatedAssessment, assessmentInputsChanged } from "./assessment-retry";
+import { catalogRevision, changedBlockedSource, deferRepeatedAssessment, assessmentInputsChanged } from "./assessment-retry";
 import { reviewKind } from "./review-eligibility";
 
 function eligibleForAssessment(detail: ProjectObservationDetail, targets: UpdateState["targets"]) {
@@ -138,13 +138,13 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
   await refreshProjectHosting(input.projectId);
   const { targets: all, detail } = await projectTargetSnapshot(input.projectId);
   const vercelIds = all.filter(t => t.provider === "vercel").map(t => t.id);
-  if (vercelIds.length) {
-    const [saved, controls] = await Promise.all([savedPreviews([input.projectId]), readAutomaticControls(vercelIds)]);
-    applySourceBlocks(all, detail.vercel, saved, [...controls.values()]);
-  }
+  const [controls, saved] = await Promise.all([
+    readAutomaticControls(options.assessment ? all.map(t => t.id) : vercelIds),
+    vercelIds.length ? savedPreviews([input.projectId]) : [],
+  ]);
+  if (vercelIds.length) applySourceBlocks(all, detail.vercel, saved, [...controls.values()]);
   const standard = options.assessment ? eligibleForAssessment(detail, all) : all.filter(allowsAutomaticMaintenance);
-  const controls = options.assessment ? await readAutomaticControls(all.filter(t => !standard.includes(t)).map(t => t.id)) : undefined;
-  const reviews = controls ? all.filter(t => !standard.includes(t) && reviewKind(t, detail, controls.get(t.id))) : [];
+  const reviews = options.assessment ? all.filter(t => !standard.includes(t) && reviewKind(t, detail, controls.get(t.id))) : [];
   const eligible = [...standard, ...reviews];
   const targets = input.targetIds ? input.targetIds.map(id => {
     const target = all.find(target => target.id === id);
@@ -171,6 +171,11 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
         const source = controlSource(target, detail);
         return source ? [[target.id, source.identity]] : [];
       }));
+      const catalogs = targets.flatMap(target => {
+        const revision = catalogRevision(controls.get(target.id), candidate.assessmentSources?.[target.id], Date.parse(now));
+        return revision ? [[target.id, revision]] : [];
+      });
+      if (catalogs.length) candidate.assessmentCatalogs = Object.fromEntries(catalogs);
     } else {
       candidate.stage = "completed";
       candidate.message = noAssessmentTargetMessage;

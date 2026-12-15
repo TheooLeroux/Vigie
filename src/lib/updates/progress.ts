@@ -1,5 +1,7 @@
 import { activeUpdateStages, type UpdateRun, type UpdateStage } from "./types";
 
+export const assessmentSilenceTimeout = 2 * 60 * 60_000;
+
 function evidence(run: UpdateRun) {
   return JSON.stringify([run.stage, run.message, run.results.map(result => [result.targetId, result.stage, result.message, result.commit, result.deploymentId, result.warnings.length, (result.checks || []).map(check => [check.tool, check.phase, check.checkedAt, check.status, check.findings.length])])]);
 }
@@ -17,7 +19,7 @@ export function createUpdateProgressTracker(run: UpdateRun) {
   };
 }
 
-export function updateProgressStatus(run: UpdateRun, now = Date.now()) {
+export function updateProgressStatus(run: Pick<UpdateRun, "stage" | "updatedAt" | "lastProgressAt">, now = Date.now()) {
   const active = activeUpdateStages.includes(run.stage);
   const age = now - Date.parse(run.lastProgressAt || "");
   return {

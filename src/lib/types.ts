@@ -231,10 +231,14 @@ export type Activity = {
   targetId?: string;
   incident?: {
     origin: string;
+    area?: "Vigie" | "Projet" | "Hébergement" | "Service tiers" | "À préciser";
+    followUp?: { status: "blocked" | "partial" | "checked" | "unknown"; at?: string; note?: string };
+    relapses?: number;
     state: "open" | "recovered" | "unverified";
     count: number;
     firstAt: string;
     recoveredAt?: string;
+    recoveredWithWarnings?: boolean;
     verifiedPublication?: boolean;
     recoveredRead?: "vercel" | "tailscale";
     delayed: boolean;

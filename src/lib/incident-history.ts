@@ -1,13 +1,15 @@
+import { investigationArea, latestAssessment } from "./incident-followup";
+import type { AutomaticControlSchedule } from "./automatic-control-state";
 import { activityOutcome } from "./activity-model";
 import { readActivity } from "./db";
 import { isPostgres } from "./storage";
 import type { Activity, Workspace } from "./types";
 import { updateStorage } from "./updates/storage";
 
-type Evidence = {
+export type Evidence = {
   projectId: string; createdAt: string; updatedAt: string; purpose?: string; stage: string;
-  message?: string; targets: string[];
-  results: { id: string; stage: string; limited: boolean; blocked: boolean; preliminary: boolean; published: boolean; checkpoint?: "vercel" | "tailscale" }[];
+  message?: string; targets: string[]; sources?: Record<string, string>; replacement?: boolean;
+  results: { id: string; stage: string; reason?: string; assessed?: boolean; restricted?: boolean; limited: boolean; blocked: boolean; preliminary: boolean; published: boolean; checkpoint?: "vercel" | "tailscale" }[];
 };
 export type AssessmentCounts = Record<"complete" | "limited" | "blocked" | "empty" | "failed", number>;
 
@@ -46,6 +48,9 @@ export async function incidentEvidence(workspace: Workspace, projectId?: string)
   const projection = isPostgres() ? `jsonb_build_object(
     'targets', (SELECT jsonb_agg(t->>'id' ORDER BY ord) FROM jsonb_array_elements(d->'targets') WITH ORDINALITY AS targets(t,ord)),
     'results', (SELECT jsonb_agg(jsonb_build_object('id',r->>'targetId','stage',r->>'stage',
+      'assessed',r->>'assessment' IS NOT NULL, 'restricted',r->'assessment'->>'limitation' IS NOT NULL,
+      'reason',CASE WHEN r->>'stage'='failed' OR coalesce(r->'review'->>'blocker','') <> ''
+        THEN left(coalesce(nullif(r->'review'->>'blocker',''),r->>'message'),400) END,
       'blocked',coalesce(r->'review'->>'blocker','') <> '',
       'preliminary',r->>'preflightOnly'='true' OR r->>'review' IS NOT NULL OR r->'catalogSelection'->>'simulated'='true',
       'limited',r->'assessment'->>'limitation' IS NOT NULL OR coalesce(r->'warnings','[]'::jsonb) <> '[]'::jsonb,
@@ -54,6 +59,9 @@ export async function incidentEvidence(workspace: Workspace, projectId?: string)
   )::text` : `json_object(
     'targets',json((SELECT json_group_array(json_extract(t.value,'$.id')) FROM json_each(d,'$.targets') t)),
     'results',json((SELECT json_group_array(json_object('id',json_extract(r.value,'$.targetId'),'stage',json_extract(r.value,'$.stage'),
+      'assessed',json_extract(r.value,'$.assessment') IS NOT NULL, 'restricted',json_extract(r.value,'$.assessment.limitation') IS NOT NULL,
+      'reason',CASE WHEN json_extract(r.value,'$.stage')='failed' OR coalesce(json_extract(r.value,'$.review.blocker'),'') <> ''
+        THEN substr(coalesce(nullif(json_extract(r.value,'$.review.blocker'),''),json_extract(r.value,'$.message')),1,400) END,
       'blocked',coalesce(json_extract(r.value,'$.review.blocker'),'') <> '',
       'preliminary',json_extract(r.value,'$.preflightOnly') OR json_extract(r.value,'$.review') IS NOT NULL
         OR json_extract(r.value,'$.catalogSelection.simulated'),
@@ -67,10 +75,12 @@ export async function incidentEvidence(workspace: Workspace, projectId?: string)
   ) SELECT project_id AS "projectId",stage,json_extract(d,'$.purpose') AS purpose,
     json_extract(d,'$.createdAt') AS "createdAt",json_extract(d,'$.updatedAt') AS "updatedAt",
     CASE WHEN stage <> 'completed' THEN json_extract(d,'$.message') END AS message,
-    ${projection} AS proof FROM runs ORDER BY "createdAt"`).all(...(projectId ? [projectId] : [])) as (Evidence & {proof:string})[];
-  return rows.map(({proof, ...row}) => {
+    CASE WHEN json_extract(d,'$.requestId') LIKE 'replacement-%' THEN 1 ELSE 0 END AS replacement,
+    json_extract(d,'$.assessmentSources') AS identities,
+    ${projection} AS proof FROM runs ORDER BY "createdAt"`).all(...(projectId ? [projectId] : [])) as (Evidence & {proof:string; identities?:string})[];
+  return rows.map(({proof, identities, ...row}) => {
     const { targets, results } = JSON.parse(proof);
-    return { ...row, targets: targets || [], results: results || [] };
+    return { ...row, sources: identities ? JSON.parse(identities) : undefined, targets: targets || [], results: results || [] };
   });
 }
 
@@ -95,6 +105,14 @@ export function assessmentCounts(runs: Evidence[], since?: string) {
 
 function guidance(item: Activity) {
   const reason = item.detail;
+  if (/TS2769|ESLint|TypeScript|git archive HEAD|GIT_METADATA/.test(reason))
+    return ["Code du projet", "Reproduire le contrôle sur la révision active et corriger le code ou le script du dépôt."];
+  if (/plage .*version stable|conflit npm|verrou .*incompatible|arbre npm|installation stricte/i.test(reason))
+    return ["Dépendances", "Comparer les versions verrouillées aux contraintes du manifeste et des dépendances parentes."];
+  if (/Trivy|image refusée/i.test(reason))
+    return ["Image candidate", "Conserver l’image active et vérifier les résultats de validation de la prochaine candidate."];
+  if (/source Git|dépôt et le commit|runtime Node est géré|build sans régression/i.test(reason))
+    return ["Configuration", "Vérifier la révision, le constructeur et les paramètres de la production active."];
   if (/HTTP 503/i.test(reason) && /WordPress|wp-cli|agent PHP/i.test(reason))
     return ["Disponibilité WordPress", "Vérifier le dernier signal de l’agent et les ressources PHP. Respecter le délai de reprise indiqué par l’hébergeur."];
   if (/process_limit/i.test(reason))
@@ -144,12 +162,17 @@ function recoveredRead(failed: Evidence, history: Evidence[]) {
 
 export type IncidentRow = { legacyTarget?: string; publicationAt?: string; data: string; detail: string; recovery: string | null };
 type Occurrence = { failure: number; recovery?: number };
-function periodMetrics(timelines: Map<string, Occurrence[]>, now: number, deferrals: string[], days: number) {
+function periodMetrics(timelines: Map<string, Occurrence[]>, now: number, deferrals: string[], days: number, runs: Evidence[]) {
   const start = now - days * 86_400_000;
   const within = (t: number) => t >= start && t <= now;
+  let failures = 0, priorFailures = 0, baseline = false;
+  const previous = start - days * 86_400_000;
   let groups = 0, repeated = 0, recovered = 0, relapsed = 0, elapsed = 0, recoveries = 0;
   for (const history of timelines.values()) {
     const events = history.filter(e => within(e.failure));
+    failures += events.length;
+    priorFailures += history.filter(e => e.failure >= previous && e.failure < start).length;
+    if (history.some(e => e.failure <= previous)) baseline = true;
     if (!events.length) continue;
     groups++;
     if (events.length > 1) repeated++;
@@ -166,13 +189,17 @@ function periodMetrics(timelines: Map<string, Occurrence[]>, now: number, deferr
     if (resolved) recovered++;
     if (relapse) relapsed++;
   }
-  return { days, groups, repeated, recovered, relapsed, recoveries,
+  const retries = runs.filter(r => r.purpose === "assessment" && r.replacement && within(Date.parse(r.createdAt)));
+  return { days, groups, repeated, recovered, relapsed, recoveries, failures,
+    priorFailures: baseline ? priorFailures : null,
+    retries: retries.length, successfulRetries: retries.filter(r => r.stage === "completed" && hasResults(r) &&
+      !r.results.some(result => result.blocked)).length,
     meanMinutes: recoveries ? Math.round(elapsed / recoveries / 60000) : null,
     deferred: deferrals.filter(t => within(Date.parse(t))).length };
 }
 export type IncidentPeriod = ReturnType<typeof periodMetrics>;
 
-export function incidentReport(rows: IncidentRow[], runs: Evidence[], now: number, deferrals?: string[]) {
+export function incidentReport(rows: IncidentRow[], runs: Evidence[], now: number, deferrals?: string[], controls = new Map<string, AutomaticControlSchedule>()) {
   const timelines = new Map<string, Occurrence[]>();
   const groups = new Map<string, Activity>();
   const byProject = new Map<string, Evidence[]>();
@@ -199,17 +226,15 @@ export function incidentReport(rows: IncidentRow[], runs: Evidence[], now: numbe
     const retry = failed && history.find(r => r.projectId === item.projectId && r.stage === "completed" &&
       (r.purpose === "assessment") === assessment && r.createdAt > failed.updatedAt && hasResults(r) &&
       r.targets.length === failed.targets.length && r.targets.every(id => failed.targets.includes(id)) &&
-      r.results.every(result => !result.blocked && !result.preliminary && (assessment || result.published)));
+      r.results.every(result => !result.blocked && !result.preliminary && (assessment ? !result.restricted : result.published)));
     const sourceRetry = item.action === "updates.source.failed" && item.targetId && history.find(r =>
       r.projectId === item.projectId && r.purpose !== "assessment" && r.createdAt > item.createdAt &&
       r.results.some(result => result.id === item.targetId && result.stage === "completed" && result.published));
     const read = failed && assessment ? recoveredRead(failed, history) : undefined;
     const recoveredAt = row.publicationAt || row.recovery || read?.at || (retry && retry.updatedAt) || (sourceRetry && sourceRetry.updatedAt) || undefined;
-    if (deferrals) {
-      const timeline = timelines.get(key) || [];
-      timeline.push({ failure: Date.parse(item.createdAt), recovery: recoveredAt ? Date.parse(recoveredAt) : undefined });
-      timelines.set(key, timeline);
-    }
+    const timeline = timelines.get(key) || [];
+    timeline.push({ failure: Date.parse(item.createdAt), recovery: recoveredAt ? Date.parse(recoveredAt) : undefined });
+    timelines.set(key, timeline);
     if (prior) {
       prior.count++;
       prior.firstAt = item.createdAt;
@@ -218,10 +243,17 @@ export function incidentReport(rows: IncidentRow[], runs: Evidence[], now: numbe
     const [origin, advice] = guidance(item);
     const delayed = monitoring && !recoveredAt && now - Date.parse(item.createdAt) >= 60 * 60_000;
     const state = recoveredAt ? "recovered" : monitoring || failed || item.targetId || row.legacyTarget ? "open" : "unverified";
-    groups.set(key, { ...item, incident: { origin, advice, state, firstAt: item.createdAt, count: 1, recoveredAt, verifiedPublication: row.publicationAt ? true : undefined, recoveredRead: read?.checkpoint, delayed } });
+    const followUp = state === "open" && !monitoring ? latestAssessment(history, failed || undefined,
+      item.targetId || row.legacyTarget, item.createdAt, now, controls) : undefined;
+    groups.set(key, { ...item, incident: { origin, area: investigationArea(origin), followUp, advice, state, recoveredWithWarnings: (assessment && retry && !read && retry.results.some(result => result.limited)) || undefined, firstAt: item.createdAt, count: 1, recoveredAt, verifiedPublication: row.publicationAt ? true : undefined, recoveredRead: read?.checkpoint, delayed } });
+  }
+  for (const [key, entries] of timelines) {
+    const relapses = entries.filter((entry,i) => i > 0 && entry.recovery && entry.recovery >= entry.failure &&
+      entry.recovery < entries[i-1].failure).length;
+    if (relapses) groups.get(key)!.incident!.relapses = relapses;
   }
   return {
     groups: [...groups.values()].sort((a,b) => Number(a.incident!.state === "recovered") - Number(b.incident!.state === "recovered")),
-    periods: deferrals && [7, 30].map(days => periodMetrics(timelines, now, deferrals, days)),
+    periods: deferrals && [7, 30].map(days => periodMetrics(timelines, now, deferrals, days, runs)),
   };
 }
