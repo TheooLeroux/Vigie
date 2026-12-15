@@ -39,6 +39,15 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
         <summary>Diagnostics ESLint à traiter ({correction.remaining.length})</summary>
         <ul>{correction.remaining.map((item,i)=><li key={i}><code>{item.file}</code> · ligne {item.line} · <code>{item.rule}</code></li>)}</ul>
       </details>}
+      {!!correction.checks?.length && <>
+        <strong>Vérifications ciblées de Vigie</strong>
+        <ul>{correction.checks.map(({kind,status})=><li key={kind}>{({
+          schemaCheck:"Choix du formulaire et message d’erreur",
+          nextPage:"Réponse HTML de la page d’accueil",
+          reactPage:"Affichage initial sans session dans un DOM simulé",
+          listCheck:"Stabilité et mise à jour des étapes avec des données fictives",
+        })[kind]} — {({passed:"réussi",failed:"échec",unknown:"non confirmé"})[status]}</li>)}</ul>
+      </>}
       <p>Proposition à examiner séparément du catalogue. Aucune modification du dépôt ni autorisation de publication.</p>
     </section>}
     {decision && <>

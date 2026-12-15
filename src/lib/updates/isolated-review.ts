@@ -36,7 +36,9 @@ const lintIssue = z.object({
   suggestion:z.object({start:z.number().int().nonnegative(),end:z.number().int().positive(),
     deps:z.array(z.string().max(255)).max(15)}).optional()
 });
-const report = z.object({ fonts:z.number().int().positive().max(64).optional(),
+const checks = z.array(z.object({kind:z.enum(["nextPage","reactPage","schemaCheck","listCheck"]),
+  status:z.enum(["passed","failed","unknown"])})).max(4);
+const report = z.object({ checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
   lint:z.array(lintIssue).max(24).optional(), missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
   reason: z.enum(["fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
 const reasons = { fonts:"polices indisponibles ou configuration next/font à vérifier", "no-tests":"aucun test détecté",
@@ -190,6 +192,7 @@ export async function compareCorrection(correction: CorrectionTrial, node: strin
   const reproduced: Trial = {scope:"Avant correction",status:"blocked",message:"Erreur reproduite sur le fichier et la ligne signalés."};
   const after = report.parse(JSON.parse(await execute(true)));
   if (after.fonts && after.passed.includes("build")) change.fonts=after.fonts;
+  if (after.checks?.length && after.passed.includes("build")) change.checks=after.checks;
   if (after.lint?.length && after.reason==="lint") change.remaining=after.lint.map(({file,line,rule})=>({file,line,rule}));
   const result = trialReport("Après correction",JSON.stringify(after),node,engine);
   const focused = before.step === "tsc" || before.step === "eslint";
@@ -212,9 +215,12 @@ export async function runCorrectionTrial(correction: CorrectionTrial, work: stri
   await writeFile(patch,correction.content,{flag:"wx",mode:0o644});
   const fonts = archive && rule==="zod4"
     ? await prepareFonts(archive.root,archive.files,work).catch(()=>undefined) : undefined;
+  let memo: {file:string;symbol:string}|undefined;
   const run = async (corrected:boolean, additional?:string) => {
     const command = [...args];
-    command[command.length-1] = JSON.stringify({...profile,probe,corrected,additional:!!additional,fontCache:!!fonts});
+    const check = corrected && !!archive;
+    command[command.length-1] = JSON.stringify({...profile,probe,corrected,additional:!!additional,fontCache:!!fonts,check,memo});
+    if (check) command.splice(1,0,...mount(join(process.cwd(),"scripts/isolated-behavior.cjs"),"/behavior.cjs"));
     if (fonts) command.splice(1,0,...mount(fonts,"/fonts"));
     if (corrected) command.splice(1,0,...mount(patch,"/correction.tsx"));
     if (additional) command.splice(1,0,...mount(additional,"/additional"));
@@ -239,6 +245,8 @@ export async function runCorrectionTrial(correction: CorrectionTrial, work: stri
         await mkdir(join(extra,file,".."),{recursive:true});
         await writeFile(join(extra,file),content,{flag:"wx",mode:0o644});
       }
+      const list=next.edits.find(item=>item.mode==="useMemo");
+      if (list) memo={file:list.file,symbol:list.symbol};
       const retried = await run(true,extra);
       if (retried.node!==result.node || !retried.passed.includes("eslint")) break;
       previous=retried;
