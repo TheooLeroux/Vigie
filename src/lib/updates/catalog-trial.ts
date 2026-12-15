@@ -33,12 +33,17 @@ const reasons={
   exit:"commande en échec", artifact:"fichier de sortie non confirmé", postcss:"intégration de Tailwind avec PostCSS à vérifier",
   render:"accueil en échec hors ligne", unconfirmed:"rendu non confirmé hors ligne",
   server:"serveur de test local indisponible dans le délai",browser:"lancement du navigateur à vérifier",unverified:"aucun test Playwright réussi confirmé",
-  prismaEngine:"téléchargement du moteur Prisma indisponible hors ligne"
+  prismaEngine:"téléchargement du moteur Prisma indisponible hors ligne",
+  git:"historique Git absent de la copie",command:"commande requise introuvable",
+  prerender:"pré-rendu Next.js en échec",memory:"mémoire insuffisante pendant la compilation",
+  redirect:"redirection externe de l’accueil non suivie",httpClient:"accueil en erreur HTTP 4xx",
+  httpServer:"accueil en erreur HTTP 5xx",html:"page HTML attendue non reconnue",startup:"serveur local sans réponse exploitable",
+  scriptError:"exception JavaScript dans le DOM simulé",emptyRoot:"contenu React attendu absent du DOM simulé"
 };
 const schema=z.object({
   node:z.string(),steps:z.array(z.object({
     step:z.enum(["generate","tsc","typecheck","type-check","test","build","nextPage","reactPage","staticPage"]),
-    flag:z.enum(["absent","empty","timeout","fonts","network","env","prisma","prismaEngine","module","types","lint","esm","exit","artifact","postcss","render","unconfirmed","server","browser","unverified"]).optional(),
+    flag:z.enum(Object.keys(reasons) as [keyof typeof reasons,...(keyof typeof reasons)[]]).optional(),
     code:z.string().regex(/^TS\d{4,5}$/).optional(),file:z.string().max(160).optional(),
     line:z.number().int().positive().max(999999).optional(),pkg:z.string().max(214).regex(/^(?:@[\w.-]+\/)?[\w.-]+$/).optional()
   })).min(2).max(5)
@@ -56,7 +61,7 @@ export function catalogTrialReport(raw:string,node:string,files:string[],version
   return report.steps.map(({step,flag,code,file,line,pkg})=>{
     const location=file && line && files.includes(file) ? " · "+file+" ligne "+line : "";
     const module=pkg && Object.hasOwn(versions,pkg) ? " · "+pkg : "";
-    return {scope:labels[step],status:!flag?"passed":["types","lint","exit","esm","module","postcss","render"].includes(flag)?"blocked":"incomplete",
+    return {scope:labels[step],status:!flag?"passed":["types","lint","exit","esm","module","postcss","render","httpClient","httpServer","scriptError","prerender"].includes(flag)?"blocked":"incomplete",
       message:flag?reasons[flag]+(code?" · "+code:"")+location+module+".":
         Object.hasOwn(pages,step)?pages[step as keyof typeof pages]:
         step==="build"?"Compilation hors ligne réussie et fichier de sortie confirmé.":"Commande réussie hors ligne."};
@@ -75,7 +80,9 @@ export function trialInputs(plan:Proposal) {
 
 export function installArgs(prepared:string,manager:Manager,image:string) {
   const npm="npm ci --strict-peer-deps --engine-strict --ignore-scripts --include=dev --no-audit --no-fund";
-  const pnpm="npx --yes --ignore-scripts --package=pnpm@11.25.0 -- pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies --config.engine-strict=true";
+  const pnpm="npm install --prefix /tmp/cli --ignore-scripts --no-audit --no-fund pnpm@11.25.0 && "+
+    "/tmp/cli/node_modules/.bin/pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies --config.engine-strict=true && "+
+    "cp -R /tmp/cli/node_modules /prepared/.vigie-cli";
   return [...hardening,"--user="+(process.getuid?.()??1000)+":"+(process.getgid?.()??1000),
     "-e","npm_config_ignore_scripts=true","-e","npm_config_registry=https://registry.npmjs.org","-w","/prepared",
     ...mount(prepared,"/prepared",false),image,"sh","-ec",manager==="npm"?npm:pnpm];
@@ -142,7 +149,7 @@ export async function exerciseCatalog(work:string,root:string,files:string[],pla
         browser=true;
       } catch {result.push(incomplete("Image Playwright non confirmée. Seule la commande de test par défaut sera essayée."));}
     }
-    args.splice(-4,4,runtime,"node","/catalog.cjs",JSON.stringify({fonts:!!fonts,browser,tests:candidate?.tests,engine:!!engine,generate}));
+    args.splice(-4,4,runtime,"node","/catalog.cjs",JSON.stringify({fonts:!!fonts,browser,tests:candidate?.tests,engine:!!engine,generate,pnpm:plan.manager==="pnpm"}));
     const output=await run("docker",args,{timeout:browser?850000:640000});
     result.push(...catalogTrialReport(output,plan.node,files,plan.versions));
     if(browser && candidate)result.push({scope:"Environnement navigateur",status:"passed",message:"Image Playwright "+candidate.version+" et Node "+plan.node+" utilisés sans réseau. Aucun reçu de publication émis."});

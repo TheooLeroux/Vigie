@@ -44,7 +44,7 @@ test("Catalogue · Docker confirme les verrous npm et pnpm et refuse un conflit 
         const root=join(work,"src");
         await mkdir(root);
         const pkg=JSON.stringify({name:"original",private:true,dependencies:{debug:"4.0.0"},
-          scripts:{postinstall:"exit 2",test:"node verify.cjs",build:"node build.cjs"}});
+          scripts:{postinstall:"exit 2",test:"node verify.cjs",build:manager==="pnpm"?"pnpm --version && node build.cjs":"node build.cjs"}});
         await writeFile(join(root,"package.json"),pkg);
         await writeFile(join(root,"verify.cjs"),'require("debug");if(require("./package.json").dependencies.debug!=="4.3.4" || process.env.DATABASE_URL)process.exit(1);');
         await writeFile(join(root,"build.cjs"),'const fs=require("fs");fs.mkdirSync("dist");fs.writeFileSync("dist/index.html","ok");');
