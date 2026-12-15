@@ -26,6 +26,15 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
           object:"Conserver les autres propriétés. Vérifier les effets éventuels de la lecture de la propriété retirée.",
         })[correction.variable]}</p>
         : <p>Retirer de l’import les noms inutilisés <code>{correction.symbol}</code>. Vérifier les effets éventuels du chargement du module.</p>}
+      {correction.fonts && <p>{correction.fonts} fichiers de polices vérifiés dans la compilation hors ligne.</p>}
+      {!!correction.additional?.length && <details>
+        <summary>Autres noms inutilisés retirés dans la copie ({correction.additional.length})</summary>
+        <ul>{correction.additional.map((item,i)=><li key={i}><code>{item.file}</code> · ligne {item.line} · <code>{item.symbol}</code></li>)}</ul>
+      </details>}
+      {!!correction.remaining?.length && <details open>
+        <summary>Diagnostics ESLint à traiter ({correction.remaining.length})</summary>
+        <ul>{correction.remaining.map((item,i)=><li key={i}><code>{item.file}</code> · ligne {item.line} · <code>{item.rule}</code></li>)}</ul>
+      </details>}
       <p>Proposition à examiner séparément du catalogue. Aucune modification du dépôt ni autorisation de publication.</p>
     </section>}
     {decision && <>

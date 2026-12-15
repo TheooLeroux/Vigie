@@ -50,6 +50,52 @@ function lintEvidence(raw, probe) {
   } catch { /* Leave the normal build as the source of evidence. */ }
 }
 
+// CRA prints the project-relative path once, then one line per issue.
+// Report only the location and rule. Do not copy lint messages or excerpts.
+function lintLocations(output) {
+  let file;
+  const items = [];
+  for (const raw of output.replace(/\x1b\[[0-9;]*m/g,"").split(/\r?\n/)) {
+    const s = raw.trim().replace(/^\.\//,"");
+    if (/^src\/(?:[\w@()-][\w.@()-]*\/){0,14}[\w@()-][\w.@()-]*\.[jt]sx?$/.test(s) && s.length<=160) {
+      file=s;
+      continue;
+    }
+    const match = /^Line ([1-9]\d{0,5}):\d+:\s+(.+?)\s{2,}([@\w-]+(?:\/[\w-]+)?)$/.exec(s);
+    if (!match) { if (s) file=undefined; continue; }
+    if (!file || match[3].length>70) continue;
+    const unused = match[3] === "@typescript-eslint/no-unused-vars" &&
+      /^['"]([a-zA-Z_$][\w$]{0,63})['"] is (?:defined|assigned a value) but never used/.exec(match[2]);
+    items.push({file,line:Number(match[1]),rule:match[3],...(unused && {name:unused[1]})});
+    if (items.length>=24) break;
+  }
+  return items;
+}
+
+// Turbopack fetches font bytes over HTTP even when the stylesheet is cached.
+// Only the disposable container's loopback exists (--network=none).
+function serveFonts() {
+  const available = new Set(readdirSync("/fonts").filter(name=>/^[a-f0-9]{64}\.woff2$/.test(name)));
+  require("node:http").createServer((req,res)=>{
+    const file = req.url.slice(1);
+    if (req.method!=="GET" || !available.has(file)) return res.writeHead(404).end();
+    res.writeHead(200,{"content-type":"font/woff2"});
+    res.end(readFileSync(join("/fonts",file)));
+  }).listen(39761,"127.0.0.1");
+}
+
+function verifiedFonts(cwd) {
+  const dir = join(cwd,".next/static/media");
+  if (!existsSync(dir)) return 0;
+  const expected = new Set(readdirSync("/fonts").filter(name=>name.endsWith(".woff2")));
+  const found = new Set();
+  for (const file of readdirSync(dir).filter(name=>name.endsWith(".woff2")).slice(0,128)) {
+    const hash = require("node:crypto").createHash("sha256").update(readFileSync(join(dir,file))).digest("hex");
+    if (expected.has(hash+".woff2")) found.add(hash);
+  }
+  return found.size===expected.size ? found.size : 0;
+}
+
 function exercise(profile, source = "/source", prepared = "/prepared", spawn = spawnSync) {
   const root = mkdtempSync(join(require("node:os").tmpdir(), "trial-"));
   const cwd = join(root, profile.member || "");
@@ -57,6 +103,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     GIT_CONFIG_NOSYSTEM: "1", npm_config_offline: "true", NEXT_TELEMETRY_DISABLED: "1" };
   const passed = [];
   let missingTests = false;
+  let server, fonts;
   function invoke(step, program, args, dir = cwd) {
     const child = spawn(program, args, { cwd: dir, env, encoding: "utf8", timeout: 150000, maxBuffer: 4000000 });
     if (child.error || child.status !== 0) {
@@ -73,7 +120,8 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         /\[eslint\]|@typescript-eslint\//.test(out) ? "lint" : "exit";
       const matched = profile.probe && !child.error && ["tsc","typecheck","type-check","build"].includes(step) &&
         matchesDiagnostic(out,profile.probe);
-      throw Object.assign(new Error("step"), { step, reason, matched });
+      const lint = profile.probe && step==="build" && reason==="lint" ? lintLocations(out) : [];
+      throw Object.assign(new Error("step"), { step, reason, matched, lint });
     }
     return child.stdout;
   }
@@ -102,9 +150,16 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     } else {
       cpSync(prepared, root, { recursive: true, verbatimSymlinks: true });
       if (profile.corrected) cpSync("/correction.tsx",join(cwd,profile.probe.file));
+      if (profile.additional) cpSync("/additional",cwd,{recursive:true});
       const scripts = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).scripts || {};
       const build = profile.git ? "vercel-build" : profile.custom ? "build:vercel" : "build";
       if ((profile.custom || profile.git) && !scripts[build]) throw new Error("Missing build script");
+      if (profile.fontCache) {
+        const version = JSON.parse(readFileSync(join(cwd,"node_modules/next/package.json"),"utf8")).version;
+        const turbo = !scripts[build].includes("--webpack") && (parseInt(version)>=16 || scripts[build].includes("--turbo"));
+        env.NEXT_FONT_GOOGLE_MOCKED_RESPONSES = turbo ? "/fonts/turbo.cjs" : "/fonts/sheets.cjs";
+        if (turbo) server = require("node:child_process").spawn("node",["/review.cjs","--fonts"],{env,stdio:"ignore"});
+      }
       // Match the dedicated check in the Vercel worker. A Next build can fail before type checking.
       if (profile.probe?.rule === "zod4" && existsSync(join(cwd,"tsconfig.json")) &&
           existsSync(join(cwd,"node_modules/typescript/bin/tsc"))) {
@@ -134,13 +189,20 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
           }
           throw error;
         }
+        if (profile.fontCache && step===build) {
+          fonts=verifiedFonts(cwd);
+          if (!fonts) throw Object.assign(new Error("fonts"),{step,reason:"fonts"});
+        }
         passed.push(step);
       }
     }
-    return { passed, ...(missingTests && {missingTests:true}), node: process.versions.node };
+    return { passed, ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
   } catch (error) {
-    return { passed, ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
-  }
+    return { passed, ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
+  } finally { server?.kill(); }
 }
-module.exports = { exercise, matchesDiagnostic, lintEvidence };
-if (require.main === module) console.log(JSON.stringify(exercise(JSON.parse(process.argv[2]))));
+module.exports = { exercise, matchesDiagnostic, lintEvidence, lintLocations };
+if (require.main === module) {
+  if (process.argv[2]==="--fonts") serveFonts();
+  else console.log(JSON.stringify(exercise(JSON.parse(process.argv[2]))));
+}
