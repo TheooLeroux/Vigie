@@ -19,7 +19,7 @@ export function rehearsalPlan(kind:string, reason:string, config:Record<string,u
   if (kind==="runtime" && reason.includes("construit le candidat avec Node") && exact && active &&
       exact.split(".")[0]!==active && /^(20|22|24|26)$/.test(active)) {
     notes.push({scope:"Alignement de Node",status:"incomplete",message:
-      "Tester engines.node à "+active+".x dans le manifeste et le verrou de la copie. Le dépôt demande "+exact+
+      "Variante avec engines.node à "+active+".x dans le manifeste et le verrou de la copie. Le dépôt demande "+exact+
       ". La version de construction devra être confirmée sur Vercel."});
     modes.push({...base,mode:"aligned"});
   }
@@ -35,11 +35,11 @@ export function rehearsalPlan(kind:string, reason:string, config:Record<string,u
     modes.push({...base,mode:"receipt",removeBuild,removeInstall});
   } else if (kind==="custom") {
     notes.push({scope:"Branches Vercel",status:"incomplete",message:
-      "Exécuter build:vercel sur une branche de prévisualisation fictive et sur la branche de production simulée. Aucun secret ni déploiement externe."});
+      "Essais de build:vercel sur une branche de prévisualisation fictive et sur la branche de production simulée. Aucun secret ni déploiement externe."});
     modes.push({...base,mode:"preview",ref:ref==="vigie-preview"?"vigie-preview-2":"vigie-preview"},{...base,mode:"production"});
   } else if (kind==="git") {
     notes.push({scope:"Archive du workspace",status:"incomplete",message:
-      "Comparer le verrou déployé et le verrou recalculé dans deux instantanés Git locaux. L’accès à l’historique Git sur Vercel reste à confirmer."});
+      "Comparaison du verrou déployé et du verrou recalculé sur deux copies. Le script Vercel dépend toujours de git archive HEAD."});
     modes.push({...base,mode:"workspace"});
   }
   return {notes,modes};

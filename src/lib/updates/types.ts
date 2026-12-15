@@ -103,7 +103,9 @@ export type UpdateResult = {
   review?: { kind: "catalog" | "sources" | "postgres" | "wordpress"; blocker: string; offers: string[];
     correction?: SourceCorrection;
     decision?: {selected:string[]; deferred:{change:string;reason:string}[]; attempts:number; limited:boolean};
-    trials?: { scope: string; status: "passed" | "blocked" | "incomplete"; message: string }[] };
+    trials?: { scope: string; status: "passed" | "blocked" | "incomplete"; message: string;
+      simulation?: "aligned" | "receipt" | "preview" | "production" | "workspace" | "export" | "application";
+      testedChanges?: string[] }[] };
   catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number; lock?: CatalogLockReport };
   stopPhase?: "before" | "after";
   assessment?: { changes: string[]; limitation?: string; sourceCommit?: string; requiresApproval?: true };

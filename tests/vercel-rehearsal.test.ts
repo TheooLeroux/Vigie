@@ -1,5 +1,8 @@
 import "./auth-fixture";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { UpdateTrials } from "../src/components/update-trials";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -49,6 +52,19 @@ test("Un repli sur build, une suite seule et un verrou remplacé ne valident pas
   assert.equal(hostedFailure("fatal: not a git repository"),"metadata");
 });
 
+test("La fiche distingue la compilation indépendante du blocage de la commande de production",()=>{
+  const html=renderToStaticMarkup(createElement(UpdateTrials,{review:{kind:"catalog",offers:[],blocker:"hébergeur",trials:[
+    {scope:"Application seule",simulation:"application",testedChanges:["react · 1 → 2"],status:"passed",message:"ok"},
+    {scope:"Commande hébergée",simulation:"production",status:"incomplete",message:"Convex requis"}
+  ]}}));
+  assert.match(html,/essais réussis sur copie/);
+  assert.match(html,/exclut la commande build:vercel/);
+  assert.match(html,/react · 1 → 2/);
+  assert.ok(!html.split("Versions testées")[0].includes("Commande hébergée"));
+  assert.match(html,/Convex requis/);
+  assert.match(html,/reçu de construction Vercel reste obligatoire/);
+});
+
 test("Docker isole le changement Vercel, les deux branches, les empreintes et le contenu de HEAD",
   {skip:process.env.VIGIE_TEST_DOCKER!=="1"},async()=>{
   const dir=mkdtempSync(join(tmpdir(),"vigie-vercel-"));
@@ -82,6 +98,27 @@ test("Docker isole le changement Vercel, les deux branches, les empreintes et le
     assert.equal((await run(receipt,"echo bad > package-lock.json")).status,"blocked");
     const git=await run({...base,mode:"workspace"},"git show HEAD:package-lock.json | grep candidate");
     assert.equal(git.status,"passed",git.message);
+    const baseProfile={git:false,member:"",custom:true,node:"24",pnpm:false,requireBuild:true,standalone:true,
+      rehearsal:{mode:"production" as const,commit,ref:"main"}};
+    const ordinary=JSON.stringify({scripts:{build:"test -z \"$DATABASE_URL\"","build:vercel":"exit 1"}});
+    for (const root of [source,prepared]) writeFileSync(join(root,"package.json"),ordinary);
+    const plain=await runCommand("docker",offlineArguments(source,prepared,baseProfile),{timeout:210000});
+    assert.equal(checkedBuild(trialReport("copie",plain,"24"),plain,"build",ordinary,"candidate",false).status,"passed");
+    assert.equal(checkedBuild(trialReport("copie",plain,"24"),plain,"build:vercel",ordinary,"candidate",false).status,"incomplete");
+
+    const lock=JSON.stringify({packages:{"apps/api":{},"packages/shared":{}}});
+    const api=JSON.stringify({name:"api",dependencies:{shared:"*"},scripts:{build:"test ! -d ../../.git && test -f ../../packages/shared/compiled","vercel-build":"exit 1"}});
+    for(const root of [source,prepared]) {
+      mkdirSync(join(root,"packages/shared"),{recursive:true});
+      writeFileSync(join(root,"packages/shared/package.json"),JSON.stringify({name:"shared",scripts:{build:"touch compiled"}}));
+      writeFileSync(join(root,"apps/api/package.json"),api);
+    }
+    writeFileSync(join(prepared,"package-lock.json"),lock);
+    const exported=await runCommand("docker",offlineArguments(source,prepared,{...baseProfile,custom:false,git:true,member:"apps/api",
+      rehearsal:{mode:"workspace",commit,ref:"main"}}),{timeout:210000});
+    const separate=checkedBuild(trialReport("copie",exported,"24"),exported,"build",api,lock,true);
+    assert.equal(separate.status,"passed",separate.message);
+    assert.equal(checkedBuild(trialReport("copie",exported,"24"),exported,"vercel-build",api,lock,true).status,"incomplete");
     assert.equal(readFileSync(join(source,"vercel.json"),"utf8"),config);
     assert.equal(readFileSync(join(source,"package-lock.json"),"utf8"),"original");
   } finally {rmSync(dir,{recursive:true,force:true});}
