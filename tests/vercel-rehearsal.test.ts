@@ -119,6 +119,24 @@ test("Docker isole le changement Vercel, les deux branches, les empreintes et le
     const separate=checkedBuild(trialReport("copie",exported,"24"),exported,"build",api,lock,true);
     assert.equal(separate.status,"passed",separate.message);
     assert.equal(checkedBuild(trialReport("copie",exported,"24"),exported,"vercel-build",api,lock,true).status,"incomplete");
+    // A type-only workspace can report JS emission independently of vercel-build.
+    const lean=JSON.stringify({name:"api",scripts:{test:"test ! -d ../../.git","vercel-build":"exit 1"}});
+    for(const root of [source,prepared]) writeFileSync(join(root,"apps/api/package.json"),lean);
+    writeFileSync(join(source,"apps/api/tsconfig.json"),"{}");
+    const bin=join(prepared,"node_modules/typescript/bin");
+    mkdirSync(bin,{recursive:true});
+    const compiler=join(bin,"tsc");
+    const emit=()=>runCommand("docker",offlineArguments(source,prepared,{...baseProfile,custom:false,git:true,member:"apps/api",
+      rehearsal:{mode:"workspace",commit,ref:"main"}}),{timeout:210000});
+    writeFileSync(compiler,"process.exit(0)");
+    const noJs=await emit();
+    assert.equal(trialReport("export",noJs,"24").status,"incomplete");
+    assert.equal(JSON.parse(noJs).reason,"empty");
+    writeFileSync(compiler,'require("node:fs").writeFileSync(process.argv[process.argv.indexOf("--outDir")+1]+"/api.js","export default 1;")');
+    const js=await emit();
+    assert.deepEqual(JSON.parse(js).passed,["git","test","emit"]);
+    assert.equal(checkedBuild(trialReport("export",js,"24"),js,"emit",lean,lock,true).status,"passed");
+    assert.equal(checkedBuild(trialReport("export",js,"24"),js,"vercel-build",lean,lock,true).status,"incomplete");
     assert.equal(readFileSync(join(source,"vercel.json"),"utf8"),config);
     assert.equal(readFileSync(join(source,"package-lock.json"),"utf8"),"original");
   } finally {rmSync(dir,{recursive:true,force:true});}

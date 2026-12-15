@@ -28,7 +28,7 @@ export function directOffers(service: string, updates: readonly string[], versio
     return [match[1]+" · "+match[2]+" → "+match[3]];
   });
 }
-const steps = z.enum(["workspace","tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
+const steps = z.enum(["offline-ci","emit","workspace","tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
 const lintIssue = z.object({
   file:z.string().max(160).regex(/^src\/(?:[\w@()-][\w.@()-]*\/){0,14}[\w@()-][\w.@()-]*\.[jt]sx?$/),
   line:z.number().int().min(1).max(999999),
@@ -42,8 +42,8 @@ const checks = z.array(z.object({kind:z.enum(["nextPage","reactPage","schemaChec
 const fingerprint=z.string().regex(/^[a-f0-9]{64}$/).optional();
 const report = z.object({ manifestHash:fingerprint,lockHash:fingerprint,checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
   lint:z.array(lintIssue).max(24).optional(), missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
-  reason: z.enum(["missing","registry","cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
-const reasons = { missing:"script absent du manifeste",registry:"le script interroge le registre npm pendant la compilation hors ligne",
+  reason: z.enum(["empty","missing","registry","cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
+const reasons = { empty:"aucun fichier JavaScript produit par le compilateur",missing:"script absent du manifeste",registry:"le script interroge le registre npm pendant la compilation hors ligne",
   cache:"le script demande un paquet absent du cache npm hors ligne",
   convex:"déploiement ou configuration Convex requis, aucun accès au service externe",
   metadata:"révision ou contenu de l’archive Git non confirmé",
@@ -51,7 +51,7 @@ const reasons = { missing:"script absent du manifeste",registry:"le script inter
   lint:"autres diagnostics ESLint à traiter", network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
   timeout:"délai dépassé", module:"module introuvable", hosting:"paramètres de l’hébergeur requis",
   typescript:"erreur TypeScript", exit:"commande en échec" };
-const labels = { workspace:"compilation d’une dépendance du workspace",eslint:"contrôle ESLint des noms inutilisés", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
+const labels = { "offline-ci":"installation npm depuis le cache",emit:"génération JavaScript par TypeScript",workspace:"compilation d’une dépendance du workspace",eslint:"contrôle ESLint des noms inutilisés", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
   build:"compilation", "build:vercel":"build:vercel", "vercel-build":"vercel-build", typecheck:"types", "type-check":"types" };
 
 export function trialReport(scope: string, raw: string, expected: string, engine?: unknown): Trial {
@@ -65,7 +65,7 @@ export function trialReport(scope: string, raw: string, expected: string, engine
   if (r.step || r.reason) return { scope, status: r.reason === "typescript" || r.reason === "exit" ? "blocked" : "incomplete",
     message: prefix + labels[r.step || "setup"] + " · " + reasons[r.reason || "exit"] + "." };
   if (r.missingTests) return {scope,status:"incomplete",message:prefix+"Vérification fonctionnelle à prévoir."};
-  const tested = r.passed.some(s => ["test","build","build:vercel","vercel-build"].includes(s));
+  const tested = r.passed.some(s => ["test","build","build:vercel","vercel-build","emit"].includes(s));
   return { scope, status: tested ? "passed" : "incomplete", message: prefix + (tested
     ? "Essai hors ligne, sans publication." : "Aucune compilation ou suite de tests exécutable confirmée.") };
 }
@@ -406,6 +406,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         }
         const preparedManifest=requireBuild ? await readFile(join(prepared,member,"package.json"),"utf8") : "";
         const key=trialKey([target.id,repo,target.root,commit,deployment,branch,attemptProfile,updateWorkspace,image,worker,artifacts,resolved,pkg,chosen]);
+        const independentEmit=git && !JSON.parse(preparedManifest).scripts?.build;
         const runBuild=(key:string,args:string[],scope:string,ordinary:boolean)=>reuseTrial(key,async()=>{
           const output=await runCommand("docker",args,{timeout:660_000});
           stage="Lecture du rapport isolé";
@@ -414,7 +415,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
           raw=>{
             const result=trialReport(scope,raw,attemptProfile.node,aligned?.node || engine || undefined);
             if (!rehearsal) runtime=JSON.parse(raw).node;
-            return requireBuild ? checkedBuild(result,raw,ordinary?"build":git?"vercel-build":custom?"build:vercel":"build",
+            return requireBuild ? checkedBuild(result,raw,ordinary?(independentEmit?"emit":"build"):git?"vercel-build":custom?"build:vercel":"build",
               preparedManifest,resolved,git) : result;
           });
         const outcome=await runBuild(key,args,scope,standalone);
@@ -425,7 +426,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
           const label=updateWorkspace?"Export sans .git · verrou recalculé":"Export sans .git · verrou déployé";
           const other=await runBuild(trialKey([key,"export"]),second,label,true)
             .catch(()=>({...unavailable("Compilation indépendante non confirmée."),scope:label}));
-          trials.push({...other,simulation:"export"});
+          trials.push({...other,simulation:independentEmit?"emit":"export"});
         }
         return rehearsal ? {...outcome,simulation:standalone?"application":rehearsal.mode,
           ...(standalone && chosen.length && outcome.status==="passed" ? {testedChanges:chosen} : {})} : outcome;
@@ -475,8 +476,14 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
             const candidate=await attempt(all,undefined,production,false,true);
             trials.push(candidate);
             if (candidate.status!=="passed") {
+              const withoutCompiler=all.filter(change=>!change.startsWith("typescript · "));
               const smaller=trialChanges(JSON.parse(manifest),all,true);
               if (smaller.length && smaller.length<all.length) trials.push(await attempt(smaller,undefined,production,false,true));
+              if (withoutCompiler.length && withoutCompiler.length<all.length &&
+                  JSON.stringify(withoutCompiler)!==JSON.stringify(smaller)) {
+                const control=await attempt(withoutCompiler,undefined,production,false,true);
+                trials.push({...control,scope:control.scope+" · TypeScript conservé"});
+              }
             }
           }
         }

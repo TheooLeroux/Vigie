@@ -17,6 +17,7 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
       </li>)}</ul>
       {simulations.some(t=>t.simulation==="application") && <p>La compilation de l’application seule exclut la commande build:vercel.</p>}
       {simulations.some(t=>t.simulation==="export") && <p>L’export utilise les dépendances préparées et la commande build du service, sans vercel-build.</p>}
+      {simulations.some(t=>t.simulation==="emit") && <p>L’export sans .git utilise le compilateur TypeScript du projet. La commande vercel-build reste à vérifier.</p>}
       <p>Essais hors réseau. Le reçu de construction Vercel reste obligatoire avant publication.</p>
     </section>}
     {correction && <section>

@@ -104,7 +104,7 @@ export type UpdateResult = {
     correction?: SourceCorrection;
     decision?: {selected:string[]; deferred:{change:string;reason:string}[]; attempts:number; limited:boolean};
     trials?: { scope: string; status: "passed" | "blocked" | "incomplete"; message: string;
-      simulation?: "aligned" | "receipt" | "preview" | "production" | "workspace" | "export" | "application";
+      simulation?: "aligned" | "receipt" | "preview" | "production" | "workspace" | "export" | "application" | "emit";
       testedChanges?: string[] }[] };
   catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number; lock?: CatalogLockReport };
   stopPhase?: "before" | "after";
