@@ -72,6 +72,27 @@ function lintLocations(output) {
   return items;
 }
 
+// Use only the project's own lint suggestion, for the exact rule and location
+// already reported by the CI build. Never return arbitrary replacement source.
+function hookSuggestions(raw, issues, cwd) {
+  try {
+    const reports = JSON.parse(raw);
+    for (const issue of issues) {
+      if (issue.rule !== "react-hooks/exhaustive-deps") continue;
+      const report = reports.find(r=>r.filePath===join(cwd,issue.file));
+      const matches = report?.messages.filter(m=>m.ruleId===issue.rule && m.line===issue.line);
+      if (matches?.length!==1) continue;
+      const message=matches[0];
+      if (!/ has (?:a )?missing dependenc(?:y|ies):/.test(message.message) || message.suggestions?.length!==1) continue;
+      const fix=message.suggestions[0].fix;
+      if (!fix || fix.text.length>400 || !/^\[[\w$., ]+\]$/.test(fix.text)) continue;
+      const deps=fix.text.slice(1,-1).split(",").map(s=>s.trim());
+      if (deps.length>15 || !deps.every(d=>/^[a-zA-Z_$][\w$]{0,62}(?:\.[a-zA-Z_$][\w$]{0,62}){0,3}$/.test(d))) continue;
+      issue.suggestion={start:fix.range[0],end:fix.range[1],deps};
+    }
+  } catch { /* No matching, machine-readable suggestion. */ }
+}
+
 // Turbopack fetches font bytes over HTTP even when the stylesheet is cached.
 // Only the disposable container's loopback exists (--network=none).
 function serveFonts() {
@@ -121,6 +142,13 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       const matched = profile.probe && !child.error && ["tsc","typecheck","type-check","build"].includes(step) &&
         matchesDiagnostic(out,profile.probe);
       const lint = profile.probe && step==="build" && reason==="lint" ? lintLocations(out) : [];
+      const files = [...new Set(lint.filter(i=>i.rule==="react-hooks/exhaustive-deps").map(i=>i.file))];
+      if (profile.corrected && !profile.additional && files.length && files.length<=8 &&
+          existsSync(join(cwd,"node_modules/eslint/bin/eslint.js"))) {
+        const scan=spawn("node",["node_modules/eslint/bin/eslint.js","--format","json","--",...files],
+          {cwd,env,encoding:"utf8",timeout:90000,maxBuffer:4000000});
+        if (!scan.error && [0,1].includes(scan.status)) hookSuggestions(scan.stdout,lint,cwd);
+      }
       throw Object.assign(new Error("step"), { step, reason, matched, lint });
     }
     return child.stdout;
@@ -201,7 +229,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     return { passed, ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   } finally { server?.kill(); }
 }
-module.exports = { exercise, matchesDiagnostic, lintEvidence, lintLocations };
+module.exports = { exercise, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions };
 if (require.main === module) {
   if (process.argv[2]==="--fonts") serveFonts();
   else console.log(JSON.stringify(exercise(JSON.parse(process.argv[2]))));

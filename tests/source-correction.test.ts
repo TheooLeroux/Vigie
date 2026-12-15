@@ -9,11 +9,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UpdateTrials } from "../src/components/update-trials";
 import { assessmentResultIsSafe } from "../src/lib/updates/assessment";
-import { additionalEdits, correctionDiagnostic, correctedSource, explainUnmatched, planCorrection, type CorrectionTrial } from "../src/lib/updates/source-correction";
+import { hookEdit, additionalEdits, correctionDiagnostic, correctedSource, explainUnmatched, planCorrection, type CorrectionTrial } from "../src/lib/updates/source-correction";
 import { compareCorrection, trialKind, runCorrectionTrial, offlineArguments } from "../src/lib/updates/isolated-review";
 import type { UpdateTarget } from "../src/lib/updates/types";
 
-const {matchesDiagnostic,lintEvidence,lintLocations} = createRequire(import.meta.url)("../scripts/isolated-review.cjs");
+const {matchesDiagnostic,lintEvidence,lintLocations,hookSuggestions} = createRequire(import.meta.url)("../scripts/isolated-review.cjs");
 const reason = "Mise à jour bloquée. components/contact-content.tsx, ligne 3 (TS2769). Zod 4 refuse l’option errorMap. Adaptez le schéma du formulaire.";
 const zod = correctionDiagnostic(reason)!;
 const eslint = correctionDiagnostic("Mise à jour bloquée. src/pages/onboarding/Step8Results.tsx, ligne 6. Corrigez la règle ESLint @typescript-eslint/no-unused-vars pour que la compilation CI réussisse.")!;
@@ -262,6 +262,42 @@ test("La reprise ESLint exige les noms et lignes reproduits et ne conserve aucun
     assert.equal(trial.description.status,"linted");
     assert.equal(trial.description.remaining?.length,3);
     assert.doesNotMatch(JSON.stringify(trial.description.remaining),/private|unused"|next"/);
+  } finally {rmSync(base,{recursive:true,force:true});}
+});
+
+test("Une suggestion React doit viser la liste exacte, sans retirer une dépendance ni exécuter une expression",async()=>{
+  const base=mkdtempSync(join(tmpdir(),"hooks-"));
+  const file="src/context/Demo.tsx", rule="react-hooks/exhaustive-deps";
+  try {
+    mkdirSync(join(base,"src/context"),{recursive:true});
+    const source="function Demo({run, id}) {\n  React.useEffect(()=>run(id), [id]);\n}";
+    writeFileSync(join(base,file),source);
+    const start=source.indexOf("[id]"),end=start+4;
+    const diagnostic={file,line:2,rule};
+    const suggest=(text:string,line=2)=>{
+      const issue={...diagnostic};
+      const fix={range:[start,end],text};
+      const messages=[{line,ruleId:rule,message:"React Hook useEffect has a missing dependency: 'run'.",suggestions:[{fix}]}];
+      hookSuggestions(JSON.stringify([{filePath:join(base,file),messages}]),[issue],base);
+      return issue;
+    };
+    const accepted=suggest("[id, run]");
+    const trial=correction();
+    const result=await additionalEdits(base,[file],trial,[accepted]);
+    assert.deepEqual(result.edits,[{file,line:2,symbol:"run",hook:"React.useEffect"}]);
+    assert.equal(result.sources.get(file),source.replace("[id]","[id, run]"));
+    assert.equal(readFileSync(join(base,file),"utf8"),source);
+    for(const bad of ["[run]","[id, run()]","[id, other]","[id, run, run]","[id, ...run]","[id, run]; bad()"])
+      assert.equal(hookEdit(source,suggest(bad)),undefined,bad);
+    assert.equal(hookEdit(source,suggest("[id, run]",1)),undefined);
+    assert.equal(hookEdit(" "+source,accepted),undefined);
+    assert.equal(hookEdit(source.replace("useEffect","myHandler"),accepted),undefined);
+    assert.equal(hookEdit(source.replace("[id]","[/*id*/id]"),accepted),undefined);
+    trial.description.additional=result.edits;
+    const html=renderToStaticMarkup(createElement(UpdateTrials,{review:{kind:"catalog",offers:[],blocker:"ESLint",correction:trial.description}}));
+    assert.match(html,/React\.useEffect/);
+    assert.match(html,/démontage/);
+    assert.doesNotMatch(html,/Retirer le nom inutilisé/);
   } finally {rmSync(base,{recursive:true,force:true});}
 });
 

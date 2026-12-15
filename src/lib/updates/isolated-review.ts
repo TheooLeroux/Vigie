@@ -32,7 +32,9 @@ const lintIssue = z.object({
   file:z.string().max(160).regex(/^src\/(?:[\w@()-][\w.@()-]*\/){0,14}[\w@()-][\w.@()-]*\.[jt]sx?$/),
   line:z.number().int().min(1).max(999999),
   rule:z.string().max(70).regex(/^[@\w-]+(?:\/[\w-]+)?$/),
-  name:z.string().regex(/^[a-zA-Z_$][\w$]{0,63}$/).optional()
+  name:z.string().regex(/^[a-zA-Z_$][\w$]{0,63}$/).optional(),
+  suggestion:z.object({start:z.number().int().nonnegative(),end:z.number().int().positive(),
+    deps:z.array(z.string().max(255)).max(15)}).optional()
 });
 const report = z.object({ fonts:z.number().int().positive().max(64).optional(),
   lint:z.array(lintIssue).max(24).optional(), missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
