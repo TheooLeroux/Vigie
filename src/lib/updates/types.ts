@@ -87,6 +87,9 @@ export type SourceCorrection = {
   commit: string;
   rule: "zod4" | "unused-import";
   variable?: "constant" | "call" | "array" | "object";
+  additional?: {file:string; line:number; symbol:string}[];
+  remaining?: {file:string; line:number; rule:string}[];
+  fonts?: number;
   symbol: string;
   zod?: { before: string; after: string };
   status: "incomplete" | "unconfirmed" | "blocked" | "typechecked" | "linted" | "compiled" | "compiled-untested";

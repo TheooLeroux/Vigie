@@ -218,6 +218,34 @@ export function correctedSource(diagnostic: Diagnostic, source: string, grouped 
   } catch { return; }
 }
 
+export type LintIssue = {file:string;line:number;rule:string;name?:string};
+
+// An optional second pass is restricted to warnings reproduced by the CI build.
+// Work backwards so earlier diagnostic line numbers still refer to the same source.
+export async function additionalEdits(root:string, files:string[], trial:CorrectionTrial, issues:LintIssue[]) {
+  const sources = new Map<string,string>();
+  const edits: NonNullable<SourceCorrection["additional"]> = [];
+  const groups = new Map<string,LintIssue[]>();
+  for (const issue of issues) {
+    if (!issue.name || issue.rule!=="@typescript-eslint/no-unused-vars" || !files.includes(issue.file) ||
+      !/^src\/(?:[\w@()-][\w.@()-]*\/){0,14}[\w@()-][\w.@()-]*\.tsx?$/.test(issue.file) ||
+      issue.file.endsWith(".d.ts") || issue.file.split("/").includes("node_modules")) continue;
+    const key = issue.file+":"+issue.line;
+    groups.set(key,[...groups.get(key) ?? [],issue]);
+  }
+  for (const group of [...groups.values()].sort((a,b)=>b[0].line-a[0].line).slice(0,12)) {
+    const {file,line} = group[0];
+    const path = join(root,file);
+    if ((await stat(path)).size>256000) continue;
+    const source = sources.get(file) ?? (file===trial.description.file ? trial.content : await readFile(path,"utf8"));
+    const edit = correctedSource({file,line,rule:"unused-import"},source,true);
+    if (!edit || !edit.symbol.split(", ").every(name=>group.some(w=>w.name===name))) continue;
+    sources.set(file,edit.content);
+    edits.push({file,line,symbol:edit.symbol});
+  }
+  return {sources,edits};
+}
+
 export type CorrectionTrial = { description: SourceCorrection; content: string; changes: string[]; callLine: number };
 
 export async function planCorrection(diagnostic: Diagnostic, commit: string, root: string, files: string[],
