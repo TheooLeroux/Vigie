@@ -2,6 +2,16 @@
 const { spawnSync } = require("node:child_process");
 const { cpSync, mkdtempSync, readFileSync, readdirSync, existsSync } = require("node:fs");
 const { join } = require("node:path");
+const { writeFileSync } = require("node:fs");
+const digest = file => require("node:crypto").createHash("sha256").update(readFileSync(file)).digest("hex");
+
+function hostedFailure(out) {
+  if (/CONVEX_DEPLOY_KEY|convex deploy|Convex deployment/i.test(out)) return "convex";
+  if (/binaries\.prisma\.sh|Prisma.*engine.*download/i.test(out)) return "prisma";
+  if (/ENOTCACHED|cache mode is 'only-if-cached'/i.test(out)) return "cache";
+  if (/not a git repository|fatal:.*(?:bad revision|unknown revision|not a valid object)/i.test(out)) return "metadata";
+  if (/No Project Settings found|not linked to a project|VERCEL_|\.vercel\/|vercel CLI/i.test(out)) return "hosting";
+}
 
 // Keep build output inside the container. Return only whether this precise failure was reproduced.
 function matchesDiagnostic(output, probe) {
@@ -130,7 +140,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     if (child.error || child.status !== 0) {
       const out = String(child.stderr || "") + "\n" + String(child.stdout || "");
       const reason = child.error?.code === "ETIMEDOUT" ? "timeout" :
-        /No Project Settings found|not linked to a project|VERCEL_|\.vercel\/|vercel CLI|convex deploy|CONVEX_DEPLOY_KEY/i.test(out) ? "hosting" :
+        hostedFailure(out) ? hostedFailure(out) :
         /next\/font|fonts\.googleapis\.com|Failed to fetch .{0,80} from Google Fonts/i.test(out) ? "fonts" :
         step === "test" && !child.error && child.status === 1 &&
           /^\s*No tests found(?:, exiting with code 1)?\s*$/im.test(out) ? "no-tests" :
@@ -155,6 +165,21 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
   }
   try {
     cpSync(source, root, { recursive: true });
+    const rehearsal=profile.rehearsal;
+    if (rehearsal) {
+      const mode=rehearsal.mode==="preview" ? "preview" : "production";
+      Object.assign(env,{VERCEL:"1",VERCEL_ENV:mode,VERCEL_TARGET_ENV:mode,
+        VERCEL_GIT_COMMIT_REF:rehearsal.ref,VERCEL_GIT_COMMIT_SHA:rehearsal.commit});
+      if (rehearsal.removeBuild || rehearsal.removeInstall) {
+        const file=join(cwd,"vercel.json");
+        const config=JSON.parse(readFileSync(file,"utf8"));
+        if (rehearsal.removeBuild && config.buildCommand!=="npm run build" ||
+            rehearsal.removeInstall && config.installCommand!=="npm ci") throw new Error("Unconfirmed override");
+        if (rehearsal.removeBuild) delete config.buildCommand;
+        if (rehearsal.removeInstall) delete config.installCommand;
+        writeFileSync(file,JSON.stringify(config));
+      }
+    }
     if (profile.git) {
       // Snapshot the candidate before dependency installation. No upstream or client history.
       for (const name of ["package-lock.json", join(profile.member, "package.json")])
@@ -165,6 +190,17 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       git("-c", "user.name=Vigie", "-c", "user.email=trial@localhost", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "snapshot");
       git("archive", "--format=tar", "--output=" + join(root, ".git", "trial.tar"), "HEAD", "--", "package-lock.json", profile.member + "/package.json");
       env.VERCEL_GIT_COMMIT_SHA = git("rev-parse","HEAD").trim();
+      if (rehearsal) {
+        const snapshot=join(root,".git","trial.tar");
+        for (const name of ["package-lock.json",profile.member+"/package.json"]) {
+          const content=invoke("git","tar",["-xOf",snapshot,"--",name],root);
+          if (content!==readFileSync(join(prepared,name),"utf8")) throw Object.assign(new Error("archive"),{step:"git",reason:"metadata"});
+        }
+        if (existsSync("/npm-cache/_cacache")) {
+          cpSync("/npm-cache/_cacache","/tmp/.npm/_cacache",{recursive:true});
+          env.npm_config_cache="/tmp/.npm";
+        }
+      }
       passed.push("git");
     }
     const names = readdirSync(cwd);
@@ -240,12 +276,14 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         if (profile.memo) probe("listCheck",profile.memo);
       }
     }
-    return { passed, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
+    const fingerprints=profile.requireBuild ? {manifestHash:digest(join(cwd,"package.json")),
+      lockHash:digest(join(root,profile.pnpm?"pnpm-lock.yaml":"package-lock.json"))} : {};
+    return { passed, ...fingerprints, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
   } catch (error) {
     return { passed, ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   } finally { server?.kill(); }
 }
-module.exports = { exercise, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions, verifiedFonts };
+module.exports = { exercise, hostedFailure, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions, verifiedFonts };
 if (require.main === module) {
   if (process.argv[2]==="--fonts") serveFonts();
   else console.log(JSON.stringify(exercise(JSON.parse(process.argv[2]))));

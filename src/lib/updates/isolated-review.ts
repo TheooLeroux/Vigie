@@ -10,12 +10,13 @@ import { PeerResolutionError, runCommand } from "./process";
 import { readRailwayInstance } from "./providers";
 import { inspectHost, prepareRailpack } from "./trial-host";
 import { repairReasons } from "./project-repair";
+import { alignedNpm, checkedBuild, rehearsalPlan, type Rehearsal } from "./vercel-rehearsal";
 import { prepareFonts } from "./trial-fonts";
 import { additionalEdits, correctionDiagnostic, explainUnmatched, planCorrection, type CorrectionTrial } from "./source-correction";
 import type { UpdateResult, UpdateTarget } from "./types";
 
 export type Trial = NonNullable<NonNullable<UpdateResult["review"]>["trials"]>[number];
-type Profile = { git: boolean; member: string; custom: boolean; node: string; pnpm: boolean };
+type Profile = { git: boolean; member: string; custom: boolean; node: string; pnpm: boolean; rehearsal?:Rehearsal; requireBuild?:boolean };
 
 // Keep offers separate from a solver decision. These inputs are used only for disposable tests.
 export function directOffers(service: string, updates: readonly string[], versions: Record<string,string>) {
@@ -38,10 +39,14 @@ const lintIssue = z.object({
 });
 const checks = z.array(z.object({kind:z.enum(["nextPage","reactPage","schemaCheck","listCheck"]),
   status:z.enum(["passed","failed","unknown"])})).max(4);
-const report = z.object({ checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
+const fingerprint=z.string().regex(/^[a-f0-9]{64}$/).optional();
+const report = z.object({ manifestHash:fingerprint,lockHash:fingerprint,checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
   lint:z.array(lintIssue).max(24).optional(), missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
-  reason: z.enum(["fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
-const reasons = { fonts:"polices indisponibles ou configuration next/font à vérifier", "no-tests":"aucun test détecté",
+  reason: z.enum(["cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
+const reasons = { cache:"le script demande un paquet absent du cache npm hors ligne",
+  convex:"déploiement ou configuration Convex requis, aucun accès au service externe",
+  metadata:"révision ou contenu de l’archive Git non confirmé",
+  prisma:"moteur Prisma absent du conteneur",fonts:"polices indisponibles ou configuration next/font à vérifier", "no-tests":"aucun test détecté",
   lint:"autres diagnostics ESLint à traiter", network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
   timeout:"délai dépassé", module:"module introuvable", hosting:"paramètres de l’hébergeur requis",
   typescript:"erreur TypeScript", exit:"commande en échec" };
@@ -114,7 +119,7 @@ export function trialChanges(pkg: { dependencies?: Record<string,string>; devDep
 }
 
 // No source files, repository configuration, tokens or executable hooks enter the online container.
-async function install(prepared: string, profile: Profile, update: boolean, workspace: boolean, image:string) {
+async function install(prepared: string, profile: Profile, update: boolean, workspace: boolean, image:string, cache?:string) {
   const npm = "npm ci --ignore-scripts --no-audit --no-fund --include=dev";
   const refresh = "npm install --package-lock-only --ignore-scripts --no-audit --no-fund --strict-peer-deps";
   const command = profile.pnpm
@@ -123,7 +128,8 @@ async function install(prepared: string, profile: Profile, update: boolean, work
     : (workspace ? "npm update --workspace=" + profile.member + " --package-lock-only --ignore-scripts --no-audit --no-fund && " :
        update ? refresh + " && " : "") + npm;
   await runCommand("docker", [...hardening,"--user="+process.getuid!()+":"+process.getgid!(),"-w","/prepared",
-    ...mount(prepared,"/prepared",false),image,"sh","-ec",command], {timeout: 240_000,peerResolution:true,
+    ...mount(prepared,"/prepared",false),...(cache ? [...mount(cache,"/npm-cache",false),"-e","npm_config_cache=/npm-cache"]:[]),
+    ...(profile.rehearsal?.mode==="aligned" ? ["-e","npm_config_engine_strict=true"]:[]),image,"sh","-ec",command], {timeout: 240_000,peerResolution:true,
       errorPatterns:[{pattern:/ERR_PNPM_PEER_DEP_ISSUES|ERESOLVE/,message:"peer"},
         {pattern:/ERR_PNPM_UNSUPPORTED_ENGINE|EBADENGINE/,message:"engine"}]});
 }
@@ -300,15 +306,23 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
       (active ? ". Branche observée ou déclarée dans la construction · "+active+".x." : ".")+
       " L’essai local vise cette version précise. L’hébergeur doit encore la confirmer."});
     const pnpm = files.includes([target.root,"pnpm-lock.yaml"].filter(Boolean).join("/"));
-    const profile = { git, custom, node, member, pnpm };
+    const requireBuild=!!manifest && (git || custom || kind==="runtime");
+    const profile = { git, custom, node, member, pnpm, requireBuild };
+    let modes:Rehearsal[]=[];
     if (!node || git && (!member || target.sharedLock?.commit !== commit || target.sharedLock.member !== member))
       return [unavailable("Version de Node ou périmètre du workspace non confirmé.")];
     if (kind === "schedule") trials.push(unavailable("Tâche planifiée. Aucune exécution de la sauvegarde ni accès à la destination réelle."));
     if (target.provider==="vercel") {
       const config = await readFile(join(root,"vercel.json"),"utf8").catch(()=>"{}");
       const settings = JSON.parse(config);
-      trials.push(await inspectHost(target,deployment,commit,settings,node,engine || undefined)
-        .catch(()=>unavailable("Paramètres du déploiement Vercel non confirmés.")));
+      const host=await inspectHost(target,deployment,commit,settings,node,engine || undefined)
+        .catch(()=>unavailable("Paramètres du déploiement Vercel non confirmés."));
+      trials.push(host);
+      if (requireBuild && !pnpm) {
+        const plan=rehearsalPlan(kind,target.sourceBlock || "",settings,active,exact,commit,target.branch,host);
+        modes=plan.modes;
+        trials.push(...plan.notes);
+      }
     }
     const lock = pnpm ? "pnpm-lock.yaml" : "package-lock.json";
     const artifacts = manifest ? await readFile(join(source,lock),"utf8").catch(()=>undefined) : undefined;
@@ -321,20 +335,39 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     const manifests = git ? files.filter(f=>f==="package.json" || /^[\w-]+(?:\/[\w-]+)+\/package\.json$/.test(f)) : ["package.json"];
     if (manifests.length > 80 || git && !manifests.includes(member+"/package.json")) return [unavailable("Périmètre du workspace non vérifié.")];
     stage = "Confirmation du conteneur Node";
-    const tag = "node:"+node+"-bookworm";
-    offlineArguments(source,work,profile);
-    await runCommand("docker",["pull",tag],{timeout:120000});
-    const image=(await runCommand("docker",["image","inspect","--format={{.Id}}",tag])).trim();
-    if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error("Image non confirmée");
+    const images=new Map<string,string>();
+    async function imageFor(p:Profile) {
+      const tag="node:"+p.node+"-bookworm";
+      offlineArguments(source,work,p);
+      if (!images.has(tag)) {
+        await runCommand("docker",["pull",tag],{timeout:120000});
+        const image=(await runCommand("docker",["image","inspect","--format={{.Id}}",tag])).trim();
+        if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error("Image non confirmée");
+        images.set(tag,image);
+      }
+      return {tag,image:images.get(tag)!};
+    }
+    await imageFor(profile);
     const worker=await readFile(join(process.cwd(),"scripts/isolated-review.cjs"),"utf8");
     let runtime = node;
-    const attempt = async (chosen:string[], correction?: CorrectionTrial):Promise<Trial> => {
+    const attempt = async (chosen:string[], correction?: CorrectionTrial, rehearsal?:Rehearsal, updateWorkspace=false):Promise<Trial> => {
       const prepared = await trialDirectory(work);
+      const cache = git && rehearsal ? await trialDirectory(work) : undefined;
       try {
-        const args = offlineArguments(source,prepared,profile).map(a=>a===tag ? image : a);
-        const pkg = manifest && JSON.parse(manifest);
+        const aligned=rehearsal?.mode==="aligned" && manifest && artifacts && exact && active
+          ? alignedNpm(manifest,artifacts,exact,active) : undefined;
+        if (rehearsal?.mode==="aligned" && !aligned) return unavailable("Alignement du moteur incompatible avec le verrou de la copie.");
+        const attemptProfile={...profile,rehearsal,node:aligned ? active! : node};
+        const {tag,image}=await imageFor(attemptProfile);
+        const args = offlineArguments(source,prepared,attemptProfile).map(a=>a===tag ? image : a);
+        if (cache) args.splice(1,0,...mount(cache,"/npm-cache"));
+        const pkg = manifest && JSON.parse(aligned?.manifest ?? manifest);
         if (chosen.length && trialChanges(pkg,chosen,false).length!==chosen.length) return unavailable("Contraintes du manifeste non confirmées.");
-        const scope = git ? "Candidat du workspace" : chosen.length ? "Candidat · "+chosen.length+" changement(s)" : "Sources déployées";
+        const scope = rehearsal ? ({aligned:"Copie Node "+active+".x",receipt:"Simulation du contrôle npm",
+          preview:"build:vercel · prévisualisation",production:"build:vercel · production simulée",
+          workspace:updateWorkspace?"Archive Git · verrou recalculé":"Archive Git · verrou déployé"})[rehearsal.mode]+
+          (chosen.length?" · "+chosen.length+" changement(s)":"") :
+          chosen.length ? "Candidat · "+chosen.length+" changement(s)" : "Sources déployées";
         if (manifest) {
           stage = "Préparation des dépendances";
           for (const name of manifests) {
@@ -347,11 +380,12 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
                 value.workspaces.some((w:unknown)=>typeof w!=="string" || !/^[\w-]+(?:\/[\w-]+)*\/(?:\*|[\w-]+)$/.test(w))))
               return unavailable("Racines du workspace à vérifier.");
             await mkdir(join(prepared,name,".."),{recursive:true});
-            if (chosen.length && name === "package.json") await writeFile(join(prepared,name),JSON.stringify(value));
+            if ((chosen.length || aligned) && name === "package.json") await writeFile(join(prepared,name),JSON.stringify(value));
             else await copyFile(join(source,name),join(prepared,name));
           }
-          await copyFile(join(source,lock),join(prepared,lock));
-          try { await install(prepared,profile,!!chosen.length,git,image); }
+          if (aligned) await writeFile(join(prepared,lock),aligned.lock);
+          else await copyFile(join(source,lock),join(prepared,lock));
+          try { await install(prepared,attemptProfile,!!chosen.length,updateWorkspace,image,cache); }
           catch (error) {
             if (error instanceof PeerResolutionError) return {scope,status:"blocked",message:error.message.slice(0,320)};
             if (error instanceof Error && ["peer","engine"].includes(error.message))
@@ -360,7 +394,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
           }
         }
         const resolved=manifest ? await readFile(join(prepared,lock),"utf8") : "";
-        if (chosen.length && (!publicLock(resolved) || !exactLock(resolved,chosen)))
+        if ((chosen.length || updateWorkspace) && (!publicLock(resolved) || !exactLock(resolved,chosen)))
           return unavailable("Versions réellement résolues différentes ou registre non confirmé.");
         stage = "Exécution sans réseau";
         if (correction) {
@@ -368,16 +402,25 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
           trials.push(...comparison.slice(0,-1));
           return comparison.at(-1)!;
         }
-        const key=trialKey([target.id,repo,target.root,commit,deployment,branch,profile,image,worker,artifacts,resolved,pkg,chosen]);
+        const preparedManifest=requireBuild ? await readFile(join(prepared,member,"package.json"),"utf8") : "";
+        const key=trialKey([target.id,repo,target.root,commit,deployment,branch,attemptProfile,updateWorkspace,image,worker,artifacts,resolved,pkg,chosen]);
         return await reuseTrial(key,async()=>{
           const output=await runCommand("docker",args,{timeout:660_000});
           stage="Lecture du rapport isolé";
           return JSON.stringify(report.parse(JSON.parse(output)));
         },
-          raw=>{ const result=trialReport(scope,raw,node,engine || undefined); runtime=JSON.parse(raw).node; return result; });
+          raw=>{
+            const result=trialReport(scope,raw,attemptProfile.node,aligned?.node || engine || undefined);
+            if (!rehearsal) runtime=JSON.parse(raw).node;
+            return requireBuild ? checkedBuild(result,raw,git?"vercel-build":custom?"build:vercel":"build",
+              preparedManifest,resolved,git) : result;
+          });
       } catch {
         return unavailable(stage+" non confirmée.");
-      } finally { await rm(prepared,{recursive:true,force:true}); }
+      } finally {
+        if (cache) await rm(cache,{recursive:true,force:true});
+        await rm(prepared,{recursive:true,force:true});
+      }
     };
     if (kind === "correction") {
       const diagnostic = correctionDiagnostic(target.sourceBlock!);
@@ -396,8 +439,14 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
       trials.push(await attempt(correction.changes,correction));
       return trials;
     }
+    // Simulations stay separate from the selection of version changes.
+    if (git && modes.length) {
+      trials.push(await attempt([],undefined,modes[0]),await attempt([],undefined,modes[0],true));
+      return trials;
+    }
     const baseline=await attempt([]);
     trials.push(baseline);
+    for (const mode of modes) trials.push(await attempt([],undefined,mode));
     if (!manifest || git || !changes.length || !review || baseline.status!=="passed") return trials;
     const pkg=JSON.parse(manifest);
     stage="Contrôle des alertes des versions proposées";
@@ -410,6 +459,12 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
       const name=change.split(" · ")[0];
       return intermediate(change,pkg.dependencies?.[name] ?? pkg.devDependencies?.[name],runtime,selected);
     },14,Date.now()+600000,peerGroups);
+    if (review.decision.selected.length) {
+      for (const mode of modes) {
+        if (mode.mode==="receipt" || mode.mode==="aligned")
+          trials.push(await attempt(review.decision.selected,undefined,mode));
+      }
+    }
     return trials;
   } catch {
     return [...trials,unavailable(stage+" non confirmée. Aucun changement appliqué.")];
