@@ -81,6 +81,10 @@ test("Un accueil vide et un script imitant du contenu ne constituent pas une pag
   assert.ok(staticHome("<body><main>Bonjour</main></body>"));
   assert.ok(!staticHome("<body><script>'<h1>Bonjour</h1>'</script><main></main></body>"));
   assert.equal(diagnose({stderr:"trying to use tailwindcss directly as a PostCSS plugin"}).flag,"postcss");
+  assert.equal(diagnose({stdout:"> prisma generate && next build",stderr:"Type error: TS2769"}).flag,"types");
+  assert.equal(diagnose({stderr:"sh: 1: pnpm: not found"}).flag,"command");
+  assert.equal(diagnose({stderr:"not a git repository"}).flag,"git");
+  assert.equal(diagnose({stderr:"Configuration must contain projectId"}).flag,"env");
 });
 test("Le verrou et les versions doivent correspondre à la proposition testée",()=>{
   const versions={lib:"1.0.0"};

@@ -13,14 +13,18 @@ function diagnose(child) {
     /Executable doesn't exist|missing dependencies to run browsers|browserType.launch:/i.test(text)?"browser":
     child.error?.code==="ETIMEDOUT"?"timeout":
     /No tests found|No test files found|no test specified/i.test(text)?"empty":
+    code || /Type error:/.test(text)?"types":
+    /not a git repository|fatal: .*HEAD|ambiguous argument .*HEAD/i.test(text)?"git":
+    /command not found|[/:] (?:[\w.-]+): not found|spawn \S+ ENOENT/i.test(text)?"command":
+    /heap out of memory|allocation failed|exit code 137/i.test(text)?"memory":
     /tailwindcss.{0,60}directly as a PostCSS plugin|@tailwindcss\/postcss/i.test(text)?"postcss":
     /next\/font|fonts\.googleapis\.com|Failed to fetch .{0,80} from Google Fonts/i.test(text)?"fonts":
     /binaries\.prisma\.sh/i.test(text)?"prismaEngine":
     /ENETUNREACH|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|ENOTCACHED|network socket disconnected/i.test(text)?"network":
-    /DATABASE_URL|missing.*env|environment variable|not configured|must be set|api key|missing required|is required/i.test(text)?"env":
-    /prisma generate|@prisma\/client did not initialize|\.prisma\/client/i.test(text)?"prisma":
+    /DATABASE_URL|missing.*env|environment variable|not configured|must be set|api key|missing required|is required|configuration must contain|missing.*(?:dataset|projectId)|NEXT_PUBLIC_/i.test(text)?"env":
+    /(?:run|execute) .?prisma generate|@prisma\/client did not initialize|\.prisma\/client/i.test(text)?"prisma":
     /Cannot find (?:module|package)|Can't resolve|MODULE_NOT_FOUND|Could not resolve/i.test(text)?"module":
-    code || /Type error:/.test(text)?"types":
+    /Error occurred prerendering|Failed to collect page data|Export encountered errors/i.test(text)?"prerender":
     /\[eslint\]|@typescript-eslint\//.test(text)?"lint":
     /ERR_REQUIRE_ESM|ERR_PACKAGE_PATH_NOT_EXPORTED/i.test(text)?"esm":"exit";
   return {flag,code,pkg,...(loc&&{file:loc[1],line:Number(loc[2])})};
@@ -39,8 +43,9 @@ function probe(cwd,env,versions) {
   }
   const step=versions.next?"nextPage":versions["react-scripts"]?"reactPage":null;
   if(!step)return;
-  const child=spawnSync("node",["/behavior.cjs",step,"{}"],{cwd,env,timeout:25000,stdio:"ignore"});
-  if(child.error || child.status!==0) return {step,flag:child.status===1?"render":"unconfirmed"};
+  const child=spawnSync("node",["/behavior.cjs",step,"{}","--catalog"],{cwd,env,timeout:25000,stdio:"ignore"});
+  const flags={1:"render",10:"redirect",11:"httpClient",12:"httpServer",13:"html",14:"startup",15:"scriptError",16:"emptyRoot"};
+  if(child.error || child.status!==0) return {step,flag:flags[child.status]||"unconfirmed"};
   return {step};
 }
 
@@ -51,7 +56,8 @@ function run(profile) {
   const out=[],env={PATH:"/usr/local/bin:/usr/bin:/bin",HOME:"/tmp",CI:"true",HUSKY:"0",
     GIT_CONFIG_NOSYSTEM:"1",npm_config_offline:"true",NEXT_TELEMETRY_DISABLED:"1"};
   fs.cpSync("/source",cwd,{recursive:true});
-  fs.cpSync("/prepared",cwd,{recursive:true,verbatimSymlinks:true});
+  fs.cpSync("/prepared",cwd,{recursive:true,verbatimSymlinks:true,filter:file=>file!=="/prepared/.vigie-cli"});
+  if(profile.pnpm)env.PATH="/prepared/.vigie-cli/.bin:"+env.PATH;
   for (const section of ["dependencies","devDependencies","optionalDependencies"]) {
     for(const n of Object.keys(app[section]||{})) app[section][n]=plan.dependencies[n];
   }

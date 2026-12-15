@@ -5,6 +5,9 @@ const path = require("node:path");
 const local = require("node:module").createRequire(path.join(process.cwd(),"package.json"));
 const {spawn}=require("node:child_process");
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// Other callers keep their boolean result. The catalog gets a bounded exit
+// code, without the page, destination URL, stack trace or server output.
+function pageFailure(code) { return process.argv[4]==="--catalog" ? code : false; }
 
 async function nextPage() {
   if (!fs.existsSync(".next/BUILD_ID")) return;
@@ -17,14 +20,16 @@ async function nextPage() {
       if (!response) {await wait(250); continue;}
       if (response.status>=300 && response.status<400 && response.headers.has("location")) {
         url=new URL(response.headers.get("location"),url);
-        if (url.origin!==origin) return false;
+        if (url.origin!==origin) return pageFailure(10);
         continue;
       }
-      if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) return false;
+      if (response.status>=500) return pageFailure(12);
+      if (response.status>=400) return pageFailure(11);
+      if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) return pageFailure(13);
       const html=await response.text();
-      return /<body\b/i.test(html) && /<main\b|<h1\b|<form\b|<nav\b|<header\b/i.test(html);
+      return (/<body\b/i.test(html) && /<main\b|<h1\b|<form\b|<nav\b|<header\b/i.test(html)) || pageFailure(13);
     }
-    return false;
+    return pageFailure(14);
   } finally {server.kill();}
 }
 
@@ -134,7 +139,8 @@ async function reactPage() {
   try {
     await wait(1800);
     const root=dom.window.document.getElementById("root");
-    return !errors && !!root?.querySelector("input,button,main,h1,form,a[href]") && !!root.textContent.trim();
+    if (errors) return pageFailure(15);
+    return (!!root?.querySelector("input,button,main,h1,form,a[href]") && !!root.textContent.trim()) || pageFailure(16);
   } finally {dom.window.close();}
 }
 
@@ -180,7 +186,7 @@ function listCheck({file,symbol}) {
 async function main() {
   const fn=({nextPage,reactPage,schemaCheck,listCheck})[process.argv[2]];
   const ok=await fn(JSON.parse(process.argv[3]));
-  process.exit(ok===true ? 0 : ok===false ? 1 : 2);
+  process.exit(ok===true ? 0 : ok===false ? 1 : typeof ok==="number" && ok>=10 && ok<=16 ? ok : 2);
 }
 module.exports={schemaCheck};
 if (require.main===module) main().catch(()=>process.exit(2));
