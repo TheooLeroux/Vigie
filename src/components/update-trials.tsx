@@ -1,11 +1,23 @@
 import type { UpdateResult } from "@/lib/updates/types";
 
 export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]>}) {
-  const {decision,trials}=review;
-  if (!decision && !trials?.length) return null;
+  const {decision,trials,correction}=review;
+  if (!decision && !trials?.length && !correction) return null;
   const count=decision?.selected.length ?? 0;
   const pending=trials?.filter(t=>t.status!=="passed" && !t.scope.startsWith("Candidat ·")) ?? [];
   return <div className="update-trials">
+    {correction && <section>
+      <strong>Correction du code · {({
+        incomplete:"Essai incomplet", unconfirmed:"Erreur non reproduite",
+        blocked:"Essai en échec", compiled:"Compilation réussie en isolation",
+      })[correction.status]}</strong>
+      <p><code>{correction.file}</code> · ligne {correction.line} · révision <code>{correction.commit.slice(0,8)}</code></p>
+      {correction.rule === "zod4"
+        ? <p>Remplacer <code>errorMap</code> par <code>error</code> en conservant le message du formulaire.
+          {" "}Essai avec Zod {correction.zod?.before} → {correction.zod?.after}. Vérifier les messages de validation du formulaire.</p>
+        : <p>Retirer l’import inutilisé <code>{correction.symbol}</code>. Vérifier les effets éventuels du chargement du module.</p>}
+      <p>Proposition à examiner séparément du catalogue. Aucune modification du dépôt ni autorisation de publication.</p>
+    </section>}
     {decision && <>
       <strong>{count ? (count===1?"1 changement validé hors ligne":count+" changements validés ensemble hors ligne") :
         "Aucune combinaison validée hors ligne"}</strong>

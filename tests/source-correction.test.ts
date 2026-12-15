@@ -1,0 +1,144 @@
+import "./auth-fixture";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { UpdateTrials } from "../src/components/update-trials";
+import { assessmentResultIsSafe } from "../src/lib/updates/assessment";
+import { correctionDiagnostic, correctedSource, planCorrection, type CorrectionTrial } from "../src/lib/updates/source-correction";
+import { compareCorrection, trialKind, runCorrectionTrial, offlineArguments } from "../src/lib/updates/isolated-review";
+import type { UpdateTarget } from "../src/lib/updates/types";
+
+const {matchesDiagnostic} = createRequire(import.meta.url)("../scripts/isolated-review.cjs");
+const reason = "Mise à jour bloquée. components/contact-content.tsx, ligne 3 (TS2769). Zod 4 refuse l’option errorMap. Adaptez le schéma du formulaire.";
+const zod = correctionDiagnostic(reason)!;
+const eslint = correctionDiagnostic("Mise à jour bloquée. src/pages/onboarding/Step8Results.tsx, ligne 6. Corrigez la règle ESLint @typescript-eslint/no-unused-vars pour que la compilation CI réussisse.")!;
+const schema = 'import {z} from "zod";\nconst schema = z.enum(["a","b"], {\n  errorMap: () => ({message: "Choix requis"})\n});';
+const commit = "b".repeat(40);
+const correction = ():CorrectionTrial => ({description:{...zod,symbol:"errorMap",commit,status:"incomplete"},content:"private",changes:[],callLine:2});
+
+test("Le bilan exige le diagnostic précis et une racine Git autonome",()=>{
+  const target = {mode:"git",provider:"vercel",root:"",unavailable:reason,sourceBlock:reason} as UpdateTarget;
+  assert.equal(trialKind(target),"correction");
+  assert.equal(trialKind({...target,root:"apps/demo"}),undefined);
+  assert.equal(trialKind({...target,unavailable:"autre"}),undefined);
+  for (const path of ["../demo.tsx","/app.tsx","node_modules/app.tsx","app//demo.tsx","test.d.ts","file.js"]) {
+    assert.equal(correctionDiagnostic(reason.replace(zod.file,path)),undefined);
+  }
+  assert.equal(correctionDiagnostic(reason.replace("TS2769","TS2305")),undefined);
+  assert.equal(correctionDiagnostic(reason+"\n"),undefined);
+});
+
+test("Zod 4 conserve le message, les espaces et les autres options du fichier",()=>{
+  const source = schema.replaceAll("\n","\r\n")+'\r\n// errorMap';
+  assert.equal(correctedSource(zod,source)?.content,source.replace("errorMap:","error:"));
+  assert.equal(correctedSource({...zod,line:2},schema)?.symbol,"errorMap");
+  for (const bad of [schema.replace('"zod"','"other"'),schema.replace("() =>","(ctx) =>"),
+    schema.replace("message:","other:"),schema.replace("errorMap:","error: existing, errorMap:"),schema+"(",
+    schema.replace("const schema =","const schema = (z: any) =>"),schema.replace("z.enum","other.enum"),schema.replace("const schema","\n\nconst schema")])
+    assert.equal(correctedSource(zod,bad),undefined);
+});
+
+test("ESLint ne retire qu’un import unique sans référence JSX, type ou valeur",()=>{
+  const unused = (input:string) => correctedSource(eslint,"\n".repeat(5)+input)?.content.trim();
+  assert.equal(unused('import { A, B } from "x";\nconst x = <A/>;'),'import { A } from "x";\nconst x = <A/>;');
+  assert.equal(unused('import { A, B } from "x";\ntype T = B;'),'import { B } from "x";\ntype T = B;');
+  assert.equal(unused('import { A as Alias } from "x";\nconst a = 1;'),"const a = 1;");
+  for (const input of ['import { A, B } from "x";','import A from "x"; void A;', 'import React from "react";',
+    'import { A } from "x"; const x = <A />;', 'import "x";','const a = request();', 'import { A } from "x"; eval(A);'])
+    assert.equal(unused(input),undefined);
+});
+
+test("Le plan exige la révision, le chemin du fichier et une version Zod 4 admissible",async()=>{
+  const dir = mkdtempSync(join(tmpdir(),"review-plan-"));
+  try {
+    mkdirSync(join(dir,"components"));
+    writeFileSync(join(dir,zod.file),schema);
+    const lock = JSON.stringify({packages:{"node_modules/zod":{version:"3.25.76"}}});
+    const manifest = JSON.stringify({dependencies:{zod:"^3.0.0"}});
+    const plan = (files:string[], allow:boolean) => planCorrection(zod,commit,dir,files,lock,manifest,"24",
+      async()=>[{version:"4.6.7"},{version:"3.25.76"}],async(_,versions)=>allow ? versions : []);
+    assert.equal(await plan([],true),undefined);
+    assert.equal(await plan([zod.file],false),undefined);
+    const candidate = await plan([zod.file],true);
+    assert.deepEqual(candidate?.changes,["zod · 3.25.76 → 4.6.7"]);
+    assert.equal(candidate?.description.commit,commit);
+    assert.doesNotMatch(JSON.stringify(candidate?.description),/Choix requis/);
+  } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test("Les journaux bruts restent isolés et seule l’erreur attendue déclenche le second essai",()=>{
+  const log = zod.file+"(3,5): error TS2769: No overload matches this call.\n'errorMap' does not exist in type 'ZodParams'";
+  assert.ok(matchesDiagnostic(log,zod));
+  assert.ok(matchesDiagnostic(log.replace("(3,","(2,"),{...zod,callLine:2}));
+  assert.ok(!matchesDiagnostic(log,{...zod,line:33}));
+  const probe = {...eslint,symbol:"Unused"};
+  const lint = eslint.file+"\n  Line 6:10:  'Unused' is defined but never used  @typescript-eslint/no-unused-vars";
+  assert.ok(matchesDiagnostic(lint,probe));
+  assert.ok(!matchesDiagnostic(lint,{...probe,symbol:"Other"}));
+  assert.ok(!matchesDiagnostic(lint,{...probe,line:60}));
+  assert.ok(!matchesDiagnostic(lint.replace("Line 6:", "unrelated.tsx\n  Line 6:"),probe));
+  assert.ok(!matchesDiagnostic(log.replace("\n'", "\nother.tsx(3,5): '"),zod));
+});
+
+test("Une compilation après correction n’autorise jamais une installation",async()=>{
+  const fixed = correction();
+  const result = await compareCorrection(fixed,"24",undefined,async after=>JSON.stringify(after ?
+    {node:"24.1.0",passed:["test","build"]} : {node:"24.1.0",passed:[],step:"build",matched:true,reason:"exit"}));
+  assert.deepEqual(result.map(t=>t.status),["blocked","passed"]);
+  assert.equal(fixed.description.status,"compiled");
+  const review = {kind:"catalog" as const,offers:[],blocker:reason,correction:fixed.description,trials:result};
+  const html = renderToStaticMarkup(createElement(UpdateTrials,{review}));
+  assert.match(html,/Compilation réussie en isolation/);
+  assert.match(html,/contact-content.tsx/);
+  assert.doesNotMatch(html,/private/);
+  assert.equal(assessmentResultIsSafe({review,targetId:"x",name:"test",warnings:[],message:"",stage:"completed",assessment:{changes:["x"]}}),false);
+});
+
+test("Docker applique la correction uniquement au second conteneur et conserve le fichier d’origine",
+  {skip: process.env.VIGIE_TEST_DOCKER !== "1"}, async()=>{
+  const work = mkdtempSync(join(tmpdir(),"correction-docker-"));
+  const source = join(work,"source"), prepared = join(work,"prepared");
+  try {
+    mkdirSync(join(source,"components"),{recursive:true});
+    mkdirSync(prepared);
+    writeFileSync(join(source,zod.file),schema);
+    const manifest = JSON.stringify({scripts:{build:"node check.cjs"}});
+    for (const dir of [source,prepared]) writeFileSync(join(dir,"package.json"),manifest);
+    // Stand-in for a compiler, testing file mounts and the diagnostic protocol only.
+    writeFileSync(join(source,"check.cjs"),[
+      'const input = require("node:fs").readFileSync("components/contact-content.tsx","utf8");',
+      'if (input.includes("errorMap:")) {',
+      '  console.error("components/contact-content.tsx(2,1): error TS2769: \'errorMap\' does not exist");',
+      '  process.exit(1);',
+      '}',
+      'if (!input.includes("error:") || !input.includes("Choix requis")) process.exit(2);',
+    ].join("\n"));
+    const profile = {git:false, member:"", node:"24", custom:false, pnpm:false};
+    const trial = correction();
+    trial.content = correctedSource(zod,schema)!.content;
+    const reports = await runCorrectionTrial(trial,work,offlineArguments(source,prepared,profile),profile);
+    assert.deepEqual(reports.map(t=>t.status),["blocked","passed"]);
+    assert.equal(trial.description.status,"compiled");
+    assert.equal(readFileSync(join(source,zod.file),"utf8"),schema);
+  } finally {rmSync(work,{recursive:true,force:true});}
+});
+
+test("Une erreur différente, des tests seuls ou une compilation en échec ne valident rien",async()=>{
+  const fixed = correction();
+  await compareCorrection(fixed,"24",undefined,async after=>{
+    assert.equal(after,false);
+    return JSON.stringify({node:"24.1.0",passed:[],step:"build",reason:"exit"});
+  });
+  assert.equal(fixed.description.status,"unconfirmed");
+  for (const outcome of [{passed:["test"]},{passed:[],step:"build",reason:"exit"},{passed:["build"],node:"24.2.0"}]) {
+    const trial = correction();
+    await compareCorrection(trial,"24",undefined,async after=>JSON.stringify({node:"24.1.0",...(after ? outcome :
+      {passed:[],step:"build",matched:true,reason:"exit"})}));
+    assert.notEqual(trial.description.status,"compiled");
+  }
+});

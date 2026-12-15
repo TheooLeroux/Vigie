@@ -10,6 +10,7 @@ import { PeerResolutionError, runCommand } from "./process";
 import { readRailwayInstance } from "./providers";
 import { inspectHost, prepareRailpack } from "./trial-host";
 import { repairReasons } from "./project-repair";
+import { correctionDiagnostic, planCorrection, type CorrectionTrial } from "./source-correction";
 import type { UpdateResult, UpdateTarget } from "./types";
 
 export type Trial = NonNullable<NonNullable<UpdateResult["review"]>["trials"]>[number];
@@ -26,7 +27,7 @@ export function directOffers(service: string, updates: readonly string[], versio
   });
 }
 const steps = z.enum(["syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
-const report = z.object({ passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
+const report = z.object({ matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
   reason: z.enum(["network","environment","timeout","module","hosting","typescript","exit"]).optional() });
 const reasons = { network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
   timeout:"délai dépassé", module:"module introuvable", hosting:"paramètres de l’hébergeur requis",
@@ -38,7 +39,7 @@ export function trialReport(scope: string, raw: string, expected: string, engine
   const r = report.parse(JSON.parse(raw));
   if (!satisfies(r.node, expected)) throw new Error("Runtime inattendu");
   const done = r.passed.map(s => labels[s]).join(", ");
-  const prefix = "Node " + r.node + (done ? " · " + done + " validés. " : ". ");
+  const prefix = "Node " + r.node + (done ? " · Contrôles réussis · " + done + ". " : ". ");
   if (engine !== undefined && (typeof engine!=="string" || !satisfies(r.node,engine)))
     return {scope,status:"blocked",message:prefix+"Moteur Node en dehors de la contrainte du manifeste."};
   if (r.step || r.reason) return { scope, status: r.reason === "typescript" || r.reason === "exit" ? "blocked" : "incomplete",
@@ -58,6 +59,7 @@ export function trialKind(t: UpdateTarget) {
   if (t.provider !== "vercel" || !t.sourceBlock) return;
   if (t.sharedLock?.manager === "npm" && t.sourceBlock === repairReasons.archive) return "git";
   if (t.root || t.sharedLock) return;
+  if (t.sourceBlock === t.unavailable && correctionDiagnostic(t.sourceBlock)) return "correction";
   if (t.sourceBlock.includes("script build:vercel")) return "custom";
   if (t.sourceBlock.includes("reçu de validation de Vigie") || t.sourceBlock.includes("construit le candidat avec Node")) return "runtime";
 }
@@ -161,6 +163,40 @@ export function railwayActivity(raw: unknown, deployment: string, scheduled: boo
     " (Paris). "+(active.instances.some(i=>i.status==="RUNNING")?"Traitement en cours.":"Tâche au repos.")+" Le résultat métier reste à vérifier."};
 }
 
+// Compare the source before and after the edit against the same immutable dependencies.
+// Neither outcome participates in chooseTrials or authorizes a publication.
+export async function compareCorrection(correction: CorrectionTrial, node: string, engine: unknown,
+  execute: (corrected: boolean) => Promise<string>): Promise<Trial[]> {
+  const change = correction.description;
+  const before = report.parse(JSON.parse(await execute(false)));
+  const prior = trialReport("Avant correction",JSON.stringify(before),node,engine);
+  if (!before.matched || !before.step || !["typecheck","type-check","build"].includes(before.step)) {
+    change.status = "unconfirmed";
+    return [prior, {scope:"Correction",status:"incomplete",message:"L’erreur ciblée n’a pas été reproduite. Aucun changement testé."}];
+  }
+  const reproduced: Trial = {scope:"Avant correction",status:"blocked",message:"Erreur reproduite sur le fichier et la ligne signalés."};
+  const after = report.parse(JSON.parse(await execute(true)));
+  const result = trialReport("Après correction",JSON.stringify(after),node,engine);
+  if (result.status === "passed" && (!after.passed.includes("build") || after.node !== before.node || after.matched)) {
+    return [reproduced,{scope:result.scope,status:"incomplete",message:"Compilation comparable non confirmée."}];
+  }
+  change.status = result.status === "passed" ? "compiled" : result.status;
+  return [reproduced,result];
+}
+
+export async function runCorrectionTrial(correction: CorrectionTrial, work: string, args: string[], profile: Profile, engine?: unknown) {
+  const {file,line,rule,symbol} = correction.description;
+  const probe = {file,line,rule,symbol,callLine:correction.callLine};
+  const patch = join(work,"correction.tsx");
+  await writeFile(patch,correction.content,{flag:"wx",mode:0o644});
+  return compareCorrection(correction,profile.node,engine, async corrected => {
+    const command = [...args];
+    command[command.length-1] = JSON.stringify({...profile,probe,corrected});
+    if (corrected) command.splice(1,0,...mount(patch,"/correction.tsx"));
+    return runCommand("docker",command,{timeout:660_000});
+  });
+}
+
 export async function isolatedReviews(target: UpdateTarget, commit: string, deployment: string, branch: string | undefined, changes: string[], review?: UpdateResult["review"]) {
   const kind = trialKind(target), trials: Trial[] = [];
   if (!kind) return trials;
@@ -230,7 +266,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error("Image non confirmée");
     const worker=await readFile(join(process.cwd(),"scripts/isolated-review.cjs"),"utf8");
     let runtime = node;
-    const attempt = async (chosen:string[]):Promise<Trial> => {
+    const attempt = async (chosen:string[], correction?: CorrectionTrial):Promise<Trial> => {
       const prepared = await trialDirectory(work);
       try {
         const args = offlineArguments(source,prepared,profile).map(a=>a===tag ? image : a);
@@ -265,6 +301,11 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         if (chosen.length && (!publicLock(resolved) || !exactLock(resolved,chosen)))
           return unavailable("Versions réellement résolues différentes ou registre non confirmé.");
         stage = "Exécution sans réseau";
+        if (correction) {
+          const comparison = await runCorrectionTrial(correction,work,args,profile,engine || undefined);
+          trials.push(...comparison.slice(0,-1));
+          return comparison.at(-1)!;
+        }
         const key=trialKey([target.id,repo,target.root,commit,deployment,branch,profile,image,worker,artifacts,resolved,pkg,chosen]);
         return await reuseTrial(key,async()=>{
           const output=await runCommand("docker",args,{timeout:660_000});
@@ -276,6 +317,18 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         return unavailable(stage+" non confirmée.");
       } finally { await rm(prepared,{recursive:true,force:true}); }
     };
+    if (kind === "correction") {
+      const diagnostic = correctionDiagnostic(target.sourceBlock!);
+      if (!review || !diagnostic || !manifest || !artifacts || pnpm || !JSON.parse(manifest).scripts?.build)
+        return [...trials,unavailable("Correction à vérifier manuellement. Un verrou npm et une commande de compilation sont requis.")];
+      stage = "Préparation de la correction";
+      const correction = await planCorrection(diagnostic,commit,root,files,artifacts,manifest,node);
+      if (!correction)
+        return [...trials,unavailable("Correction non déterminée. Vérifier la ligne, les usages et les versions admissibles du projet.")];
+      review.correction = correction.description;
+      trials.push(await attempt(correction.changes,correction));
+      return trials;
+    }
     const baseline=await attempt([]);
     trials.push(baseline);
     if (!manifest || git || !changes.length || !review || baseline.status!=="passed") return trials;

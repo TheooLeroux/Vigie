@@ -79,9 +79,20 @@ export type CatalogLockReport = {
   affected?: string[];
   manual?: boolean;
 };
+export type SourceCorrection = {
+  file: string;
+  line: number;
+  commit: string;
+  rule: "zod4" | "unused-import";
+  symbol: string;
+  zod?: { before: string; after: string };
+  status: "incomplete" | "unconfirmed" | "blocked" | "compiled";
+};
+
 export type UpdateResult = {
   preflightOnly?: true;
   review?: { kind: "catalog" | "sources" | "postgres" | "wordpress"; blocker: string; offers: string[];
+    correction?: SourceCorrection;
     decision?: {selected:string[]; deferred:{change:string;reason:string}[]; attempts:number; limited:boolean};
     trials?: { scope: string; status: "passed" | "blocked" | "incomplete"; message: string }[] };
   catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number; lock?: CatalogLockReport };
