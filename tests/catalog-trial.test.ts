@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import { ageRefusals, prepareSchemaEngine } from "../src/lib/updates/catalog-preparation";
 import { browserPlan, catalogTrialReport, comparisonName, extractCatalog, installArgs, trialInputs } from "../src/lib/updates/catalog-trial";
 import { runCommand } from "../src/lib/updates/process";
 import { mkdtemp, rm, readdir } from "node:fs/promises";
@@ -9,6 +12,29 @@ import { join } from "node:path";
 import { readCatalogLock } from "../src/lib/updates/catalog-lock";
 
 const node="24.24.0";
+test("Le motif pnpm est limité aux versions directes vérifiées",()=>{
+  const line="  @types/react@19.3.4 was published at 2026-12-14T16:42:26.724Z, within the minimumReleaseAge cutoff";
+  const error="[ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION]\n"+line+"\nprivé";
+  assert.deepEqual(ageRefusals(error,{"@types/react":"19.3.4"}),[{name:"@types/react",version:"19.3.4",published:"2026-12-14T16:42:26.724Z"}]);
+  assert.deepEqual(ageRefusals(error,{"@types/react":"19.3.3"}),[]);
+  assert.deepEqual(ageRefusals(line,{"@types/react":"19.3.4"}),[]);
+});
+test("Le moteur Prisma exige la révision du verrou et une empreinte conforme",async()=>{
+  const tmp=await mkdtemp(join(tmpdir(),"catalog-engine-"));
+  const raw=Buffer.from([127,69,76,70,0]);
+  const packages=[{name:"@prisma/engines-version",version:"8.1.0-1."+"f".repeat(40)}];
+  const get=(digest:string)=>async(url:Parameters<typeof fetch>[0])=>{
+    assert.ok(String(url).startsWith("https://binaries.prisma.sh/all_commits/"+"f".repeat(40)+"/"));
+    return new Response(String(url).endsWith(".gz")?new Uint8Array(gzipSync(raw)):digest);
+  };
+  try {
+    assert.equal(await prepareSchemaEngine(tmp,[],get("")),undefined);
+    if(process.arch==="x64"){
+      await assert.rejects(prepareSchemaEngine(tmp,packages,get("incorrect")));
+      assert.equal(await prepareSchemaEngine(tmp,packages,get(createHash("sha256").update(raw).digest("hex"))),join(tmp,"schema-engine"));
+    }
+  } finally {await rm(tmp,{recursive:true,force:true});}
+});
 test("Un contre-essai cible un seul import modifié ou une seule montée majeure",()=>{
   const before={chart:"3.0.0",css:"3.0.0","@types/node":"24.0.0"};
   const after={chart:"3.1.0",css:"4.0.0","@types/node":"22.0.0"};
