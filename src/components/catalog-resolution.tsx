@@ -16,7 +16,9 @@ export function CatalogResolution({selection}: {selection?: Selection}) {
   const different = lock.requested.some(c=>!selection.changes.includes(c));
   return <details>
     <summary>Résolution stricte {lock.manager} · {lock.attempts} {lock.attempts === 1 ? "essai" : "essais"}</summary>
-    <p>Simulation à partir de {selection.examined} dépendances directes. Les réglages privés, les scripts et la compilation du projet restent à vérifier.</p>
+    <p>Simulation à partir de {selection.examined} dépendances directes. {lock.partial?.trials ?
+      "Essais hors ligne sur la révision déployée, sans correction du code. Les réglages privés et le résultat Vercel restent à confirmer." :
+      "Les réglages privés, les scripts et la compilation du projet restent à vérifier."}</p>
     {lock.partial && <>
       <p>Alternative à valider · {selection.changes.length} changement(s) direct(s) · aucune alerte supplémentaire détectée.</p>
       {!!lock.partial.held.length && <p>Versions maintenues pour éviter une régression · {lock.partial.held.join(", ")}</p>}
@@ -25,6 +27,12 @@ export function CatalogResolution({selection}: {selection?: Selection}) {
         <ul>{lock.partial.pins.map(p=><li key={p.parent+">"+p.child}>{p.parent} → {p.child} · {p.from} → {p.to}</li>)}</ul>
       </>}
       <p>Signalements évités · {lock.partial.avoided.join(", ")}</p>
+      {!!lock.partial.trials?.length && <>
+        <strong>Essais isolés · publication suspendue</strong>
+        <ul>{lock.partial.trials.map((t,i)=><li key={i}>
+          <strong>{t.scope} · {({passed:"réussi",blocked:"bloqué",incomplete:"à confirmer"})[t.status]}</strong> — {t.message}
+        </li>)}</ul>
+      </>}
     </>}
     {lock.previousFindings !== undefined && <p>Signalements OSV sur l’inventaire de départ · {lock.previousFindings}. Sur le verrou simulé · {lock.findings}, dont {lock.added} nouveaux.</p>}
     {lock.packages !== undefined && lock.previousFindings === undefined && <p>Comparaison de sécurité initiale indisponible. Aucun gain confirmé.</p>}

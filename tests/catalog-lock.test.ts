@@ -10,6 +10,10 @@ import type { UpdateResult } from "../src/lib/updates/types";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CatalogResolution } from "../src/components/catalog-resolution";
+import { exerciseCatalog } from "../src/lib/updates/catalog-trial";
+import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const before = { eslint:"9.39.5", app:"1.0.0" };
 const proposed = { eslint:"10.17.0", app:"2.0.0" };
@@ -35,6 +39,20 @@ test("Catalogue · Docker confirme les verrous npm et pnpm et refuse un conflit 
       const patched=await resolveCatalogLock(manager,node,debug,undefined,undefined,rules);
       assert.ok("packages" in original && "packages" in patched);
       assert.ok(verifyPins(original,patched,rules));
+      const work=await mkdtemp(join(tmpdir(),"catalog-trial-"));
+      try {
+        const root=join(work,"src");
+        await mkdir(root);
+        const pkg=JSON.stringify({name:"original",private:true,dependencies:{debug:"4.0.0"},
+          scripts:{postinstall:"exit 2",test:"node verify.cjs",build:"node build.cjs"}});
+        await writeFile(join(root,"package.json"),pkg);
+        await writeFile(join(root,"verify.cjs"),'require("debug");if(require("./package.json").dependencies.debug!=="4.3.4" || process.env.DATABASE_URL)process.exit(1);');
+        await writeFile(join(root,"build.cjs"),'const fs=require("fs");fs.mkdirSync("dist");fs.writeFileSync("dist/index.html","ok");');
+        const steps=await exerciseCatalog(work,root,[],{manager,node,versions:debug,lock:patched,pins:rules});
+        assert.deepEqual(steps.map(t=>t.status),["passed","passed","passed"],JSON.stringify(steps));
+        assert.equal(await readFile(join(root,"package.json"),"utf8"),pkg);
+        await assert.rejects(readFile(join(root,"dist/index.html")));
+      } finally {await rm(work,{recursive:true,force:true});}
       const blocked=await resolveCatalogLock(manager,node,{react:"18.3.1","react-dom":"19.2.0"});
       assert.ok("reason" in blocked);
       if (manager==="npm") {

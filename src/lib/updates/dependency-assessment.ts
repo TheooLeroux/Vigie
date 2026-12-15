@@ -55,7 +55,12 @@ export async function assessHosted(target: UpdateTarget, result: UpdateResult, i
   const node = build?.node ?? (git || reproduced ? catalogNode : undefined);
   if (versions && reproduced) result.warnings.push("Simulation fondée sur le reçu et la copie exacte du verrou de production. Installation initiale non attestée.");
   if (versions && node) return assessCatalog(result, versions, node, scope.productionId, !build || manager === "pnpm", readers.propose, {},
-    workerCatalog({ manager, inventory: reproduced ?? coverage?.lockVersions ?? coverage?.inventory }));
+    workerCatalog({ manager, inventory: reproduced ?? coverage?.lockVersions ?? coverage?.inventory,
+      trial: async (chosen,lock,pins,runtime) => {
+        const { runCatalogTrial } = await import("./catalog-trial");
+        return runCatalogTrial(target,scope.commit,scope.productionId,typeof request==="string"?request:undefined,
+          {manager,versions:chosen,lock,pins,node:runtime});
+      } }));
   preliminary(result, `Source et configuration Vercel vérifiées. La sélection des versions ${manager} et les tests restent à effectuer lors de la mise à jour.`);
 }
 

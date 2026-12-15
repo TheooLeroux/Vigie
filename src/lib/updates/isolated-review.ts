@@ -76,9 +76,9 @@ export function trialKind(t: UpdateTarget) {
   if (t.sourceBlock.includes("script build:vercel")) return "custom";
   if (t.sourceBlock.includes("reçu de validation de Vigie") || t.sourceBlock.includes("construit le candidat avec Node")) return "runtime";
 }
-const hardening = ["run","--rm","--init","--read-only","--cap-drop=ALL","--security-opt=no-new-privileges",
+export const hardening = ["run","--rm","--init","--read-only","--cap-drop=ALL","--security-opt=no-new-privileges",
   "--pids-limit=384","--cpus=2","--memory=5g","--tmpfs","/tmp:rw,exec,size=4g","-e","HOME=/tmp"];
-const mount = (source: string, target: string, readonly = true) => ["--mount",
+export const mount = (source: string, target: string, readonly = true) => ["--mount",
   "type=bind,source=" + source + ",target=" + target + (readonly ? ",readonly" : "")];
 
 export async function trialDirectory(work:string) {

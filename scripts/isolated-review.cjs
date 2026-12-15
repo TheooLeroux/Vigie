@@ -229,7 +229,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     return { passed, ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   } finally { server?.kill(); }
 }
-module.exports = { exercise, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions };
+module.exports = { exercise, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions, verifiedFonts };
 if (require.main === module) {
   if (process.argv[2]==="--fonts") serveFonts();
   else console.log(JSON.stringify(exercise(JSON.parse(process.argv[2]))));
