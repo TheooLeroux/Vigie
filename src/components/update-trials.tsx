@@ -11,6 +11,7 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
         incomplete:"Essai incomplet", unconfirmed:"Erreur non reproduite",
         linted:"Avertissement ciblé levé, compilation à confirmer",
         typechecked:"Types validés, compilation à confirmer",
+        "compiled-untested":"Compilation réussie en isolation, aucun test détecté",
         blocked:"Essai en échec", compiled:"Compilation réussie en isolation",
       })[correction.status]}</strong>
       <p><code>{correction.file}</code> · ligne {correction.line} · révision <code>{correction.commit.slice(0,8)}</code></p>

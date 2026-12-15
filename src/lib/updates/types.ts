@@ -87,7 +87,7 @@ export type SourceCorrection = {
   variable?: "constant" | "call" | "array" | "object";
   symbol: string;
   zod?: { before: string; after: string };
-  status: "incomplete" | "unconfirmed" | "blocked" | "typechecked" | "linted" | "compiled";
+  status: "incomplete" | "unconfirmed" | "blocked" | "typechecked" | "linted" | "compiled" | "compiled-untested";
 };
 
 export type UpdateResult = {

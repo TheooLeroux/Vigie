@@ -27,7 +27,7 @@ export function directOffers(service: string, updates: readonly string[], versio
   });
 }
 const steps = z.enum(["tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
-const report = z.object({ matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
+const report = z.object({ missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
   reason: z.enum(["fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
 const reasons = { fonts:"polices indisponibles ou configuration next/font à vérifier", "no-tests":"aucun test détecté",
   lint:"autres diagnostics ESLint à traiter", network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
@@ -40,11 +40,13 @@ export function trialReport(scope: string, raw: string, expected: string, engine
   const r = report.parse(JSON.parse(raw));
   if (!satisfies(r.node, expected)) throw new Error("Runtime inattendu");
   const done = r.passed.map(s => labels[s]).join(", ");
-  const prefix = "Node " + r.node + (done ? " · Contrôles réussis · " + done + ". " : ". ");
+  const prefix = "Node " + r.node + (done ? " · Contrôles réussis · " + done + ". " : ". ") +
+    (r.missingTests ? "Aucun test détecté. " : "");
   if (engine !== undefined && (typeof engine!=="string" || !satisfies(r.node,engine)))
     return {scope,status:"blocked",message:prefix+"Moteur Node en dehors de la contrainte du manifeste."};
   if (r.step || r.reason) return { scope, status: r.reason === "typescript" || r.reason === "exit" ? "blocked" : "incomplete",
     message: prefix + labels[r.step || "setup"] + " · " + reasons[r.reason || "exit"] + "." };
+  if (r.missingTests) return {scope,status:"incomplete",message:prefix+"Vérification fonctionnelle à prévoir."};
   const tested = r.passed.some(s => ["test","build","build:vercel","vercel-build"].includes(s));
   return { scope, status: tested ? "passed" : "incomplete", message: prefix + (tested
     ? "Essai hors ligne, sans publication." : "Aucune compilation ou suite de tests exécutable confirmée.") };
@@ -183,7 +185,9 @@ export async function compareCorrection(correction: CorrectionTrial, node: strin
   if (result.status === "passed" && (!after.passed.includes("build") || !comparable)) {
     return [reproduced,{scope:result.scope,status:"incomplete",message:"Compilation comparable non confirmée."}];
   }
-  change.status = result.status === "passed" ? "compiled" :
+  const builtWithoutTests = comparable && after.missingTests && !after.step && !after.reason &&
+    after.passed.includes("build") && !after.passed.includes("test") && result.status === "incomplete";
+  change.status = builtWithoutTests ? "compiled-untested" : result.status === "passed" ? "compiled" :
     comparable && focused ? (before.step === "tsc" ? "typechecked" : "linted") : result.status;
   return [reproduced,result];
 }
