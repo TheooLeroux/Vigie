@@ -198,6 +198,16 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
       if (configuration) return { ...next, state: "failed", stopPhase, sourceIncompatible: true, configurationIncompatible: true, diagnostic:"Projet · Vérifiez la configuration du constructeur.", message: configuration };
       return failed("Le build ne confirme pas le verrou npm validé.");
     }
+    if (run.expectedLockDigest || run.expectedCatalog) {
+      const unique = (key:string, value?:string) => {
+        const found=lines.filter(line=>line.startsWith(key+" "));
+        return !!value && found.length===1 && found[0]===key+" "+value;
+      };
+      if (!verified || !unique("VIGIE_NPM_LOCK",run.expectedLockDigest) ||
+        run.expectedCatalog && (!unique("VIGIE_NPM_MANIFEST",run.expectedCatalog.manifest) ||
+          !unique("VIGIE_NPM_NODE",run.expectedCatalog.node)))
+        return failed("Le verrou, le manifeste ou la version de Node diffère de la proposition vérifiée.");
+    }
     if (run.autoPromote && detail.readySubstate === "STAGED") {
       if (run.configuredNode && project.nodeVersion !== run.configuredNode)
         return failed("La configuration Node a changé pendant les tests. Promotion suspendue.");

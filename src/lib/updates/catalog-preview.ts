@@ -8,6 +8,7 @@ export type CatalogPreview={
   checkedAt:string; status:"blocked"|"ready"|"incomplete"; message:string;
   held:string[]; deployment?:string; url?:string; manifest?:string;
   plan?:PreviewPlan; findings?:number; initial?:number; originalDigest:string;
+  homepage?:{at:string;http:number;message:string};
   trials?:{scope:string;status:"passed"|"blocked"|"incomplete";message:string}[];
 };
 
@@ -31,6 +32,19 @@ export function previewOverrides(pins:CatalogPin[]){
   const result:HostedNpmPlan["overrides"]={};
   for(const p of pins)(result[p.parent]??={})[p.child]=p.to;
   return result;
+}
+
+// A protected build is evidence, never a request to publish. Only an explicit
+// fixed plan can use this evidence and it cannot add audit exemptions.
+export function matchesCatalogProof(plan:HostedNpmPlan,report:CatalogPreview|undefined,commit:string,productionId:string){
+  const ref=plan.catalog, tested=report?.plan;
+  return !!ref && !!report && report.status==="ready" && report.homepage?.http===200 &&
+    !!tested && !!ref.deployment && ref.deployment===report.deployment && ref.deployment!==productionId &&
+    /^[a-f0-9]{64}$/.test(ref.manifest) && ref.manifest===report.manifest &&
+    plan.commit===commit && tested.commit===commit && plan.productionId===productionId && tested.productionId===productionId &&
+    !!plan.node && tested.node===plan.node && /^[a-f0-9]{64}$/.test(tested.lockDigest) && plan.lockDigest===tested.lockDigest &&
+    JSON.stringify(plan.versions)===JSON.stringify(tested.versions) && JSON.stringify(plan.overrides)===JSON.stringify(tested.overrides) &&
+    !plan.allowances.length && !tested.allowances.length;
 }
 
 export function protectedSource(p:any,base:any,id:string,production:string,commit:string,node:string){

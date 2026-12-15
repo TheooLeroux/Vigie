@@ -178,8 +178,18 @@ test("Promotion automatique du seul build validé tant que la même production e
   assert.deepEqual(calls, ["/v10/projects/prj_test/promote/dpl_preview"]);
   assert.equal((await inspect(project, [])).state, "failed");
   assert.equal((await inspect(project, logs, {...operation, expectedVersions: {next:"1.0.2"}})).state, "failed");
+  const expectedCatalog={manifest:"a".repeat(64),node:"24.24.0"};
+  const fixed={...operation,expectedCatalog,expectedLockDigest:"1".repeat(64)};
+  const proof=[...logs,{text:"VIGIE_NPM_MANIFEST "+expectedCatalog.manifest},{text:"VIGIE_NPM_NODE "+expectedCatalog.node}];
+  for (const events of [logs,[...proof,logs[0]],proof.slice(0,-1),proof.slice(1)])
+    assert.equal((await inspect(project,events,fixed)).state,"failed");
+  for (const diff of [{expectedLockDigest:"2".repeat(64)},{expectedCatalog:{...expectedCatalog,node:"24.25.0"}},
+    {expectedCatalog:{...expectedCatalog,manifest:"c".repeat(64)}}])
+    assert.equal((await inspect(project,proof,{...fixed,...diff})).state,"failed");
+  assert.equal(calls.length,1);
+  assert.equal((await inspect(project,proof,fixed)).state,"building");
   assert.equal((await inspect({...project, targets: {production: {id:"dpl_other"}}})).state, "failed");
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
 });
 
 test("3dquote contrôle Auth et Quote avant la promotion et après la bascule", async () => {

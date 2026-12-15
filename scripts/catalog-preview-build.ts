@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
+import { catalogApp, catalogInput, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
 
 const digest=(value:string)=>createHash("sha256").update(value).digest("hex");
 const read=(file:string)=>readFileSync(file,"utf8");
@@ -21,10 +21,9 @@ async function run(){
     stage="source";
     const app=JSON.parse(read("package.json"));
     if(app.workspaces || !app.scripts?.build || ["npm-shrinkwrap.json","pnpm-lock.yaml","yarn.lock",".npmrc"].some(f=>existsSync(f)))throw Error();
-    pinHostedManifest(app,plan);
     // Reproduce the exact synthetic installation from the isolated runner.
     // Only the disposable build has a temporary package manifest.
-    app.overrides=plan.overrides;
+    const content=catalogApp(app,plan);
     stage="delivery";
     if(!VIGIE_DELIVERY || !/^[a-f0-9]{64}$/.test(VIGIE_DELIVERY))throw Error();
     const response=await fetch("https://vigie-azure.vercel.app/api/catalog-lock",{method:"POST",
@@ -33,14 +32,13 @@ async function run(){
     const raw=await response.text();
     stage="digest";
     if(digest(raw)!==plan.lockDigest)throw Error();
-    const input=JSON.stringify({private:true,name:"vigie-catalog-check",version:"1.0.0",dependencies:plan.versions,overrides:plan.overrides});
+    const input=catalogInput(plan);
     writeFileSync("package.json",input);
     writeFileSync("package-lock.json",raw);
     stage="install";
     const installed=spawnSync("npm",["ci","--include=dev","--strict-peer-deps","--engine-strict","--ignore-scripts","--no-audit","--no-fund"],
       {stdio:"ignore",timeout:300000});
     if(installed.status!==0 || read("package.json")!==input)throw Error();
-    const content=JSON.stringify(app);
     writeFileSync("package.json",content);
     writeFileSync("/tmp/vigie-manifest",digest(content),{flag:"wx"});
     verify(plan);

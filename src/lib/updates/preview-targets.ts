@@ -34,6 +34,8 @@ export type PreviewRun = {
   archiveTree?: string;
   staticFramework?: "astro" | "vite" | "create-react-app";
   expectedVersions?: Record<string, string>;
+  expectedLockDigest?: string;
+  expectedCatalog?: { manifest: string; node: string };
   npmAllowances?: import("./hosted-npm-plan").HostedNpmPlan["allowances"];
   npmOverrides?: import("./hosted-npm-plan").HostedNpmPlan["overrides"];
   changes?: { name: string; from: string; to: string }[];

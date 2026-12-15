@@ -343,6 +343,17 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
   if (existing && (existing.requestId === requestId || ["starting", "building"].includes(existing.state))) return previewStatus(key);
   const { scope, source, manager, staticFramework, hostedRoutes, published } = await hostedDependencyPreflight(key);
   if (manager === "pnpm" && plan) throw new ApiError("Une proposition npm ne correspond pas au verrou pnpm.", 409);
+  if (plan && (plan.catalog || plan.node || plan.lockDigest)) {
+    const ref=plan.catalog;
+    if (!ref || !/^[0-9a-f-]{36}$/.test(ref.assessment) || source.archiveTree)
+      throw new ApiError("La référence de prévisualisation est absente ou invalide.",409);
+    const keyName="vigie:catalog-preview:"+ref.assessment+":"+key.remoteId;
+    const {readCatalogReports}=await import("../hosting-storage");
+    const {matchesCatalogProof}=await import("./catalog-preview");
+    const reports=await readCatalogReports<import("./catalog-preview").CatalogPreview>([keyName],new Date().toISOString());
+    if (!matchesCatalogProof(plan,reports.get(keyName),scope.commit,scope.productionId))
+      throw new ApiError("Prévisualisation expirée, modifiée ou sans accueil fonctionnel.",409);
+  }
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
     const api = vercelPreviewApi(token, teamId);
     const bundle = await readFile(join(process.cwd(), "generated", manager === "pnpm" ? "vercel-pnpm-worker.b64" : "vercel-worker.b64"), "utf8");
@@ -367,6 +378,10 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
       throw new ApiError("La production ou la validité du test navigateur a changé avant publication.", 409);
     const run: PreviewRun = { manager, nodeVersion: source.nodeVersion, archiveTree: source.archiveTree, runtimeProfile: source.runtimeProfile, previousLockDigest: active?.lockDigest, staticFramework, hostedRoutes, autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
     if (source.configuredNode) run.configuredNode = source.configuredNode;
+    if (plan?.catalog) {
+      run.expectedLockDigest=plan.lockDigest;
+      run.expectedCatalog={manifest:plan.catalog.manifest,node:plan.node!};
+    }
     const db = await storage();
     const claimed = await db.prepare(`INSERT INTO vercel_preview_runs(connection_id,remote_id,project_id,request_id,active,data) VALUES(?,?,?,?,1,?)
       ON CONFLICT(connection_id,remote_id) DO UPDATE SET project_id=excluded.project_id,request_id=excluded.request_id,active=1,data=excluded.data

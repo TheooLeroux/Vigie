@@ -1,12 +1,22 @@
 import { valid } from "semver";
 export type HostedNpmPlan = {
   lockDigest?: string;
+  node?: string;
+  catalog?: { assessment: string; deployment: string; manifest: string };
   commit: string;
   productionId: string;
   versions: Record<string, string>;
   overrides: Record<string, Record<string, string>>;
   allowances: { name: string; id: string; usage: string; severity: string }[];
 };
+export function catalogInput(plan: HostedNpmPlan) {
+  return JSON.stringify({private:true,name:"vigie-catalog-check",version:"1.0.0",dependencies:plan.versions,overrides:plan.overrides});
+}
+export function catalogApp(manifest: Record<string, any>, plan: HostedNpmPlan) {
+  pinHostedManifest(manifest, plan);
+  manifest.overrides = plan.overrides;
+  return JSON.stringify(manifest);
+}
 export function pinHostedManifest(manifest: Record<string, any>, plan: HostedNpmPlan) {
   const sections = [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies].filter(Boolean);
   const names = new Set(sections.flatMap((section) => Object.keys(section)));
