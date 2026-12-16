@@ -10,6 +10,7 @@ import { githubUpdateToken, repositoryAllowed } from "./github";
 import { PeerResolutionError, runCommand } from "./process";
 import { readRailwayInstance } from "./providers";
 import { checkedRailway, withTrialPostgres, type RailwayRecipe } from "./railway-rehearsal";
+import { rehearseImages, type ImageInput } from "./railpack-rehearsal";
 import { inspectHost, prepareRailpack, railwayRecipe } from "./trial-host";
 import { repairReasons } from "./project-repair";
 import { alignedNpm, checkedBuild, exportControls, rehearsalPlan, type Rehearsal } from "./vercel-rehearsal";
@@ -339,6 +340,20 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
       " L’essai local vise cette version précise. L’hébergeur doit encore la confirmer."});
     const pnpm = files.includes([target.root,"pnpm-lock.yaml"].filter(Boolean).join("/"));
     let railway:RailwayRecipe|undefined;
+    const imageInputs:ImageInput[]=[];
+    const imagesRequested=process.env.GITHUB_EVENT_NAME==="workflow_dispatch" && process.env.VIGIE_ISOLATED_REVIEWS==="1";
+    const finalImages=async()=>{
+      if(!railway || !imagesRequested || !imageInputs[0]) return trials;
+      const selected=review?.decision?.selected;
+      const inputs=imageInputs.slice(0,1);
+      if(selected?.length) {
+        const input=imageInputs[1];
+        if(input && JSON.stringify(input.changes)===JSON.stringify(selected)) inputs.push(input);
+        else trials.push(unavailable("Verrou du lot à confirmer avant construction Railpack."));
+      }
+      trials.push(...await rehearseImages(work,source,deployedManifest,railway,inputs));
+      return trials;
+    };
     let modes:Rehearsal[]=[];
     if (!node || git && (!member || target.sharedLock?.commit !== commit || target.sharedLock.member !== member))
       return [unavailable("Version de Node ou périmètre du workspace non confirmé.")];
@@ -484,7 +499,12 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
             .catch(()=>({...unavailable("Compilation indépendante non confirmée."),scope:label}));
           trials.push({...other,simulation:independentEmit?"emit":"export"});
         }
-        if (railway) return {...outcome,railway};
+        if (railway) {
+          // chooseTrials only grows the selected set on a passing attempt.
+          if(imagesRequested && outcome.status==="passed")
+            imageInputs[chosen.length?1:0]={manifest:preparedManifest,lock:resolved,changes:[...chosen]};
+          return {...outcome,railway};
+        }
         return rehearsal ? {...outcome,simulation:standalone?"application":rehearsal.mode,
           ...(standalone && chosen.length && outcome.status==="passed" ? {testedChanges:chosen} : {})} : outcome;
       } catch {
@@ -557,7 +577,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         trials.push({...comparison,scope:"Comparaison sur copie · "+safe.length+" changement(s) · sélection suspendue"});
       }
     }
-    if (!manifest || git || !changes.length || !review || baseline.status!=="passed") return trials;
+    if (!manifest || git || !changes.length || !review || baseline.status!=="passed") return await finalImages();
     const pkg=JSON.parse(manifest);
     stage="Contrôle des alertes des versions proposées";
     const allowed=await screened(trialChanges(JSON.parse(manifest),changes,false));
@@ -577,7 +597,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
           trials.push(await attempt(review.decision.selected,undefined,mode));
       }
     }
-    return trials;
+    return await finalImages();
   } catch {
     return [...trials,unavailable(stage+" non confirmée. Aucun changement appliqué.")];
   } finally { await rm(work,{recursive:true,force:true}); }
