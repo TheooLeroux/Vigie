@@ -19,7 +19,9 @@ const buildkit="moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf099
 const isolatedBuilder=`FROM ${buildkit}
 RUN mkdir -p /opt/cni/bin && ln -s /usr/bin/buildkit-cni-loopback /opt/cni/bin/loopback && printf '%s' '{"cniVersion":"1.0.0","name":"isolated","type":"loopback"}' > /etc/buildkit/cni.json`;
 const offline="sh -ec 'test \"$(ls /sys/class/net)\" = lo'";
-const graph=z.looseObject({ steps:z.array(z.looseObject({
+const graph=z.looseObject({
+  deploy:z.looseObject({variables:z.record(z.string(),z.string()).optional()}),
+  steps:z.array(z.looseObject({
   name:z.string(), commands:z.array(z.looseObject({cmd:z.string().optional(),src:z.string().optional()})),
   caches:z.array(z.string()).optional(),variables:z.record(z.string(),z.string()).optional()
 })) });
@@ -79,10 +81,12 @@ export function buildIssue(raw:string) {
     [/process "[^"\n]*node-gyp/,"préparation de node-gyp"],
     [/test .*\/sys\/class\/net.*did not complete/,"contrôle de la boucle locale"],
     [/failed to (?:dial|bootstrap)|booting buildkit.*error|failed to initialize|failed to start daemon/i,"lancement du constructeur"],
-    [/failed to (?:resolve|fetch)|load metadata|error getting credentials/,"lecture de l’image de base"],
+    [/failed to (?:resolve|fetch) (?:source metadata|reference|manifest|image)|load metadata|error getting credentials/,"lecture de l’image de base"],
     [/exporting to|failed to export/,"export de l’image"]
   ] as const;
   const cases=[
+    [/mise\s+ERROR\s+(?:Failed to install (?:core:)?node|(?:unable|failed) to resolve [^\n]{0,100}node)/i,"mise ne peut pas obtenir la version de Node demandée hors ligne."],
+    [/mise\s+ERROR/i,"Échec du gestionnaire de versions mise."],
     [/ERR_PNPM_NO_OFFLINE_META|ERR_PNPM_NO_OFFLINE_TARBALL/,"Paquet absent du cache hors ligne."],
     [/ERR_PNPM_[A-Z_]*LOCKFILE/,"Verrou non accepté par pnpm."],
     [/ENETUNREACH|EAI_AGAIN|ENOTFOUND|network is unreachable/,"Accès réseau indisponible."],
@@ -118,7 +122,7 @@ export function buildIssue(raw:string) {
     [/ERR_UNSUPPORTED_DIR_IMPORT|directory import/i,"Import de répertoire interdit."],
     [/ERR_INVALID_PACKAGE_CONFIG|ERR_INVALID_MODULE_SPECIFIER|ERR_INVALID_PACKAGE_TARGET/i,"Configuration des imports invalide."],
     [/E_RUNTIME_EXCEPTION|RuntimeException/i,"Exception au lancement d’Adonis."],
-    [/Unable to resolve|Cannot resolve|Failed to resolve/i,"Résolution d’un import impossible."],
+    [/(?:Unable to|Cannot|Failed to) resolve (?:module|import|package)/i,"Résolution d’un import impossible."],
     [/E_MISSING_CONFIG|E_INVALID_CONFIG|Invalid config|configuration file/i,"Configuration du projet non reconnue."],
     [/not defined|must be defined|required environment/i,"Valeur obligatoire non définie."],
     [/ERR_PNPM_|ELIFECYCLE/,"Échec d’une étape pnpm."],
@@ -132,7 +136,7 @@ export function buildIssue(raw:string) {
     [/copying meta files/i,"copie des fichiers annexes"],
     [/compiling typescript source|rewrited ace file/i,"compilateur TypeScript lancé"],
     [/cleaning up output directory/i,"préparation du dossier de sortie"],
-    [/node ace(?:\.js)? build/,"commande Ace appelée"],
+    [/node ace(?:\.js)? build/,"commande Ace demandée"],
   ] as const;
   const building=step==="commande de construction" || step==="chargement des commandes Ace";
   const last=building && milestones.find(([test])=>test.test(compact))?.[1];
@@ -160,7 +164,7 @@ export function buildIssue(raw:string) {
     [/\b(?:configuration|config|configure|configured|settings)\b/i,"configuration"],
     [/\b(?:environment|env|variable|variables)\b/i,"environnement"],
     [/\b(?:file|path|directory|folder|exists)\b/i,"fichier"],
-    [/\b(?:connection|database|postgres|postgresql|pg|connect)\b/i,"base"],
+    [/\b(?:database|postgres|postgresql|pg)\b/i,"base"],
     [/\b(?:node|version|supported|requires)\b/i,"version"],
     [/\b(?:permission|access|denied)\b/i,"accès"],
     [/\b(?:syntax|parser|parse|token|json)\b/i,"analyse"],
@@ -199,6 +203,17 @@ export function alignedAdonis(plan:ReturnType<typeof isolatedPlans>["plan"]) {
   const build=other.steps.find(s=>s.name==="build")!;
   build.caches=["pnpm-install"];
   build.commands=[{cmd:offline},{cmd:"pnpm run build"},{cmd:"sh -ec 'cd build && pnpm install --prod --frozen-lockfile --offline'"}];
+  return other;
+}
+
+// Pin the already-installed version for both the build and its entrypoint.
+// This is a separate comparison, never a rewrite of the project's selector.
+export function pinNode(plan:ReturnType<typeof isolatedPlans>["plan"]) {
+  const other=structuredClone(plan);
+  const build=other.steps.find(s=>s.name==="build")!;
+  const pin={MISE_NODE_VERSION:comparisonTools.node};
+  build.variables={...build.variables,...pin};
+  other.deploy.variables={...other.deploy.variables,...pin};
   return other;
 }
 
@@ -336,7 +351,8 @@ async function buildImages(work:string,source:string,manifest:unknown,recipe:Rai
     const {plan,warm}=isolatedPlans(raw,manifest,recipe);
     const tools=raw.steps.find((s:{name:string})=>s.name==="packages:mise")?.assets?.["generated-mise-toml"];
     const version=/^\s*pnpm = "(\d+\.\d+\.\d+)"$/m.exec(tools)?.[1];
-    if(aligned && (version!==comparisonTools.pnpm || !tools.includes('node = "'+comparisonTools.node+'"'))) throw Error();
+    const node=/^\s*node = "(\d+\.\d+\.\d+)"$/m.exec(tools)?.[1];
+    if(!node || aligned && (version!==comparisonTools.pnpm || node!==comparisonTools.node)) throw Error();
     const planFile=join(work,"isolated.json"), warmFile=join(work,"warm.json");
     await writeFile(planFile,JSON.stringify(plan));
     await writeFile(warmFile,JSON.stringify(warm));
@@ -395,8 +411,9 @@ async function buildImages(work:string,source:string,manifest:unknown,recipe:Rai
           const file=join(work,"adonis-"+i+".json");
           const comparison=aligned?alignedAdonis(plan):adonisComparison(plan);
           const attempts=[{graph:comparison,label:""}];
+          if(aligned) attempts.push({graph:pinNode(comparison),label:"Compilation native avec Node fixé dans mise"});
           if(nodeReady) {
-            const bookworm=nodeBuilder(comparison);
+            const bookworm=nodeBuilder(pinNode(comparison));
             attempts.push({graph:bookworm,label:"Compilation native sur Node Bookworm"});
             if(/^node ace(?:\.js)? build\b/.test(JSON.parse(input.manifest).scripts?.build))
               attempts.push({graph:checkAce(bookworm),label:"Compilation native après contrôle de TypeScript et Ace"});
@@ -440,7 +457,7 @@ async function buildImages(work:string,source:string,manifest:unknown,recipe:Rai
         if(!/^sha256:[a-f0-9]{64}$/.test(id)) throw Error();
         stage="Démarrage et vérification de l’image "+id.slice(7,19);
         const message=await runFinalImage(id,recipe,input,docker,server);
-        if(aligned && !message.startsWith("Node "+comparisonTools.node+" ")) throw Error();
+        if(!message.startsWith("Node "+node+" ")) throw Error();
         const note=server?"Compilation Node séparée, serveur vérifié dans l’image Railpack. ":scope===original ? (aligned?"Variante avec versions imposées. ":"") :
           variant?variant+" avec paramètres fictifs. ":
           aligned?"Variante avec compilation directe et paramètres fictifs. ":"Variante avec scripts différés et paramètres fictifs. ";
@@ -450,7 +467,7 @@ async function buildImages(work:string,source:string,manifest:unknown,recipe:Rai
     }
   } catch { trials.push(fail("Image Railpack")); }
   finally {
-    if(created) await docker(["buildx","rm",builder]).catch(()=>{trials.push({...fail("Image Railpack"),message:"Nettoyage du constructeur à confirmer."});});
+    if(created) await docker(["buildx","rm","--force",builder],180000).catch(()=>{trials.push({...fail("Image Railpack"),message:"Nettoyage du constructeur à confirmer."});});
     await docker(["image","rm",worker]).catch(()=>{});
   }
   return trials;

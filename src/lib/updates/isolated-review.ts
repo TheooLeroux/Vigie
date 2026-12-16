@@ -401,7 +401,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     if (artifacts && !publicLock(artifacts)) return [...trials,unavailable("Le fichier "+lock+" contient un format ou une source de paquets à qualifier.")];
     if (kind==="builder") {
       if (manifest && artifacts && pnpm && deployedManifest) {
-        const plans=await prepareRailpack(work,deployedManifest,manifest,artifacts);
+        const plans=await prepareRailpack(work,deployedManifest,manifest,artifacts,false,source);
         trials.push(...plans);
         railway=railwayRecipe(deployedManifest,plans);
       }

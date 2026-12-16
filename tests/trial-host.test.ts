@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { comparePlan, prepareRailpack, vercelProfile } from "../src/lib/updates/trial-host";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { comparePlan, prepareRailpack, projectNode, vercelProfile } from "../src/lib/updates/trial-host";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -39,4 +39,23 @@ test("Le plan Railpack doit reprendre la construction et le démarrage sans l’
   assert.equal(comparePlan({...plan,steps:[]},{build,deploy}).status,"blocked");
   assert.equal(comparePlan({...plan,deploy:{startCommand:"other"}},{build,deploy}).status,"blocked");
   assert.throws(()=>comparePlan(plan,{build,deploy:{startCommand:"other"}}));
+});
+
+
+test("Railpack ne transmet que la version numérique de Node, jamais les commandes des fichiers locaux",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"node-selection-"));
+  try {
+    assert.deepEqual(await projectNode(dir),{files:[],version:undefined});
+    await writeFile(join(dir,".nvmrc")," v22.23.5\n");
+    assert.deepEqual(await projectNode(dir),{files:[".nvmrc"],version:"22.23.5"});
+    await writeFile(join(dir,".node-version"),"24");
+    assert.equal((await projectNode(dir)).version,undefined);
+    await writeFile(join(dir,".node-version"),"22.23.5");
+    await writeFile(join(dir,".tool-versions"),"python 3.11\nnodejs 22.23.5\n");
+    assert.equal((await projectNode(dir)).version,"22.23.5");
+    await writeFile(join(dir,".nvmrc"),"22.23.5\nprivate");
+    const result=await projectNode(dir);
+    assert.equal(result.version,undefined);
+    assert.doesNotMatch(JSON.stringify(result),/private/);
+  } finally { await rm(dir,{recursive:true,force:true}); }
 });
