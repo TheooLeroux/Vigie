@@ -7,7 +7,7 @@ import type { Trial } from "./isolated-review";
 import { runCommand } from "./process";
 import { trialDatabase, type RailwayRecipe } from "./railway-rehearsal";
 import { railpackFrontend } from "./railpack-caddy";
-import { comparePlan, railwayRecipe } from "./trial-host";
+import { comparePlan, comparisonTools, prepareRailpack, railwayRecipe } from "./trial-host";
 import { publicLock } from "./public-lock";
 import { exactLock } from "./trial-decision";
 
@@ -63,7 +63,7 @@ export function verifyReceipt(raw:string,input:ImageInput,recipe:RailwayRecipe) 
 export function buildIssue(log:string) {
   const phase=[
     [/process "sh -ec cd build && pnpm install --prod|> sh -ec cd build && pnpm install --prod:$/m,"installation de production"],
-    [/process "[^"\n]*pnpm build|> .*pnpm install && pnpm build:/,"commande de construction"],
+    [/process "[^"\n]*pnpm (?:run )?build|> .*pnpm install && pnpm build:/,"commande de construction"],
     [/process "[^"\n]*pnpm install|> .*pnpm install --frozen-lockfile/,"installation du verrou"],
     [/process "[^"\n]*node-gyp/,"préparation de node-gyp"],
     [/test .*\/sys\/class\/net.*did not complete/,"contrôle de la boucle locale"],
@@ -85,6 +85,12 @@ export function buildIssue(log:string) {
     [/ERR_MODULE_NOT_FOUND|Cannot find (?:package|module)|MODULE_NOT_FOUND/,"Module non résolu."],
     [/command not found|exit code: 127/,"Commande indisponible."],
     [/not found|ENOENT|no such file/i,"Fichier ou ressource absent."],
+    [/ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY/,"Remplacement des dépendances refusé sans terminal."],
+    [/ERR_PNPM_UNEXPECTED_STORE/,"Répertoire du cache pnpm différent."],
+    [/ERR_PNPM_IGNORED_BUILDS/,"Compilation d’une dépendance non autorisée par pnpm."],
+    [/EACCES|EBUSY|ENOTEMPTY|EROFS/,"Répertoire inaccessible ou montage occupé."],
+    [/ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_PACKAGE_IMPORT_NOT_DEFINED/,"Import de module non exporté."],
+    [/ignore-ts-errors|typescript compilation|cannot complete the build/i,"Compilation Adonis interrompue."],
     [/ERR_PNPM_|ELIFECYCLE/,"Échec d’une étape pnpm."],
     [/timeout|deadline exceeded/i,"Délai dépassé."],
     [/cni failed|failed to set up network|failed to setup network|CNI plugin/i,"Initialisation du réseau isolé impossible."],
@@ -108,6 +114,16 @@ export function adonisComparison(plan:ReturnType<typeof isolatedPlans>["plan"]) 
   build.variables={...build.variables,...env,NODE_ENV:"development",HUSKY:"0"};
   build.commands=[{cmd:offline},{cmd:"pnpm install"},{cmd:"pnpm build"},{cmd:"sh -ec 'cd build && pnpm install --prod'"}];
   return alternative;
+}
+
+// Replay the successful simulation's dependency layout. Do not mount
+// node_modules/.cache inside the project during this comparison.
+export function alignedAdonis(plan:ReturnType<typeof isolatedPlans>["plan"]) {
+  const other=adonisComparison(plan);
+  const build=other.steps.find(s=>s.name==="build")!;
+  build.caches=["pnpm-install"];
+  build.commands=[{cmd:offline},{cmd:"pnpm run build"},{cmd:"sh -ec 'cd build && pnpm install --prod --frozen-lockfile --offline'"}];
+  return other;
 }
 
 function trialEnvironment(recipe:RailwayRecipe) {
@@ -159,6 +175,21 @@ export async function runFinalImage(image:string,recipe:RailwayRecipe,input:Imag
 // Use one disposable BuildKit store per service. The online worker never
 // receives application code. Only its caches survive the change of worker.
 export async function rehearseImages(work:string,source:string,manifest:unknown,recipe:RailwayRecipe,variants:ImageInput[]):Promise<Trial[]> {
+  const first=await buildImages(work,source,manifest,recipe,variants,false);
+  if(recipe!=="adonis" || !first.some(t=>t.status!=="passed")) return first;
+  const dir=join(work,"aligned-railpack");
+  try {
+    await mkdir(dir);
+    const [base]=variants;
+    const plans=await prepareRailpack(dir,manifest,base.manifest,base.lock,true);
+    if(railwayRecipe(manifest,plans)!=="adonis") throw Error();
+    return [...first,...await buildImages(dir,source,manifest,recipe,variants,true)];
+  } catch {
+    return [...first,{scope:"Image Railpack · outils de la simulation",status:"incomplete",message:"Plan alternatif non confirmé."}];
+  }
+}
+
+async function buildImages(work:string,source:string,manifest:unknown,recipe:RailwayRecipe,variants:ImageInput[],aligned:boolean):Promise<Trial[]> {
   const builder="vigie-rp-"+randomUUID(),worker="localhost/"+builder+":local";
   const config=join(work,"docker");
   const env:NodeJS.ProcessEnv={PATH:process.env.PATH,HOME:work,DOCKER_CONFIG:config,BUILDX_GIT_INFO:"false",NODE_ENV:"production"};
@@ -186,6 +217,7 @@ export async function rehearseImages(work:string,source:string,manifest:unknown,
     const {plan,warm}=isolatedPlans(raw,manifest,recipe);
     const tools=raw.steps.find((s:{name:string})=>s.name==="packages:mise")?.assets?.["generated-mise-toml"];
     const version=/^\s*pnpm = "(\d+\.\d+\.\d+)"$/m.exec(tools)?.[1];
+    if(aligned && (version!==comparisonTools.pnpm || !tools.includes('node = "'+comparisonTools.node+'"'))) throw Error();
     const planFile=join(work,"isolated.json"), warmFile=join(work,"warm.json");
     await writeFile(planFile,JSON.stringify(plan));
     await writeFile(warmFile,JSON.stringify(warm));
@@ -194,7 +226,7 @@ export async function rehearseImages(work:string,source:string,manifest:unknown,
     await create(true);
     const ready=[];
     for (const [i,input] of variants.entries()) {
-      const scope="Image Railpack · "+(i?"lot de "+input.changes.length+" changements":"sources déployées")+(version?" · pnpm "+version:"");
+      const scope="Image Railpack · "+(i?"lot de "+input.changes.length+" changements":"sources déployées")+(version?" · pnpm "+version:"")+(aligned?" · versions imposées":"");
       reason="";
       stage="Préparation des dépendances publiques";
       try {
@@ -229,11 +261,11 @@ export async function rehearseImages(work:string,source:string,manifest:unknown,
         catch(error) {
           if(recipe!=="adonis") throw error;
           trials.push(fail(scope));
-          scope=original+" · variante Adonis";
+          scope=original+(aligned?" · compilation directe":" · variante Adonis");
           reason="";
-          stage="Construction avec paramètres fictifs et scripts différés";
+          stage=aligned?"Compilation directe du projet":"Construction avec paramètres fictifs et scripts différés";
           const file=join(work,"adonis-"+i+".json");
-          await writeFile(file,JSON.stringify(adonisComparison(plan)));
+          await writeFile(file,JSON.stringify(aligned?alignedAdonis(plan):adonisComparison(plan)));
           await compile(file);
         }
         stage="Lecture de l’empreinte de l’image";
@@ -241,7 +273,10 @@ export async function rehearseImages(work:string,source:string,manifest:unknown,
         if(!/^sha256:[a-f0-9]{64}$/.test(id)) throw Error();
         stage="Démarrage et vérification de l’image "+id.slice(7,19);
         const message=await runFinalImage(id,recipe,input,docker);
-        trials.push({scope,status:"passed",message:(scope===original?"":"Variante uniquement, scripts différés et compilation en mode développement avec paramètres fictifs. ")+message+" Manifeste et verrou confirmés. Image locale "+id.slice(7,19)+", sans bascule Railway."});
+        if(aligned && !message.startsWith("Node "+comparisonTools.node+" ")) throw Error();
+        const note=scope===original ? (aligned?"Variante avec versions imposées. ":"") :
+          aligned?"Variante avec compilation directe et paramètres fictifs. ":"Variante avec scripts différés et paramètres fictifs. ";
+        trials.push({scope,status:"passed",message:note+message+" Manifeste et verrou confirmés. Image locale "+id.slice(7,19)+", sans bascule Railway."});
       } catch { trials.push(fail(scope)); }
       finally { await docker(["image","rm",image]).catch(()=>{}); }
     }
