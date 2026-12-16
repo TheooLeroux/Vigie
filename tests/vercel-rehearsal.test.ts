@@ -8,8 +8,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
-import { alignedNpm, checkedBuild, rehearsalPlan, type Rehearsal } from "../src/lib/updates/vercel-rehearsal";
-import { offlineArguments, trialReport } from "../src/lib/updates/isolated-review";
+import { alignedNpm, checkedBuild, exportControls, rehearsalPlan, type Rehearsal } from "../src/lib/updates/vercel-rehearsal";
+import { mount, offlineArguments, trialReport } from "../src/lib/updates/isolated-review";
 import { runCommand } from "../src/lib/updates/process";
 import { hash } from "../src/lib/updates/npm-hash";
 
@@ -54,6 +54,37 @@ test("Un repli sur build, une suite seule et un verrou remplacé ne valident pas
   assert.equal(hostedFailure("npm error code ENOTCACHED"),"cache");
   assert.equal(hostedFailure("convex deploy requires CONVEX_DEPLOY_KEY"),"convex");
   assert.equal(hostedFailure("fatal: not a git repository"),"metadata");
+});
+
+test("TS2305 ne révèle que les modules proposés et compare les deux groupes sans les promouvoir",async()=>{
+  const {exportFailures}=createRequire(import.meta.url)("../scripts/isolated-review.cjs");
+  const errors=[
+    "private.ts: error TS2305: Module '\"@test/lib/sub\"' has no exported member 'private'.",
+    "error TS2305: Module '\"@test/lib\"' has no exported member 'other'.",
+    "error TS2305: Module '\"./internal\"' has no exported member 'private'.",
+    "error TS2305: Module '\"secret\"' has no exported member 'private'.",
+    "error TS2333: Module '\"typescript\"' has no exported member 'private'."
+  ].join("\n");
+  const names=["typescript","@test/lib","other"];
+  const missingExports=exportFailures(errors,names);
+  assert.deepEqual(missingExports,[1]);
+  const raw={node:"24.1.0",reason:"typescript",passed:[],step:"typecheck",codes:["TS2305"],missingExports};
+  const trial=trialReport("copie",JSON.stringify(raw),"24",undefined,names);
+  assert.deepEqual(trial.missingExports,["@test/lib"]);
+  assert.match(trial.message,/@test\/lib/);
+  assert.doesNotMatch(JSON.stringify(trial),/private|secret|internal/);
+  assert.throws(()=>trialReport("copie",JSON.stringify({...raw,missingExports:["secret"]}),"24"));
+  assert.equal(trialReport("copie",JSON.stringify(raw),"24").missingExports,undefined);
+  const changes=names.map(n=>n+" · 1.0.0 → 2.0.0");
+  const groups:string[][]=[];
+  const controls=await exportControls(changes,trial,async group=>{
+    groups.push(group);
+    return group[0]===changes[2] ? {status:"passed",message:"ok",scope:"copie",testedChanges:group} : trial;
+  });
+  assert.deepEqual(groups,[[changes[1]],[changes[0],changes[2]],[changes[2]]]);
+  assert.match(controls[0].scope,/@test\/lib · 1.0.0 → 2.0.0/);
+  assert.deepEqual(controls[2].testedChanges,[changes[2]]);
+  assert.deepEqual(await exportControls(changes,{...trial,missingExports:["unknown"]},async()=>trial),[]);
 });
 
 test("La fiche distingue la compilation indépendante du blocage de la commande de production",()=>{
@@ -102,6 +133,24 @@ test("Docker isole le changement Vercel, les deux branches, les empreintes et le
     assert.equal((await run(receipt,"echo bad > package-lock.json")).status,"blocked");
     const git=await run({...base,mode:"workspace"},"git show HEAD:package-lock.json | grep candidate");
     assert.equal(git.status,"passed",git.message);
+    const cache=join(dir,"cache");
+    mkdirSync(join(cache,"_cacache"),{recursive:true});
+    const nested=async (command:string)=>{
+      const pkg=JSON.stringify({name:"api",version:"1.0.0",scripts:{"vercel-build":command}});
+      for(const root of [source,prepared]) writeFileSync(join(root,"apps/api/package.json"),pkg);
+      const args=offlineArguments(source,prepared,{git:true,member:"apps/api",custom:false,node:"24",pnpm:false,
+        requireBuild:true,rehearsal:{mode:"workspace",commit,ref:"main"}});
+      args.splice(1,0,...mount(cache,"/npm-cache"));
+      return JSON.parse(await runCommand("docker",args,{timeout:210000}));
+    };
+    const exportApp="mkdir /tmp/copy && git -C ../.. archive HEAD:apps/api | tar -xf - -C /tmp/copy && cd /tmp/copy && ";
+    const ok=await nested(exportApp+'npm install --cache=/tmp/other --offline=false --ignore-scripts && test -f package-lock.json');
+    assert.deepEqual(ok.passed,["git","vercel-build"],JSON.stringify(ok));
+    assert.deepEqual(ok.nested,["install"]);
+    const miss=await nested(exportApp+"npm install --cache=/tmp/other --offline=false --ignore-scripts missing-package-for-test");
+    assert.equal(miss.reason,"cache");
+    assert.deepEqual(miss.passed,["git"]);
+    assert.deepEqual(miss.nested,["install"]);
     const baseProfile={git:false,member:"",custom:true,node:"24",pnpm:false,requireBuild:true,standalone:true,
       rehearsal:{mode:"production" as const,commit,ref:"main"}};
     const ordinary=JSON.stringify({scripts:{build:"test -z \"$DATABASE_URL\"","build:vercel":"exit 1"}});

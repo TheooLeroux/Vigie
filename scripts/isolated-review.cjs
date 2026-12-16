@@ -9,6 +9,18 @@ function typeCodes(text) {
   return [...new Set([...text.matchAll(/\berror (TS\d{4,5}):/g)].map(m=>m[1]))].slice(0,8);
 }
 
+// Return indices into the proposed upgrades, never diagnostic text, paths or symbols.
+function exportFailures(out, names) {
+  const found=new Set();
+  for (const [,name] of out.replace(/\x1b\[[0-9;]*m/g,"").matchAll(
+    /\berror TS2305: Module ['"]{1,2}((?:@[\w.-]+\/)?[\w.-]+)(?:\/[\w./-]+)?['"]{1,2} has no exported member /g)) {
+    const index=names.indexOf(name);
+    if (index!==-1) found.add(index);
+    if (found.size===4) break;
+  }
+  return [...found];
+}
+
 function hostedFailure(out) {
   if (/CONVEX_DEPLOY_KEY|convex deploy|Convex deployment/i.test(out)) return "convex";
   if (/binaries\.prisma\.sh|Prisma.*engine.*download/i.test(out)) return "prisma";
@@ -132,6 +144,31 @@ function verifiedFonts(cwd) {
   return found.size===expected.size ? found.size : 0;
 }
 
+// A workspace script can start another npm process with its own --cache or
+// .npmrc. Route only its package operations through the prepared cache.
+// The real CLI still performs the install, integrity checks and lifecycle.
+function nestedNpm(bin, cli, args) {
+  const verb=cli==="npx" ? "exec" : args[0];
+  if (["ci","install","i","exec","pack"].includes(verb)) {
+    const end=args.indexOf("--");
+    const pos=cli==="npx" ? 0 : end<0 ? args.length : end;
+    args.splice(pos,0,"--offline","--cache=/tmp/.npm","--no-audit","--no-fund");
+    require("node:fs").appendFileSync(join(bin,"calls"),verb+"\n");
+  }
+  const p=spawnSync(cli==="npx" ? "/usr/local/bin/npx" : "/usr/local/bin/npm",args,{stdio:"inherit"});
+  process.exit(p.status ?? 1);
+}
+
+function offlineTools(env) {
+  const bin=mkdtempSync("/tmp/tools-");
+  for (const cli of ["npm","npx"]) {
+    const script='#!/bin/sh\nexec /usr/local/bin/node /review.cjs --nested '+bin+' '+cli+' "$@"\n';
+    writeFileSync(join(bin,cli),script,{mode:0o700,flag:"wx"});
+  }
+  env.PATH=bin+":"+env.PATH;
+  return join(bin,"calls");
+}
+
 function exercise(profile, source = "/source", prepared = "/prepared", spawn = spawnSync) {
   let root = mkdtempSync(join(require("node:os").tmpdir(), "trial-"));
   let cwd = join(root, profile.member || "");
@@ -139,7 +176,14 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     GIT_CONFIG_NOSYSTEM: "1", npm_config_offline: "true", NEXT_TELEMETRY_DISABLED: "1" };
   const passed = [];
   let missingTests = false;
-  let server, fonts;
+  let server, fonts, calls;
+  function nested() {
+    if (!calls || !existsSync(calls)) return {};
+    try {
+      const seen=new Set(readFileSync(calls,"utf8").split("\n"));
+      return {nested:["ci","install","i","exec","pack"].filter(name=>seen.has(name))};
+    } catch { return {}; }
+  }
   const adjusted=[];
   function invoke(step, program, args, dir = cwd) {
     const child = spawn(program, args, { cwd: dir, env, encoding: "utf8", timeout: 150000, maxBuffer: 4000000 });
@@ -167,7 +211,8 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         if (!scan.error && [0,1].includes(scan.status)) hookSuggestions(scan.stdout,lint,cwd);
       }
       const codes = reason==="typescript" ? typeCodes(out) : [];
-      throw Object.assign(new Error("step"), { step, reason, matched, lint, codes });
+      const missingExports=codes.includes("TS2305") && profile.upgrades ? exportFailures(out,profile.upgrades) : [];
+      throw Object.assign(new Error("step"), { step, reason, matched, lint, codes, missingExports });
     }
     return child.stdout;
   }
@@ -220,6 +265,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
           env.npm_config_cache="/tmp/.npm";
           writeFileSync("/tmp/.npmrc","offline=true\naudit=false\nfund=false\ncache=/tmp/.npm\n",{flag:"wx"});
           env.npm_config_userconfig="/tmp/.npmrc";
+          env.npm_config_fetch_retries="0";
         }
       }
       passed.push("git");
@@ -286,6 +332,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       for (const step of ["typecheck", "type-check", "test", build]) {
         if (!Object.hasOwn(scripts, step)) continue;
         if (step === "test" && /no test specified/i.test(scripts[step])) continue;
+        if (step==="vercel-build" && profile.git && rehearsal && env.npm_config_cache) calls=offlineTools(env);
         try { invoke(step, "npm", ["run", step]); }
         catch(error) {
           // A correction is a diagnostic only. Keep the missing suite visible,
@@ -354,13 +401,14 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     }
     const fingerprints=profile.requireBuild ? {manifestHash:digest(join(cwd,"package.json")),
       lockHash:digest(join(root,profile.pnpm?"pnpm-lock.yaml":"package-lock.json"))} : {};
-    return { passed, ...(adjusted.length && {adjusted}), ...fingerprints, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
+    return { passed, ...nested(), ...(adjusted.length && {adjusted}), ...fingerprints, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
   } catch (error) {
-    return { passed, ...(adjusted.length && {adjusted}), ...(error.codes?.length && {codes:error.codes}), ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
+    return { passed, ...nested(), ...(adjusted.length && {adjusted}), ...(error.codes?.length && {codes:error.codes}), ...(error.missingExports?.length && {missingExports:error.missingExports}), ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   } finally { server?.kill(); }
 }
-module.exports = { exercise, typeCodes, hostedFailure, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions, verifiedFonts };
+module.exports = { exercise, typeCodes, exportFailures, hostedFailure, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions, verifiedFonts };
 if (require.main === module) {
   if (process.argv[2]==="--fonts") serveFonts();
+  else if (process.argv[2]==="--nested") nestedNpm(process.argv[3],process.argv[4],process.argv.slice(5));
   else console.log(JSON.stringify(exercise(JSON.parse(process.argv[2]))));
 }

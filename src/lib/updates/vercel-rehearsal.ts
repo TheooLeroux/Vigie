@@ -45,6 +45,32 @@ export function rehearsalPlan(kind:string, reason:string, config:Record<string,u
   return {notes,modes};
 }
 
+// Compare the named module in isolation and the rest of the batch without
+// it. These controls belong to the simulation, never to review.decision.
+export async function exportControls(all:string[], failed:Trial, run:(changes:string[])=>Promise<Trial>) {
+  const results:Trial[]=[];
+  if (failed.status!=="blocked" || !failed.missingExports || all.length<2) return results;
+  const name=(change:string)=>change.split(" · ")[0];
+  const suspects=all.filter(change=>failed.missingExports!.includes(name(change)));
+  if (!suspects.length || suspects.length===all.length) return results;
+  for (const change of suspects.slice(0,2)) {
+    const single=await run([change]);
+    results.push({...single,scope:"Application seule · "+change});
+  }
+  const rest=all.filter(change=>!suspects.includes(change));
+  const label=" · sans mise à jour de "+suspects.map(name).join(", ");
+  const control=await run(rest);
+  results.push({...control,scope:control.scope+label});
+  if (control.status!=="passed") {
+    const stable=rest.filter(change=>name(change)!=="typescript");
+    if (stable.length && stable.length!==rest.length) {
+      const current=await run(stable);
+      results.push({...current,scope:current.scope+label+" · TypeScript conservé"});
+    }
+  }
+  return results;
+}
+
 // Change only the root engine of a disposable npm pair. Never weaken a dependency's constraint.
 export function alignedNpm(manifest:string,lock:string,expected:string,active:string) {
   const pkg=JSON.parse(manifest), graph=JSON.parse(lock);
