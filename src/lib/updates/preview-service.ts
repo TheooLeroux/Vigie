@@ -154,7 +154,21 @@ async function inspectActive(key: Key, run: PreviewRun) {
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
     const scope = { teamId, projectId: remote.id, productionId: run.productionId, commit: run.commit, vigieProjectId: key.projectId };
     const api = vercelPreviewApi(token,teamId);
-    const next = await inspectDependencyBuild(scope, run, api).catch(error => {
+    const next = await inspectDependencyBuild(scope, run, api, fetch, async()=>{
+      const review=run.catalogReview;
+      if (!review || process.env.VIGIE_UPDATES_ENABLED!=="1") return false;
+      const {prepareCatalogPublication,reductionDigest}=await import("./catalog-publication");
+      try {
+        const {target,plan}=await prepareCatalogPublication(review.approval);
+        return target.remoteId===key.remoteId && target.connectionId===key.connectionId && target.projectId===key.projectId &&
+          review.approval.requestId===run.requestId && plan.productionId===run.productionId && plan.commit===run.commit &&
+          plan.lockDigest===run.expectedLockDigest && plan.catalog.manifest===run.expectedCatalog?.manifest &&
+          plan.node===run.expectedCatalog.node && reductionDigest(plan.catalog.reduction)===review.digest;
+      } catch (e) {
+        if (e instanceof ApiError && e.status===409) return false;
+        throw e;
+      }
+    }).catch(error => {
       if ((run.deploymentId || run.previewId) && error instanceof ApiError && error.status === 404)
         return { ...run, state: "failed" as const, message: "Vercel ne retrouve plus le déploiement ou son journal." };
       throw error;
@@ -334,7 +348,8 @@ export function browserCandidateBaseline(active: PreviewRun | undefined, scope: 
     overrides:active.npmOverrides ?? {}, allowances:active.npmAllowances ?? [] };
 }
 
-export async function startProductionUpdate(key: Key, requestId: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, browserScope?: { commit:string; deployment:string }) {
+export async function startProductionUpdate(key: Key, requestId: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, browserScope?: { commit:string; deployment:string },
+  approval?: import("./catalog-publication").CatalogApproval) {
   await requireProject(key.projectId, "live");
   const store = await hostingStorage();
   const previous = await store.prepare("SELECT data FROM wordpress_catalog WHERE cache_key=?").get(receiptKey(key, requestId)) as {data: string} | undefined;
@@ -343,16 +358,20 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
   if (existing && (existing.requestId === requestId || ["starting", "building"].includes(existing.state))) return previewStatus(key);
   const { scope, source, manager, staticFramework, hostedRoutes, published } = await hostedDependencyPreflight(key);
   if (manager === "pnpm" && plan) throw new ApiError("Une proposition npm ne correspond pas au verrou pnpm.", 409);
+  let testedBrowser:import("./browser-test-proof").BrowserTestProof|undefined;
   if (plan && (plan.catalog || plan.node || plan.lockDigest)) {
     const ref=plan.catalog;
-    if (!ref || !/^[0-9a-f-]{36}$/.test(ref.assessment) || source.archiveTree)
+    if (!ref?.reduction || !approval?.confirmed || approval.requestId!==requestId || approval.projectId!==key.projectId ||
+      approval.assessment!==ref.assessment || approval.deployment!==ref.deployment || approval.lockDigest!==plan.lockDigest ||
+      !/^[0-9a-f-]{36}$/.test(ref.assessment) || source.archiveTree)
       throw new ApiError("La référence de prévisualisation est absente ou invalide.",409);
     const keyName="vigie:catalog-preview:"+ref.assessment+":"+key.remoteId;
     const {readCatalogReports}=await import("../hosting-storage");
-    const {matchesCatalogProof}=await import("./catalog-preview");
+    const {matchesCatalogProof,catalogBrowserProof}=await import("./catalog-preview");
     const reports=await readCatalogReports<import("./catalog-preview").CatalogPreview>([keyName],new Date().toISOString());
     if (!matchesCatalogProof(plan,reports.get(keyName),scope.commit,scope.productionId))
       throw new ApiError("Prévisualisation expirée, modifiée ou sans accueil fonctionnel.",409);
+    testedBrowser=catalogBrowserProof(reports.get(keyName)!);
   }
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
     const api = vercelPreviewApi(token, teamId);
@@ -373,14 +392,19 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
       versions: Object.fromEntries(active.changes.map(p => [p.name, p.to])),
       overrides: active.npmOverrides ?? {}, allowances: active.npmAllowances ?? [],
     } : undefined;
-    const browser = manager === "npm" && !source.archiveTree ? await readBrowserTestProof("vercel:" + key.connectionId + ":" + key.remoteId, scope.commit, scope.productionId) : undefined;
+    const browser = plan?.catalog ? testedBrowser : manager === "npm" && !source.archiveTree ? await readBrowserTestProof("vercel:" + key.connectionId + ":" + key.remoteId, scope.commit, scope.productionId) : undefined;
     if (browserScope && (!browser || scope.commit !== browserScope.commit || scope.productionId !== browserScope.deployment))
       throw new ApiError("La production ou la validité du test navigateur a changé avant publication.", 409);
     const run: PreviewRun = { manager, nodeVersion: source.nodeVersion, archiveTree: source.archiveTree, runtimeProfile: source.runtimeProfile, previousLockDigest: active?.lockDigest, staticFramework, hostedRoutes, autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
     if (source.configuredNode) run.configuredNode = source.configuredNode;
-    if (plan?.catalog) {
+    if (plan?.catalog?.reduction && approval) {
+      const {reductionDigest}=await import("./catalog-publication");
       run.expectedLockDigest=plan.lockDigest;
       run.expectedCatalog={manifest:plan.catalog.manifest,node:plan.node!};
+      run.catalogReview={approval,digest:reductionDigest(plan.catalog.reduction),reduction:plan.catalog.reduction};
+      run.previousLockDigest=plan.catalog.reduction.baselineLock;
+      if (bundle.length+Buffer.byteLength(JSON.stringify(plan))>59000)
+        throw new ApiError("Cette proposition dépasse la taille maximale du constructeur.",409);
     }
     const db = await storage();
     const claimed = await db.prepare(`INSERT INTO vercel_preview_runs(connection_id,remote_id,project_id,request_id,active,data) VALUES(?,?,?,?,1,?)

@@ -45,7 +45,7 @@ export function CatalogResolution({selection}: {selection?: Selection}) {
         </details>}
       </>}
       {!!lock.partial.trials?.length && <>
-        <strong>Essais isolés · publication suspendue</strong>
+        <strong>Essais isolés · {preview?.reduction && preview.homepage?.http===200?"validation humaine requise":"publication suspendue"}</strong>
         <ul>{lock.partial.trials.map((t,i)=><li key={i}>
           <strong>{t.scope} · {({passed:"réussi",blocked:"bloqué",incomplete:"à confirmer"})[t.status]}</strong> — {t.message}
         </li>)}</ul>

@@ -14,9 +14,10 @@ import { packageAdvisories, type PackageIdentity } from "../src/lib/updates/advi
 import { resolveCatalogLock } from "../src/lib/updates/catalog-lock";
 import { movedSelectors, verifyPins } from "../src/lib/updates/catalog-partial";
 import { runCatalogTrial } from "../src/lib/updates/catalog-trial";
+import { qualifyReduction } from "../src/lib/updates/catalog-reduction";
 import { vercelUpdateRequest } from "../src/lib/updates/providers";
 import { offerCatalogLock } from "../src/lib/updates/catalog-transfer";
-import { protectedSource, previewBody, previewMatches, previewResult, replaySelection, previewOverrides,
+import { catalogBrowserProof, protectedSource, previewBody, previewMatches, previewResult, replaySelection, previewOverrides,
   type CatalogPreview, type PreviewPlan } from "../src/lib/updates/catalog-preview";
 
 let stage="Lecture du bilan";
@@ -40,13 +41,20 @@ async function main(){
     if(!item?.preflightOnly || !item.catalogSelection?.lock?.partial || !control || !automaticControlFresh(control) ||
        control.identity!==run.assessmentSources?.[target.id] || control.securityCoverage?.source!=="vercel" ||
        control.securityCoverage.deploymentId!==item.previousDeploymentId)throw Error();
-    return {item,target,identity:control.identity,coverage:control.securityCoverage};
+    return {item,target,identity:control.identity,coverage:control.securityCoverage,control};
   }
-  const {target,item,identity,coverage}=await current();
+  const {target,item,identity,coverage,control}=await current();
   const selection=item.catalogSelection!,k=selection.lock!;
   const report:CatalogPreview={checkedAt:new Date().toISOString(),held,originalDigest:k.digest!,status:"incomplete",message:"Essai en cours."};
   const key="vigie:catalog-preview:"+assessment+":"+remote;
+  const recheck=process.env.VIGIE_RECHECK==="true";
+  const saved=recheck ? (await db.query("SELECT data FROM wordpress_catalog WHERE cache_key=$1 AND expires_at>$2",
+    [key,new Date().toISOString()])).rows[0]?.data : undefined;
+  const prior:CatalogPreview|undefined=saved && JSON.parse(saved);
+  if (recheck && (!prior || prior.status!=="ready" || !prior.deployment || !prior.manifest ||
+    prior.homepage?.http!==200 || prior.originalDigest!==report.originalDigest)) throw Error();
   const save=async()=>{
+    if (recheck) return;
     report.checkedAt=new Date().toISOString();
     await db.query("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES($1,$2,$3) ON CONFLICT(cache_key) DO UPDATE SET data=excluded.data,expires_at=excluded.expires_at",
       [key,JSON.stringify(report),new Date(Date.now()+24*3600000).toISOString()]);
@@ -96,11 +104,15 @@ async function main(){
     const signals=(pkgs:PackageIdentity[])=>new Set(pkgs.flatMap(p=>ids.get(keyOf(p))!.map(id=>p.name+" "+id)));
     const initial=signals(inventory),candidate=signals(lock.packages);
     report.initial=initial.size; report.findings=candidate.size;
+    report.reduction=qualifyReduction(control,digest,lock.packages,scan);
     if([...candidate].some(signal=>!initial.has(signal)))return block("Nouveau signalement OSV. Prévisualisation refusée.");
     const plan:PreviewPlan={commit,productionId:production,node,versions,lockDigest:lock.hash,overrides:previewOverrides(pins),allowances:[]};
     report.plan=plan;
+    if (recheck && (JSON.stringify(prior?.plan)!==JSON.stringify(plan) ||
+      JSON.stringify(prior?.reduction)!==JSON.stringify(report.reduction))) throw Error();
     stage="Nouvel essai isolé";
-    const trials=await runCatalogTrial(target,commit,production,request,{manager:"npm",versions,lock,node,pins});
+    const trials=await runCatalogTrial(target,commit,production,request,{manager:"npm",versions,lock,node,pins,
+      browserVerified(manifest){report.browser={manifest,lock:plan.lockDigest,commit,production,node,checkedAt:Date.now()};}});
     report.trials=trials;
     if(!trials.some(t=>t.scope==="Verrou npm" && t.status==="passed") ||
        !trials.some(t=>t.scope==="Compilation" && t.status==="passed") ||
@@ -111,6 +123,18 @@ async function main(){
     stage="Préparation de la prévisualisation";
     const p=await host();
     if((await current()).identity!==identity)throw Error();
+    if (recheck) {
+      stage="Correspondance des tests navigateur et du candidat";
+      if (!prior || !catalogBrowserProof({...prior,browser:report.browser}))throw Error();
+      const d=await api("/v13/deployments/"+prior.deployment);
+      if (d.readyState!=="READY" || !previewMatches(d,prior.deployment!,remote,plan,d.meta?.vigieRequest))throw Error();
+      const updated=await db.query("UPDATE wordpress_catalog SET data=$1 WHERE cache_key=$2 AND data=$3 AND expires_at>$4",
+        [JSON.stringify({...prior,browser:report.browser,trials}),key,saved,new Date().toISOString()]);
+      if (updated.rowCount!==1)throw Error();
+      report.status="ready";
+      report.message="Tests navigateur confirmés sur le candidat existant. Aucun déploiement demandé.";
+      return;
+    }
     const worker=gzipSync((await build({entryPoints:["scripts/catalog-preview-build.ts"],bundle:true,minify:true,
       platform:"node",target:"node22",format:"cjs",write:false})).outputFiles[0].contents).toString("base64");
     const lease=await offerCatalogLock(lock.npmLock!,lock.hash);
@@ -155,7 +179,7 @@ async function main(){
   } finally {
     await save();
     console.log(report.status,report.message);
-    if(report.status==="incomplete")process.exitCode=1;
+    if(report.status==="incomplete" || recheck && report.status!=="ready")process.exitCode=1;
   }
 }
 main().catch(()=>{console.error(stage+" non confirmé.");process.exitCode=1;}).finally(()=>postgresPool().end());

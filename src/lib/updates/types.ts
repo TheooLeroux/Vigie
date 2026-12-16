@@ -156,6 +156,7 @@ export type UpdateRun = {
   excludedTargets?: { targetId: string; name: string; reason: string }[];
 };
 export type UpdateState = {
+  partialPublicationEnabled?: boolean;
   assessmentTargetIds?: string[];
   failedInspectionIds?: string[];
   publications?: import("./publication-status").PublicationStatus[];

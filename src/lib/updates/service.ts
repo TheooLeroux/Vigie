@@ -86,7 +86,7 @@ export async function projectUpdates(projectId: string): Promise<UpdateState> {
   const eligible = eligibleForAssessment(detail, targets);
   const assessmentTargetIds = targets.filter((t, i) => !blockedScopes.has(updateScope(t)) &&
     (eligible.includes(t) || reviewKind(t, detail, automaticControls[i]))).map(t => t.id);
-  return { assessment, assessmentTargetIds, failedInspectionIds: failedWordPressInspections(detail, {targets, assessment, runs, enabled: updatesEnabled()}),
+  return { assessment, assessmentTargetIds, partialPublicationEnabled:process.env.VIGIE_UPDATES_ENABLED==="1", failedInspectionIds: failedWordPressInspections(detail, {targets, assessment, runs, enabled: updatesEnabled()}),
     wordpressSettings, publications, enabled: updatesEnabled(), disabledReason: updatesDisabledReason(), targets, previews, railpackImageReports, automaticControls: automaticControls.filter(item => item !== null), currentSecurity, runs,
     blockedTargetIds: targets.filter(target => blockedScopes.has(updateScope(target))).map(target => target.id),
     pendingRuns: pending.map(({ id, stage, updatedAt, message }) => ({ id, stage, updatedAt, message })),
@@ -104,6 +104,20 @@ export async function startManualAssessment(raw: unknown, dispatch = dispatchAss
   const run = await startProjectUpdate({ projectId, targetIds }, dispatch, { assessment: true, requestId });
   return { id: run.id, stage: run.stage, message: run.message };
 }
+export async function startPartialPublication(raw:unknown) {
+  const {approvalSchema,prepareCatalogPublication}=await import("./catalog-publication");
+  const approval=approvalSchema.parse(raw);
+  if (process.env.VIGIE_UPDATES_ENABLED!=="1") throw new ApiError("Publication désactivée.",503);
+  const state=await projectUpdates(approval.projectId);
+  if (state.blockedTargetIds?.includes(approval.targetId))
+    throw new ApiError("Une opération sur ce service reste à vérifier.",409);
+  const {target,plan}=await prepareCatalogPublication(approval);
+  const run=await startProductionUpdate(target,approval.requestId,plan,target.browserValidation,approval);
+  if (!run || run.requestId!==approval.requestId || run.catalogReview?.approval.deployment!==approval.deployment)
+    throw new ApiError("Une autre opération occupe ce service. Consultez le suivi de publication.",409);
+  return {state:run.state,message:run.message};
+}
+
 export async function startFullProjectUpdate(raw: unknown) {
   const { projectId, requestId, targetIds } = projectRequest.extend({targetIds:z.array(z.string().min(1).max(300)).min(1).max(30).optional()}).parse(raw);
   const state = await projectUpdates(projectId);

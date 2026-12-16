@@ -16,7 +16,8 @@ import { vercelUpdateRequest } from "./providers";
 import { prepareFonts } from "./trial-fonts";
 import type { CatalogPin, UpdateTarget } from "./types";
 
-type Proposal = {manager:Manager; versions:Versions; lock:Exclude<Resolution,{reason:string}>; pins:CatalogPin[]; node:string};
+type Proposal = {manager:Manager; versions:Versions; lock:Exclude<Resolution,{reason:string}>; pins:CatalogPin[]; node:string;
+  browserVerified?:(manifest:string)=>void};
 const scope="Essai isolé";
 const incomplete=(message:string):Trial=>({scope,status:"incomplete",message});
 const pages={
@@ -41,6 +42,7 @@ const reasons={
   scriptError:"exception JavaScript dans le DOM simulé",emptyRoot:"contenu React attendu absent du DOM simulé"
 };
 const schema=z.object({
+  browser:z.object({manifest:z.string().regex(/^[a-f0-9]{64}$/),lock:z.string().regex(/^[a-f0-9]{64}$/)}).optional(),
   node:z.string(),steps:z.array(z.object({
     step:z.enum(["generate","tsc","typecheck","type-check","test","build","nextPage","reactPage","staticPage"]),
     flag:z.enum(Object.keys(reasons) as [keyof typeof reasons,...(keyof typeof reasons)[]]).optional(),
@@ -152,7 +154,13 @@ export async function exerciseCatalog(work:string,root:string,files:string[],pla
     args.splice(-4,4,runtime,"node","/catalog.cjs",JSON.stringify({fonts:!!fonts,browser,tests:candidate?.tests,engine:!!engine,generate,pnpm:plan.manager==="pnpm"}));
     const output=await run("docker",args,{timeout:browser?850000:640000});
     result.push(...catalogTrialReport(output,plan.node,files,plan.versions));
-    if(browser && candidate)result.push({scope:"Environnement navigateur",status:"passed",message:"Image Playwright "+candidate.version+" et Node "+plan.node+" utilisés sans réseau. Aucun reçu de publication émis."});
+    if(browser && candidate){
+      const report=schema.parse(JSON.parse(output));
+      if (plan.browserVerified && candidate.tests.length && report.browser?.lock===plan.lock.hash &&
+        report.steps.some(s=>s.step==="test" && !s.flag) && report.steps.every(s=>!s.flag))
+        plan.browserVerified(report.browser.manifest);
+      result.push({scope:"Environnement navigateur",status:"passed",message:"Image Playwright "+candidate.version+" et Node "+plan.node+" utilisés sans réseau."});
+    }
   } catch { result.push(incomplete(stage+" non confirmé. Aucun résultat de publication.")); }
   return result;
 }
