@@ -41,6 +41,19 @@ export function previewOverrides(pins:CatalogPin[]){
   for(const p of pins)(result[p.parent]??={})[p.child]=p.to;
   return result;
 }
+// A replay takes the exact parent selectors previously verified, even if a
+// fresh registry resolution would now choose another compatible parent.
+export function reviewedPins(pins:CatalogPin[],overrides:HostedNpmPlan["overrides"]){
+  const resolved=pins.map(pin=>{
+    const name=pin.parent.slice(0,pin.parent.lastIndexOf("@"));
+    const parents=Object.keys(overrides).filter(parent=>parent.slice(0,parent.lastIndexOf("@"))===name &&
+      overrides[parent][pin.child]===pin.to);
+    if (parents.length!==1) throw Error("Règle indirecte ambiguë.");
+    return {...pin,parent:parents[0]};
+  });
+  if (JSON.stringify(previewOverrides(resolved))!==JSON.stringify(overrides))throw Error("Règles indirectes différentes.");
+  return resolved;
+}
 
 // A protected build is evidence, never a request to publish. Only an explicit
 // fixed plan can use this evidence and it cannot add audit exemptions.

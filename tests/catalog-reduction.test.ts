@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import type { AutomaticControl } from "../src/lib/automatic-control-state";
 import { advisoryRows, qualifyReduction, matchesBaseline, verifyReduction } from "../src/lib/updates/catalog-reduction";
 import { approvalSchema, approvedPlan } from "../src/lib/updates/catalog-publication";
-import { catalogBrowserProof, type CatalogPreview } from "../src/lib/updates/catalog-preview";
+import { catalogBrowserProof, reviewedPins, type CatalogPreview } from "../src/lib/updates/catalog-preview";
+import { retainCatalogLock } from "../src/lib/updates/catalog-transfer";
 
 const digest="a".repeat(64),commit="c".repeat(40),lockDigest="d".repeat(64),manifest="b".repeat(64);
 const prod="dpl_prod", deployment="dpl_trial", now=Date.now();
@@ -18,6 +19,22 @@ const control:AutomaticControl={attemptedAt:new Date(now).toISOString(),targetId
     inventory:inventory.map(p=>({...p,origin:"verified"}))}};
 const proof=qualifyReduction(control,digest,candidate,scan)!;
 const npm=[{name:"lib",id:"A",affectedVersions:["1.2.3"],severity:"moderate",usage:"production" as const}];
+
+test("La conservation du verrou rejette une empreinte incorrecte ou une preuve expirée",async()=>{
+  await assert.rejects(retainCatalogLock("{}",digest,deployment,now));
+  const hash="44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+  await assert.rejects(retainCatalogLock("{}",hash,deployment,now-24*3600000));
+  await assert.rejects(retainCatalogLock("{}",hash,"",now));
+});
+
+test("Le rejeu reprend uniquement le parent exact déjà vérifié",()=>{
+  const pin={parent:"cli@1.2.0",child:"lib",from:"2.0.0",to:"2.0.1"};
+  const overrides={"cli@1.3.0":{lib:"2.0.1"}};
+  assert.deepEqual(reviewedPins([pin],overrides),[{...pin,parent:"cli@1.3.0"}]);
+  assert.throws(()=>reviewedPins([pin],{"other@1.3.0":{lib:"2.0.1"}}));
+  assert.throws(()=>reviewedPins([pin],{...overrides,"cli@1.4.0":{lib:"2.0.1"}}));
+  assert.throws(()=>reviewedPins([pin],{...overrides,"cli@1.4.0":{other:"1.0.0"}}));
+});
 
 test("Une baisse stricte peut conserver un avis sur la même version, ou atteindre zéro",()=>{
   assert.equal(proof.initial,3);

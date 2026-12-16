@@ -353,21 +353,17 @@ async function build(state: State) {
   console.log("VIGIE_NPM_OK");
   await collectInstalledBuildLog().catch(() => console.warn("Vigie · relevé des paquets du build incomplet."));
 }
-// Recreate the isolated runner's input outside the checkout. Never fall back
-// to a nearby lock when registry contents or the npm release have changed.
-function recreateCatalogLock(plan: HostedNpmPlan) {
-  const dir=mkdtempSync(join(tmpdir(),"vigie-catalog-"));
-  try {
-    writeFileSync(join(dir,"package.json"),catalogInput(plan));
-    npm(["install","--package-lock-only","--ignore-scripts","--strict-peer-deps","--engine-strict","--no-audit","--no-fund"],
-      dir,{NODE_ENV:"development",PATH:process.env.PATH,HOME:dir,CI:"true",npm_config_registry:"https://registry.npmjs.org"});
-    const lock=readFileSync(join(dir,"package-lock.json"),"utf8");
-    if (digest(lock)!==plan.lockDigest) throw new Error("Le verrou de prévisualisation a changé.");
-    checkHostedLockSources(JSON.parse(lock).packages);
-    return {lock};
-  } finally {
-    rmSync(dir,{recursive:true,force:true});
-  }
+async function receiveCatalogLock(plan: HostedNpmPlan) {
+  const token=process.env.VIGIE_DELIVERY;
+  delete process.env.VIGIE_DELIVERY;
+  if (!token || !/^[a-f0-9]{64}$/.test(token)) throw new Error("Livraison du verrou absente.");
+  const response=await fetch("https://vigie-azure.vercel.app/api/catalog-lock",{method:"POST",
+    headers:{authorization:"Bearer "+token},redirect:"error",signal:AbortSignal.timeout(30000)});
+  if (!response.ok) throw new Error("Verrou de prévisualisation indisponible.");
+  const lock=await response.text();
+  if (digest(lock)!==plan.lockDigest) throw new Error("Le verrou de prévisualisation a changé.");
+  checkHostedLockSources(JSON.parse(lock).packages);
+  return {lock};
 }
 async function installPlan(state: State, plan: HostedNpmPlan) {
     if (plan.commit !== state.sha) throw new Error("Révision de la proposition différente.");
@@ -386,7 +382,7 @@ async function installPlan(state: State, plan: HostedNpmPlan) {
       content=JSON.stringify(manifest,null,2)+"\n";
     }
     writeFileSync("package.json", frozen ? catalogInput(plan) : content);
-    const winner = frozen ? recreateCatalogLock(plan) : selectLock(lockFile, state.originalLock, plan.versions).winner;
+    const winner = frozen ? await receiveCatalogLock(plan) : selectLock(lockFile, state.originalLock, plan.versions).winner;
     if (!winner) throw new Error("La combinaison retenue ne se résout pas sur les sources Vercel.");
     if (!state.baseline && plan.lockDigest && digest(winner.lock)!==plan.lockDigest)
       throw new Error("Le verrou construit ne correspond pas au plan figé.");
@@ -423,6 +419,7 @@ async function installPlan(state: State, plan: HostedNpmPlan) {
 }
 
 async function run() {
+  if (process.argv[2]==="build") delete process.env.VIGIE_DELIVERY;
   const isolated = process.argv[2] === "prepare-browser" && !process.env.VERCEL_ENV && /^[a-f0-9]{40}$/.test(process.env.VIGIE_SOURCE_SHA || "");
   if (!isolated && (
     process.env.VERCEL_ENV !== (process.argv.includes("--preview") ? "preview" : "production") ||

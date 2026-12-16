@@ -11,13 +11,13 @@ import { hostedDependencyPreflight, publishedDependencyReceipt } from "../src/li
 import { receiptVersions } from "../src/lib/updates/receipt-versions";
 import { currentAssessmentEvidence } from "../src/lib/updates/assessment";
 import { packageAdvisories, type PackageIdentity } from "../src/lib/updates/advisories";
-import { resolveCatalogLock } from "../src/lib/updates/catalog-lock";
+import { readCatalogLock, resolveCatalogLock } from "../src/lib/updates/catalog-lock";
 import { movedSelectors, verifyPins } from "../src/lib/updates/catalog-partial";
 import { runCatalogTrial } from "../src/lib/updates/catalog-trial";
 import { qualifyReduction } from "../src/lib/updates/catalog-reduction";
 import { vercelUpdateRequest } from "../src/lib/updates/providers";
-import { offerCatalogLock } from "../src/lib/updates/catalog-transfer";
-import { catalogBrowserProof, protectedSource, previewBody, previewMatches, previewResult, replaySelection, previewOverrides,
+import { offerCatalogLock, retainCatalogLock, reviewedCatalogLock } from "../src/lib/updates/catalog-transfer";
+import { catalogBrowserProof, protectedSource, previewBody, previewMatches, previewResult, replaySelection, previewOverrides, reviewedPins,
   type CatalogPreview, type PreviewPlan } from "../src/lib/updates/catalog-preview";
 
 let stage="Lecture du bilan";
@@ -85,10 +85,15 @@ async function main(){
     if(!before || !inventory?.length || !Object.entries(before).every(([name,v])=>inventory.some(p=>p.name===name&&p.version===v)))throw Error();
     const versions=replaySelection(selection,before,held),node=selection.node;
     let pins=k.partial!.pins;
-    let lock=await resolveCatalogLock("npm",node,versions,undefined,undefined,pins.length?pins:undefined);
+    const raw=prior?.plan && prior.deployment && await reviewedCatalogLock(prior.deployment,prior.plan.lockDigest);
+    if (recheck && (!raw || !prior?.plan)) throw Error();
+    if (prior?.plan) pins=reviewedPins(pins,prior.plan.overrides);
+    let lock=raw ? readCatalogLock(raw,"npm",versions) :
+      await resolveCatalogLock("npm",node,versions,undefined,undefined,pins.length?pins:undefined);
     if("reason" in lock || !lock.npmLock)
       return block("Les versions ou les règles indirectes ne sont plus reproductibles.");
     if(pins.length && !verifyPins(lock,lock,pins.map(p=>({...p,from:p.to})))){
+      if(recheck) throw Error();
       const updated=movedSelectors(lock,pins);
       if(!updated)return block("La portée des règles indirectes a changé.");
       const revised=await resolveCatalogLock("npm",node,versions,undefined,undefined,updated);
@@ -127,7 +132,7 @@ async function main(){
       stage="Correspondance des tests navigateur et du candidat";
       if (!prior || !catalogBrowserProof({...prior,browser:report.browser}))throw Error();
       const d=await api("/v13/deployments/"+prior.deployment);
-      if (d.readyState!=="READY" || !previewMatches(d,prior.deployment!,remote,plan,d.meta?.vigieRequest))throw Error();
+      if (d.readyState!=="READY" || !d.meta?.vigieRequest || !previewMatches(d,prior.deployment!,remote,plan,d.meta.vigieRequest))throw Error();
       const updated=await db.query("UPDATE wordpress_catalog SET data=$1 WHERE cache_key=$2 AND data=$3 AND expires_at>$4",
         [JSON.stringify({...prior,browser:report.browser,trials}),key,saved,new Date().toISOString()]);
       if (updated.rowCount!==1)throw Error();
@@ -167,6 +172,7 @@ async function main(){
              [302,307].includes(response.status) && /^https:\/\/vercel\.com\/(sso|login)/.test(response.headers.get("location")||"")))throw Error();
         await host();
         if((await current()).identity!==identity)throw Error();
+        if (report.reduction) await retainCatalogLock(lock.npmLock!,plan.lockDigest,id,Date.now());
         report.url=url;
         report.status="ready";
         report.message="Prévisualisation protégée. Verrou et manifeste confirmés après compilation. Tests fonctionnels et validation humaine requis.";
