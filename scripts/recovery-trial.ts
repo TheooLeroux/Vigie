@@ -9,16 +9,7 @@ import { latestRecoveryArchive, recoveryKey } from "../src/lib/updates/recovery-
 import { runCommand } from "../src/lib/updates/process";
 import { readRailwayPostgresImage } from "../src/lib/updates/image-registry";
 
-const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
-const metadata = z.object({imageDigest:digest,volumeId:z.uuid(),deploymentId:z.uuid(),tables:z.array(z.number().int().nonnegative()).min(1).max(10)});
-const restore = String.raw`set -eu
-  export PGDATA=/tmp/cluster PGHOST=/tmp
-  initdb -A trust --no-locale -E UTF8 >/dev/null
-  pg_ctl -l /tmp/server.log -o "-c listen_addresses='' -k /tmp" start >/dev/null
-  createdb trial
-  pg_restore --no-owner --no-privileges --exit-on-error --single-transaction -d trial /backup.dump
-  psql -X -v ON_ERROR_STOP=1 -At -d trial -c "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')"
-`;
+import { archiveMetadata, postgresRestore, recoveryEvidence, verifyRestore } from "../src/lib/updates/postgres-rehearsal";
 
 const maria = String.raw`set -eu
   export HOME=/tmp
@@ -67,7 +58,7 @@ async function trial(kind:typeof kinds[number]) {
     try {
       const evidence = JSON.parse(receipt.data);
       return Object.entries(identity).some(([key,value])=>evidence[key]!==value) ||
-        (wp ? evidence.maria!=="11.4" : !metadata.safeParse(evidence).success);
+        (wp ? evidence.maria!=="11.4" : !recoveryEvidence.safeParse(evidence).success);
     } catch { return true; }
   }
   const fingerprint = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
@@ -75,7 +66,7 @@ async function trial(kind:typeof kinds[number]) {
     stage = "rattachement à la copie";
     if (fingerprint !== process.env.PROOF) throw Error();
     const evidence = wp ? {...identity,maria:z.literal("11.4").parse(JSON.parse(process.env.EVIDENCE || "")?.maria)}
-      : {...identity,...metadata.parse(JSON.parse(process.env.EVIDENCE || ""))};
+      : {...identity,...recoveryEvidence.parse(JSON.parse(process.env.EVIDENCE || ""))};
     const expires = new Date(Date.parse(row.created_at)+8*86400000).toISOString();
     await database().prepare("INSERT INTO wordpress_catalog(cache_key,data,expires_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET data=excluded.data,expires_at=excluded.expires_at")
       .run(recoveryKey(source,row), JSON.stringify({...evidence,checkedAt:new Date().toISOString()}), expires);
@@ -110,7 +101,8 @@ async function trial(kind:typeof kinds[number]) {
   const env = {PATH:process.env.PATH,NODE_ENV:"production" as const};
   const report = await runCommand("python3",["scripts/verify-recovery.py",folder,projectId,remoteId,kind,wp?"francofil.fr":""],{timeout:360000,env});
   await rm(join(folder,"archive.zip"));
-  const evidence = wp ? undefined : metadata.parse(JSON.parse(report));
+  const evidence = wp ? undefined : archiveMetadata.parse(JSON.parse(report));
+  let verified;
   if (wp) {
     stage = "restauration temporaire MariaDB 11.4";
     const dump = join(folder,"database.sql");
@@ -126,18 +118,21 @@ async function trial(kind:typeof kinds[number]) {
     const major = /^(1[6-8])\./.exec(image.version)?.[1];
     if (!major) throw Error();
     stage = "restauration temporaire PostgreSQL "+major;
+    const readable:number[]=[],populated:number[]=[];
     for (const [index,tables] of evidence.tables.entries()) {
       const dump = join(folder,kind==="secondary"?"database-"+index+".dump":"database.dump");
       await chmod(dump,0o444);
       const output = await runCommand("docker",["run","--rm","--network=none","--read-only","--cap-drop=ALL","--user=postgres",
         "--security-opt=no-new-privileges","--pids-limit=120","--memory=4g","--tmpfs","/tmp:rw,noexec,nosuid,size=3g",
-        "--mount","type=bind,readonly,source="+dump+",target=/backup.dump","--entrypoint","sh","postgres:"+major+"-bookworm","-ec",restore],
+        "--mount","type=bind,readonly,source="+dump+",target=/backup.dump","--entrypoint","sh","postgres:"+major+"-bookworm","-ec",postgresRestore],
         {timeout:720000,env});
-      const count = output.trim().split("\n").at(-1)!;
-      if (!/^\d+$/.test(count) || tables>0 && Number(count)===0) throw Error();
+      const counts=verifyRestore(output,tables);
+      readable.push(counts.readable);
+      populated.push(counts.populated);
     }
+    verified=recoveryEvidence.parse({...evidence,verified:{major,restarted:true,readable,populated}});
   }
-  await appendFile(process.env.GITHUB_OUTPUT,"proof="+fingerprint+"\nevidence="+JSON.stringify(evidence||{maria:"11.4"})+"\n");
+  await appendFile(process.env.GITHUB_OUTPUT,"proof="+fingerprint+"\nevidence="+JSON.stringify(verified||{maria:"11.4"})+"\n");
   console.log(wp?"Archive relue et tables WordPress restaurées en isolation.":"Restauration isolée et contrôle des tables terminés.");
 }
 main().catch(()=>{console.error("Contrôle interrompu pendant la phase de "+stage+".");process.exitCode=1;}).finally(()=>postgresPool().end());
