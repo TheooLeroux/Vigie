@@ -110,14 +110,22 @@ test("Railway · compilation, serveur statique, migration réelle sur une base v
     await writeFile(join(source,"bin/server.js"),`const c=new (require("pg").Client)({connectionString:process.env.DATABASE_URL});
       c.connect().then(()=>c.query("select * from sample")).then(()=>
         require("node:http").createServer((req,res)=>res.end("ok")).listen(+process.env.PORT,process.env.HOST))`);
-    async function run(railway:"static"|"adonis") {
+    async function run(railway:"static"|"adonis",packAdonis=false) {
       const args=offlineArguments(source,prepared,{railway,pnpm:true,node:"24",member:"",git:false,custom:false,requireBuild:true});
       args.splice(1,0,...mount(tools,"/rail-tools"));
+      if(packAdonis) args[args.length-1]=JSON.stringify({...JSON.parse(args.at(-1)!),packAdonis});
       const raw=railway==="adonis" ? await withTrialPostgres(args) : await runCommand("docker",args,{timeout:240000});
-      return checkedRailway(trialReport("copie",raw,"24"),raw,railway);
+      const {compiled}=JSON.parse(raw);
+      if(packAdonis) {
+        assert.match(compiled.server,/^[a-f0-9]{64}$/);
+        assert.equal(Buffer.from(compiled.archive,"base64").subarray(0,2).toString("hex"),"1f8b");
+      } else assert.equal(compiled,undefined);
+      const result=checkedRailway(trialReport("copie",raw,"24"),raw,railway);
+      if(compiled) assert.ok(!JSON.stringify(result).includes(compiled.archive));
+      return result;
     }
     for (const recipe of ["static","adonis"] as const) {
-      const result=await run(recipe);
+      const result=await run(recipe,recipe==="adonis");
       assert.equal(result.status,"passed",result.message);
       assert.match(result.message,/HTTP 200/);
       if (recipe==="adonis") assert.match(result.message,/registre des migrations inchangé/);

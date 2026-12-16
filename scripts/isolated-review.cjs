@@ -215,7 +215,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
   const railway=profile.railway && require("/railway.cjs");
   let http, testFailure;
   if (railway) railway.configure(env,profile.railway);
-  let server, fonts, calls;
+  let server, fonts, calls, compiled;
   function nested() {
     if (!calls || !existsSync(join(calls,"calls"))) return {};
     try {
@@ -416,6 +416,14 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         passed.push(step);
       }
       if (railway && passed.includes("build")) {
+        // Optional transfer to an offline Railpack build. No writable host
+        // directory, database, dependency tree or credentials in the archive.
+        if(profile.packAdonis && profile.railway==="adonis" && !testFailure) {
+          const pack=spawnSync("/usr/bin/tar",["-czf","-","--exclude=node_modules","--exclude=.env*",
+            "--exclude=.npmrc","--exclude=.git","--exclude=*.key","--exclude=*.pem","--exclude=*.p12","."],
+            {cwd:join(cwd,"build"),env:{PATH:"/usr/bin:/bin"},maxBuffer:5_000_000,timeout:30000});
+          if(pack.status===0 && !pack.error) compiled={archive:pack.stdout.toString("base64"),server:digest(join(cwd,"build/bin/server.js"))};
+        }
         http=railway.start(profile.railway,cwd,env,invoke,passed);
         // Return the independent startup proof and the test failure together.
       }
@@ -468,7 +476,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     }
     const fingerprints=profile.requireBuild ? {manifestHash:digest(join(cwd,"package.json")),
       lockHash:digest(join(root,profile.pnpm?"pnpm-lock.yaml":"package-lock.json"))} : {};
-    return { passed, ...(http && {http}), ...(testFailure && {testFailed:true,step:testFailure.step,reason:testFailure.reason,
+    return { passed, ...(compiled && {compiled}), ...(http && {http}), ...(testFailure && {testFailed:true,step:testFailure.step,reason:testFailure.reason,
         ...(testFailure.codes?.length && {codes:testFailure.codes})}), ...nested(), ...(adjusted.length && {adjusted}), ...fingerprints, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
   } catch (error) {
     return { passed, ...(http && {http}), ...(testFailure && {testFailed:true}), ...nested(), ...(adjusted.length && {adjusted}), ...(error.codes?.length && {codes:error.codes}), ...(error.missingExports?.length && {missingExports:error.missingExports}), ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };

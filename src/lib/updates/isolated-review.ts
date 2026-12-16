@@ -298,6 +298,31 @@ export async function runCorrectionTrial(correction: CorrectionTrial, work: stri
   });
 }
 
+// Run a fresh simulation before handing the compiled files to Railpack.
+// No archive is read from or written to the trial cache, database or logs.
+export async function compileForRailpack(source:string,work:string,input:ImageInput) {
+  const prepared=await trialDirectory(work),cache=await trialDirectory(work);
+  try {
+    const profile={node:"24.24.0",member:"",git:false,custom:false,pnpm:true,
+      railway:"adonis" as const,requireBuild:true,packAdonis:true};
+    const image="node:"+profile.node+"-bookworm";
+    await writeFile(join(prepared,"package.json"),input.manifest);
+    await writeFile(join(prepared,"pnpm-lock.yaml"),input.lock);
+    await install(prepared,profile,false,false,image,cache);
+    const args=offlineArguments(source,prepared,profile);
+    args.splice(1,0,...mount(cache,"/rail-tools"));
+    const {compiled,...record}=JSON.parse(await withTrialPostgres(args));
+    const raw=JSON.stringify(report.parse(record));
+    const trial=checkedBuild(trialReport("Compilation",raw,profile.node),raw,"build",input.manifest,input.lock,false);
+    if(checkedRailway(trial,raw,"adonis").status!=="passed") throw Error();
+    const data=z.object({archive:z.string().min(1).max(6700000).base64(),server:z.string().regex(/^[0-9a-f]{64}$/)}).parse(compiled);
+    return {archive:Buffer.from(data.archive,"base64"),server:data.server};
+  } finally {
+    await rm(cache,{recursive:true,force:true});
+    await rm(prepared,{recursive:true,force:true});
+  }
+}
+
 export async function isolatedReviews(target: UpdateTarget, commit: string, deployment: string, branch: string | undefined, changes: string[], review?: UpdateResult["review"]) {
   const kind = trialKind(target), trials: Trial[] = [];
   if (!kind) return trials;
@@ -351,7 +376,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         if(input && JSON.stringify(input.changes)===JSON.stringify(selected)) inputs.push(input);
         else trials.push(unavailable("Verrou du lot à confirmer avant construction Railpack."));
       }
-      trials.push(...await rehearseImages(work,source,deployedManifest,railway,inputs));
+      trials.push(...await rehearseImages(work,source,deployedManifest,railway,inputs,compileForRailpack));
       return trials;
     };
     let modes:Rehearsal[]=[];

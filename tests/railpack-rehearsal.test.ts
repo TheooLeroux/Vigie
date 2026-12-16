@@ -5,7 +5,7 @@ import {createHash} from "node:crypto";
 import {createElement} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import {UpdateTrials} from "../src/components/update-trials";
-import {adonisComparison,alignedAdonis,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
+import {adonisComparison,alignedAdonis,packageAdonis,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
 
 const buildCommand="pnpm install && pnpm build",startCommand="npx serve dist -s -l $PORT";
 const manifest={build:{builder:"NIXPACKS",buildCommand},deploy:{startCommand}};
@@ -91,6 +91,14 @@ test("Railpack distingue la variante Adonis et isole les variables fictives",()=
   assert.equal(direct.steps[1].commands[1].cmd,"pnpm run build");
   assert.match(direct.steps[1].commands.at(-1)!.cmd!,/--prod --frozen-lockfile --offline/);
   assert.match(direct.steps[0].commands.at(-1)!.cmd!,/--ignore-scripts/);
+  const packaged=packageAdonis(plan);
+  assert.deepEqual(packaged.deploy,deployed.deploy);
+  assert.match(packaged.steps[1].commands[0].cmd!,/sys\/class\/net/);
+  assert.match(packaged.steps[1].commands[1].cmd!,/tar -xzf compiled/);
+  assert.doesNotMatch(JSON.stringify(packaged),/APP_KEY|DATABASE_URL|pnpm run build/);
+  assert.throws(()=>verifyReceipt(JSON.stringify(proof),input,"adonis","abc"));
+  assert.throws(()=>verifyReceipt(JSON.stringify({...proof,server:"wrong"}),input,"adonis","abc"));
+  assert.equal(verifyReceipt(JSON.stringify({...proof,server:"abc"}),input,"adonis","abc").server,"abc");
 });
 
 test("Le diagnostic BuildKit ne publie jamais les journaux applicatifs",()=>{
