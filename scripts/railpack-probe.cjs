@@ -20,6 +20,7 @@ async function check() {
     catch { await new Promise(resolve=>setTimeout(resolve,300)); }
   }
   assert.ok(body?.length);
+  if(recipe==="adonis") receipt.server=hash("build/bin/server.js");
   if(recipe==="static") {
     assert.ok(body.equals(fs.readFileSync("dist/index.html")));
     const paths=new Set(Array.from(body.toString().matchAll(/(?:src|href)=["'](\/assets\/[\w./-]+\.(?:js|css))["']/g),m=>m[1]));

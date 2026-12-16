@@ -12,6 +12,7 @@ import { publicLock } from "./public-lock";
 import { exactLock } from "./trial-decision";
 
 export type ImageInput={manifest:string;lock:string;changes:string[]};
+type Compile=(source:string,work:string,input:ImageInput)=>Promise<{server:string;archive:Buffer}>;
 const buildkit="moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c";
 // Only loopback is configured for BuildKit RUN steps. Registry access by
 // the daemon (image metadata) does not give the build processes a route.
@@ -50,9 +51,10 @@ export function isolatedPlans(raw:unknown,manifest:unknown,recipe:RailwayRecipe)
 }
 
 const hash=(raw:string)=>createHash("sha256").update(raw).digest("hex");
-const receipt=z.object({node:z.string().regex(/^\d+\.\d+\.\d+$/),manifest:z.string(),lock:z.string(),assets:z.number().int().min(0).max(64)});
-export function verifyReceipt(raw:string,input:ImageInput,recipe:RailwayRecipe) {
+const receipt=z.object({node:z.string().regex(/^\d+\.\d+\.\d+$/),manifest:z.string(),lock:z.string(),assets:z.number().int().min(0).max(64),server:z.string().optional()});
+export function verifyReceipt(raw:string,input:ImageInput,recipe:RailwayRecipe,server?:string) {
   const result=receipt.parse(JSON.parse(raw));
+  if(server && result.server!==server) throw Error();
   if(result.manifest!==hash(input.manifest) || result.lock!==hash(input.lock) || (recipe==="static" && !result.assets))
     throw Error();
   return result;
@@ -126,6 +128,17 @@ export function alignedAdonis(plan:ReturnType<typeof isolatedPlans>["plan"]) {
   return other;
 }
 
+// Treat the archive as opaque bytes on the host. Extract only inside
+// the disposable offline build, never in the worker or in a shared cache.
+export function packageAdonis(plan:ReturnType<typeof isolatedPlans>["plan"]) {
+  const other=alignedAdonis(plan);
+  const build=other.steps.find(s=>s.name==="build")!;
+  build.variables={npm_config_offline:"true"};
+  build.commands=[{cmd:offline},{cmd:"sh -ec 'mkdir build && tar -xzf compiled.tgz -C build && rm compiled.tgz'"},
+    {cmd:"sh -ec 'cd build && pnpm install --prod --frozen-lockfile --offline'"}];
+  return other;
+}
+
 function trialEnvironment(recipe:RailwayRecipe) {
   const fixture=createRequire(import.meta.url)("../../../scripts/railway-rehearsal.cjs");
   const env:Record<string,string>={};
@@ -139,7 +152,7 @@ function trialEnvironment(recipe:RailwayRecipe) {
 }
 
 type Docker=(args:string[],timeout?:number,input?:string)=>Promise<string>;
-export async function runFinalImage(image:string,recipe:RailwayRecipe,input:ImageInput,docker:Docker) {
+export async function runFinalImage(image:string,recipe:RailwayRecipe,input:ImageInput,docker:Docker,server?:string) {
   const env=trialEnvironment(recipe);
   const probe=await readFile(join(process.cwd(),"scripts/railpack-probe.cjs"),"utf8");
   async function start(db?:string) {
@@ -151,7 +164,7 @@ export async function runFinalImage(image:string,recipe:RailwayRecipe,input:Imag
     try {
       await docker(args);
       const raw=await docker(["exec",name,"node","-e",probe,recipe],45000);
-      return verifyReceipt(raw,input,recipe);
+      return verifyReceipt(raw,input,recipe,server);
     } finally { await docker(["rm","--force",name]); }
   }
   if(recipe==="static") {
@@ -174,7 +187,7 @@ export async function runFinalImage(image:string,recipe:RailwayRecipe,input:Imag
 
 // Use one disposable BuildKit store per service. The online worker never
 // receives application code. Only its caches survive the change of worker.
-export async function rehearseImages(work:string,source:string,manifest:unknown,recipe:RailwayRecipe,variants:ImageInput[]):Promise<Trial[]> {
+export async function rehearseImages(work:string,source:string,manifest:unknown,recipe:RailwayRecipe,variants:ImageInput[],compileSource?:Compile):Promise<Trial[]> {
   const first=await buildImages(work,source,manifest,recipe,variants,false);
   if(recipe!=="adonis" || !first.some(t=>t.status!=="passed")) return first;
   const dir=join(work,"aligned-railpack");
@@ -183,13 +196,13 @@ export async function rehearseImages(work:string,source:string,manifest:unknown,
     const [base]=variants;
     const plans=await prepareRailpack(dir,manifest,base.manifest,base.lock,true);
     if(railwayRecipe(manifest,plans)!=="adonis") throw Error();
-    return [...first,...await buildImages(dir,source,manifest,recipe,variants,true)];
+    return [...first,...await buildImages(dir,source,manifest,recipe,variants,true,compileSource)];
   } catch {
     return [...first,{scope:"Image Railpack · outils de la simulation",status:"incomplete",message:"Plan alternatif non confirmé."}];
   }
 }
 
-async function buildImages(work:string,source:string,manifest:unknown,recipe:RailwayRecipe,variants:ImageInput[],aligned:boolean):Promise<Trial[]> {
+async function buildImages(work:string,source:string,manifest:unknown,recipe:RailwayRecipe,variants:ImageInput[],aligned:boolean,compileSource?:Compile):Promise<Trial[]> {
   const builder="vigie-rp-"+randomUUID(),worker="localhost/"+builder+":local";
   const config=join(work,"docker");
   const env:NodeJS.ProcessEnv={PATH:process.env.PATH,HOME:work,DOCKER_CONFIG:config,BUILDX_GIT_INFO:"false",NODE_ENV:"production"};
@@ -247,7 +260,7 @@ async function buildImages(work:string,source:string,manifest:unknown,recipe:Rai
     created=false;
     await create(false);
     for(const {input,scope:original,i} of ready) {
-      let scope=original;
+      let scope=original,server:string|undefined;
       const image=builder+":"+i, dir=join(work,"image-"+i);
       reason="";
       stage="Préparation des sources filtrées";
@@ -266,15 +279,32 @@ async function buildImages(work:string,source:string,manifest:unknown,recipe:Rai
           stage=aligned?"Compilation directe du projet":"Construction avec paramètres fictifs et scripts différés";
           const file=join(work,"adonis-"+i+".json");
           await writeFile(file,JSON.stringify(aligned?alignedAdonis(plan):adonisComparison(plan)));
-          await compile(file);
+          try { await compile(file); }
+          catch(second) {
+            if(!aligned || !compileSource) throw second;
+            trials.push(fail(scope));
+            scope=original+" · assemblage après compilation Node";
+            reason="";
+            stage="Nouvelle compilation sur la base de test";
+            const bundle=await compileSource(source,work,input);
+            server=bundle.server;
+            const compiled=join(work,"compiled-"+i);
+            await mkdir(compiled);
+            await writeFile(join(compiled,"package.json"),input.manifest);
+            await writeFile(join(compiled,"pnpm-lock.yaml"),input.lock);
+            await writeFile(join(compiled,"compiled.tgz"),bundle.archive);
+            await writeFile(file,JSON.stringify(packageAdonis(plan)));
+            stage="Assemblage Railpack des fichiers compilés";
+            await docker([...build,"--load","--tag",image,"-f",file,compiled],600000);
+          }
         }
         stage="Lecture de l’empreinte de l’image";
         const id=(await docker(["image","inspect","--format={{.Id}}",image])).trim();
         if(!/^sha256:[a-f0-9]{64}$/.test(id)) throw Error();
         stage="Démarrage et vérification de l’image "+id.slice(7,19);
-        const message=await runFinalImage(id,recipe,input,docker);
+        const message=await runFinalImage(id,recipe,input,docker,server);
         if(aligned && !message.startsWith("Node "+comparisonTools.node+" ")) throw Error();
-        const note=scope===original ? (aligned?"Variante avec versions imposées. ":"") :
+        const note=server?"Compilation Node séparée, serveur vérifié dans l’image Railpack. ":scope===original ? (aligned?"Variante avec versions imposées. ":"") :
           aligned?"Variante avec compilation directe et paramètres fictifs. ":"Variante avec scripts différés et paramètres fictifs. ";
         trials.push({scope,status:"passed",message:note+message+" Manifeste et verrou confirmés. Image locale "+id.slice(7,19)+", sans bascule Railway."});
       } catch { trials.push(fail(scope)); }
