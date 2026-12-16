@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { alignedNpm, checkedBuild, exportControls, rehearsalPlan, type Rehearsal } from "../src/lib/updates/vercel-rehearsal";
-import { mount, offlineArguments, trialReport } from "../src/lib/updates/isolated-review";
+import { mount, needsArchiveCli, offlineArguments, trialReport, unchangedOffers } from "../src/lib/updates/isolated-review";
 import { runCommand } from "../src/lib/updates/process";
 import { hash } from "../src/lib/updates/npm-hash";
 
@@ -87,6 +87,17 @@ test("TS2305 ne révèle que les modules proposés et compare les deux groupes s
   assert.deepEqual(await exportControls(changes,{...trial,missingExports:["unknown"]},async()=>trial),[]);
 });
 
+test("Seule la CLI épinglée et manquante déclenche la préparation sans sources",()=>{
+  const report={step:"vercel-build",reason:"cache",node:"24.1.0",passed:["git"],nested:["exec"],commands:["vercel@59.25.4 linked"]};
+  assert.ok(needsArchiveCli(JSON.stringify(report)));
+  for (const change of [{step:"test"},{reason:"hosting"},{commands:["vercel@59.25.5 linked"]},{commands:["other linked"]},{nested:["ci"]}])
+    assert.ok(!needsArchiveCli(JSON.stringify({...report,...change})));
+  const lock=(a:string,b:string)=>JSON.stringify({packages:{"node_modules/a":{version:a},"node_modules/b":{version:b}}});
+  const changes=["a · 1.0.0 → 2.0.0","b · 1.0.0 → 2.0.0"];
+  assert.ok(unchangedOffers(lock("1","1"),lock("2","1"),changes,[changes[0]]));
+  assert.ok(!unchangedOffers(lock("1","1"),lock("2","2"),changes,[changes[0]]));
+});
+
 test("Un second échec aux tests distingue le lanceur du module sans export",async()=>{
   const changes=["icons","vitest","sdk-test","react"].map(n=>n+" · 1.0.0 → 2.0.0");
   const failed={scope:"copie",status:"blocked" as const,message:"export",missingExports:["icons"]};
@@ -100,6 +111,11 @@ test("Un second échec aux tests distingue le lanceur du module sans export",asy
   assert.equal(controls.length,4);
   assert.match(controls[2].scope,/vitest · 1.0.0 → 2.0.0/);
   assert.deepEqual(controls[3].testedChanges,changes.slice(2));
+  const adapter=await exportControls(changes,failed,async group=>group.includes(changes[0]) ? failed :
+    group.includes(changes[2]) ? testFailure : {scope:"copie",status:"passed",message:"ok",testedChanges:group},[changes[3]]);
+  assert.deepEqual(adapter.at(-2)?.testedChanges,[changes[1],changes[3]]);
+  assert.match(adapter.at(-1)!.scope,/sdk-test · 1.0.0/);
+  assert.equal(adapter.at(-1)?.testFailed,true);
   assert.throws(()=>trialReport("essai",JSON.stringify({node:"24.1.0",passed:["test"],commands:["private.ts linked"]}),"24"));
 });
 
@@ -151,12 +167,12 @@ test("Docker isole le changement Vercel, les deux branches, les empreintes et le
     assert.equal(git.status,"passed",git.message);
     const cache=join(dir,"cache");
     mkdirSync(join(cache,"_cacache"),{recursive:true});
-    const nested=async (command:string)=>{
+    const nested=async (command:string,cli?:string)=>{
       const pkg=JSON.stringify({name:"api",version:"1.0.0",scripts:{"vercel-build":command}});
       for(const root of [source,prepared]) writeFileSync(join(root,"apps/api/package.json"),pkg);
       const args=offlineArguments(source,prepared,{git:true,member:"apps/api",custom:false,node:"24",pnpm:false,
         requireBuild:true,rehearsal:{mode:"workspace",commit,ref:"main"}});
-      args.splice(1,0,...mount(cache,"/npm-cache"));
+      args.splice(1,0,...mount(cache,"/npm-cache"),...(cli?mount(cli,"/cli"):[]));
       return JSON.parse(await runCommand("docker",args,{timeout:210000}));
     };
     const exportApp="mkdir /tmp/copy && git -C ../.. archive HEAD:apps/api | tar -xf - -C /tmp/copy && cd /tmp/copy && ";
@@ -167,6 +183,11 @@ test("Docker isole le changement Vercel, les deux branches, les empreintes et le
     assert.equal(miss.reason,"cache");
     assert.deepEqual(miss.passed,["git"]);
     assert.deepEqual(miss.nested,["install"]);
+    if (process.env.VIGIE_TEST_VERCEL_TOOLS) {
+      const cli=await nested(exportApp+"npx --yes vercel@59.25.4 --version | grep -F 59.25.4",process.env.VIGIE_TEST_VERCEL_TOOLS);
+      assert.deepEqual(cli.passed,["git","vercel-build"],JSON.stringify(cli));
+      assert.deepEqual(cli.commands,["vercel@59.25.4 unlocked"]);
+    }
     const tools=join(prepared,"node_modules/.bin");
     mkdirSync(tools,{recursive:true});
     writeFileSync(join(tools,"esbuild"),"#!/bin/sh\ntest \"$1\" = --version && echo built > proof\n",{mode:0o755});

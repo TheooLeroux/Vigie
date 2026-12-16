@@ -156,6 +156,38 @@ async function install(prepared: string, profile: Profile, update: boolean, work
         {pattern:/ERR_PNPM_UNSUPPORTED_ENGINE|EBADENGINE/,message:"engine"}]});
 }
 
+// npm can also update unselected direct dependencies while resolving peers.
+export function unchangedOffers(original:string, resolved:string, offers:string[], chosen:string[]) {
+  const before=JSON.parse(original).packages, after=JSON.parse(resolved).packages;
+  return offers.every(change=>{
+    const key="node_modules/"+change.split(" · ")[0];
+    return chosen.includes(change) || !before?.[key]?.version || before[key].version===after?.[key]?.version;
+  });
+}
+
+// An archive may call npx with a CLI absent from its lock. Keep the tool
+// separate from both npm trees. No value from build output enters the command.
+const cli="vercel@59.25.4";
+const integrity="sha512-h3VxQx+sEKHmxS3k737wGiDk5dyNnHjz0+d+hOsJs0TQFvZg6qP8+Wgc3DK82K9EDDpfFHqdo0nsWyfU1KxeZA==";
+export function needsArchiveCli(raw:string) {
+  const r=report.parse(JSON.parse(raw));
+  return r.step==="vercel-build" && r.reason==="cache" && r.nested?.includes("exec") &&
+    !!r.commands?.some(command=>command.split(" ")[0]===cli);
+}
+
+export async function prepareArchiveCli(work:string,image:string,user:string) {
+  const dir=await trialDirectory(work);
+  await runCommand("docker",[...hardening,"--user="+user,...mount(dir,"/cli",false),"-w","/cli",image,
+    "npm","install","--prefix","/cli","--registry=https://registry.npmjs.org","--ignore-scripts","--no-audit","--no-fund","--save-exact",cli],
+    {timeout:240000});
+  const lock=await readFile(join(dir,"package-lock.json"),"utf8");
+  const tool=JSON.parse(lock).packages?.["node_modules/vercel"];
+  const installed=JSON.parse(await readFile(join(dir,"node_modules/vercel/package.json"),"utf8"));
+  if (!publicLock(lock) || tool?.integrity!==integrity || "vercel@"+tool.version!==cli ||
+      installed.name!=="vercel" || installed.version!==tool.version || !["./dist/vc.js","dist/vc.js"].includes(installed.bin?.vc))
+    throw new Error("CLI Vercel non confirmée.");
+  return {dir,lock};
+}
 
 export function railwayActivity(raw: unknown, deployment: string, scheduled: boolean, now = Date.now()): Trial {
   const scope = scheduled ? "Planification Railway" : "Processus Railway";
@@ -340,6 +372,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     }
     await imageFor(profile);
     const worker=await readFile(join(process.cwd(),"scripts/isolated-review.cjs"),"utf8");
+    let tools:ReturnType<typeof prepareArchiveCli>|undefined;
     let runtime = node;
     const attempt = async (chosen:string[], correction?: CorrectionTrial, rehearsal?:Rehearsal, updateWorkspace=false, standalone=false):Promise<Trial> => {
       const prepared = await trialDirectory(work);
@@ -389,6 +422,9 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         const resolved=manifest ? await readFile(join(prepared,lock),"utf8") : "";
         if ((chosen.length || updateWorkspace) && (!publicLock(resolved) || !exactLock(resolved,chosen)))
           return unavailable("Versions réellement résolues différentes ou registre non confirmé.");
+        if (standalone && custom && chosen.length && review && artifacts && !pnpm &&
+            !unchangedOffers(artifacts,resolved,review.offers,chosen))
+          return unavailable("Une version censée rester inchangée a été modifiée par npm.");
         stage = "Exécution sans réseau";
         if (correction) {
           const comparison = await runCorrectionTrial(correction,work,args,profile,engine || undefined,{root,files});
@@ -398,19 +434,32 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         const preparedManifest=requireBuild ? await readFile(join(prepared,member,"package.json"),"utf8") : "";
         const key=trialKey([target.id,repo,target.root,commit,deployment,branch,attemptProfile,updateWorkspace,image,worker,artifacts,resolved,pkg,chosen]);
         const independentEmit=git && !JSON.parse(preparedManifest).scripts?.build;
+        let missingCli=false;
         const runBuild=(key:string,args:string[],scope:string,ordinary:boolean)=>reuseTrial(key,async()=>{
           const output=await runCommand("docker",args,{timeout:660_000});
           stage="Lecture du rapport isolé";
           return JSON.stringify(report.parse(JSON.parse(output)));
         },
           raw=>{
+            if (git && !ordinary) missingCli=!!needsArchiveCli(raw);
             const result=trialReport(scope,raw,attemptProfile.node,aligned?.node || engine || undefined,upgrades);
             if (!rehearsal) runtime=JSON.parse(raw).node;
             return requireBuild ? checkedBuild(result,raw,ordinary?(independentEmit?"emit":"build"):git?"vercel-build":custom?"build:vercel":"build",
               preparedManifest,resolved,git) : result;
           });
-        const outcome=await runBuild(key,args,scope,standalone);
+        let outcome=await runBuild(key,args,scope,standalone);
         if (git && rehearsal) {
+          if (missingCli && outcome.status==="incomplete") {
+            try {
+              tools??=prepareArchiveCli(work,image,process.getuid!()+":"+process.getgid!());
+              const {dir,lock}=await tools;
+              const retry=[...args];
+              retry.splice(1,0,...mount(dir,"/cli"));
+              outcome=await runBuild(trialKey([key,cli,lock]),retry,scope+" · "+cli,false);
+            } catch {
+              outcome={...outcome,message:outcome.message+" Nouvel essai avec la CLI vérifiée non confirmé."};
+            }
+          }
           // Reuse the identical, read-only dependency set in a clean container.
           const second=[...args];
           second[second.length-1]=JSON.stringify({...attemptProfile,standalone:true});

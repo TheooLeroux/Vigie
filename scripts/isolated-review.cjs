@@ -24,6 +24,7 @@ function exportFailures(out, names) {
 function hostedFailure(out) {
   if (/CONVEX_DEPLOY_KEY|convex deploy|Convex deployment/i.test(out)) return "convex";
   if (/binaries\.prisma\.sh|Prisma.*engine.*download/i.test(out)) return "prisma";
+  if (/No Project Settings found|not linked to a project|VERCEL_TOKEN|vercel pull --yes/i.test(out)) return "hosting";
   if (/ENOTCACHED|cache mode is 'only-if-cached'/i.test(out)) return "cache";
   if (/registry\.npmjs\.org/i.test(out) && /ENETUNREACH|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed/i.test(out)) return "registry";
   if (/not a git repository|fatal:.*(?:bad revision|unknown revision|not a valid object)/i.test(out)) return "metadata";
@@ -173,7 +174,14 @@ function nestedNpm(bin, root, cli, args) {
       const spec=flags.find(v=>v.startsWith("--package="))?.slice(10) || flags.find(v=>!v.startsWith("-"));
       const tool=/^(esbuild|tsx|typescript|tsc|npm|vercel|pnpm|turbo|vite|rollup|tsup|ncc)(?:@\d{1,3}\.\d{1,3}\.\d{1,3})?$/.test(spec) ? spec : "other";
       const tree=linkArchive(root);
-      if (tree==="unlocked") process.env.npm_config_prefix=bin;
+      if (tool==="vercel@59.25.4" && existsSync("/cli/node_modules/vercel/package.json")) {
+        // npm exec keeps the archive as cwd while resolving the exact CLI
+        // from the separately verified, read-only prefix.
+        args.splice(pos,0,"--prefix=/cli");
+        process.env.PATH="/cli/node_modules/.bin:"+process.env.PATH;
+        process.env.NO_UPDATE_NOTIFIER="1";
+        process.env.VERCEL_TELEMETRY_DISABLED="1";
+      } else if (tree==="unlocked") process.env.npm_config_prefix=bin;
       require("node:fs").appendFileSync(join(bin,"tools"),tool+" "+tree+"\n");
     }
     // Explicit values keep npx from consuming the command as a flag argument.
