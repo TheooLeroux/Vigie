@@ -46,7 +46,11 @@ test("Un repli sur build, une suite seule et un verrou remplacé ne valident pas
   assert.equal(run(["build"]).status,"incomplete");
   assert.equal(run(["build:vercel"],"changed").status,"blocked");
   assert.equal(run(["build:vercel"]).status,"passed");
-  const {hostedFailure}=createRequire(import.meta.url)("../scripts/isolated-review.cjs");
+  const {typeCodes,hostedFailure}=createRequire(import.meta.url)("../scripts/isolated-review.cjs");
+  assert.deepEqual(typeCodes("secret.ts: error TS2322: private text\nerror TS2322: a\nerror TS7016: b"),["TS2322","TS7016"]);
+  const report={node:"24.1.0",reason:"typescript",passed:[],step:"typecheck",codes:["TS2322"]};
+  assert.match(trialReport("copie",JSON.stringify(report),"24").message,/TS2322/);
+  assert.throws(()=>trialReport("copie",JSON.stringify({...report,codes:["secret.ts"]}),"24"));
   assert.equal(hostedFailure("npm error code ENOTCACHED"),"cache");
   assert.equal(hostedFailure("convex deploy requires CONVEX_DEPLOY_KEY"),"convex");
   assert.equal(hostedFailure("fatal: not a git repository"),"metadata");
@@ -132,9 +136,13 @@ test("Docker isole le changement Vercel, les deux branches, les empreintes et le
     const noJs=await emit();
     assert.equal(trialReport("export",noJs,"24").status,"incomplete");
     assert.equal(JSON.parse(noJs).reason,"empty");
-    writeFileSync(compiler,'require("node:fs").writeFileSync(process.argv[process.argv.indexOf("--outDir")+1]+"/api.js","export default 1;")');
+    writeFileSync(compiler,'if(!process.argv.includes("--rewriteRelativeImportExtensions")){console.error("error TS5096: private");process.exit(1)}'+
+      'if(!process.argv.includes("--rootDir")){console.error("error TS6059: private");process.exit(1)}'+
+      'require("node:fs").writeFileSync(process.argv[process.argv.indexOf("--outDir")+1]+"/api.js","export default 1;")');
     const js=await emit();
     assert.deepEqual(JSON.parse(js).passed,["git","test","emit"]);
+    assert.deepEqual(JSON.parse(js).adjusted,["TS5096","TS6059"]);
+    assert.ok(!js.includes("private"));
     assert.equal(checkedBuild(trialReport("export",js,"24"),js,"emit",lean,lock,true).status,"passed");
     assert.equal(checkedBuild(trialReport("export",js,"24"),js,"vercel-build",lean,lock,true).status,"incomplete");
     assert.equal(readFileSync(join(source,"vercel.json"),"utf8"),config);
