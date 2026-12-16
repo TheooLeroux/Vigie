@@ -5,7 +5,7 @@ import {createHash} from "node:crypto";
 import {createElement} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import {UpdateTrials} from "../src/components/update-trials";
-import {adonisComparison,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
+import {adonisComparison,alignedAdonis,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
 
 const buildCommand="pnpm install && pnpm build",startCommand="npx serve dist -s -l $PORT";
 const manifest={build:{builder:"NIXPACKS",buildCommand},deploy:{startCommand}};
@@ -85,6 +85,12 @@ test("Railpack distingue la variante Adonis et isole les variables fictives",()=
   assert.equal(other.steps[1].variables?.NODE_ENV,"development");
   assert.doesNotMatch(JSON.stringify([plan,warm]),/APP_KEY|DATABASE_URL/);
   assert.equal(other.steps[1].variables?.DB_HOST,"127.0.0.1");
+  const direct=alignedAdonis(plan);
+  assert.deepEqual(direct.deploy,deployed.deploy);
+  assert.deepEqual(direct.steps[1].caches,["pnpm-install"]);
+  assert.equal(direct.steps[1].commands[1].cmd,"pnpm run build");
+  assert.match(direct.steps[1].commands.at(-1)!.cmd!,/--prod --frozen-lockfile --offline/);
+  assert.match(direct.steps[0].commands.at(-1)!.cmd!,/--ignore-scripts/);
 });
 
 test("Le diagnostic BuildKit ne publie jamais les journaux applicatifs",()=>{

@@ -66,7 +66,8 @@ export function comparePlan(raw:unknown,manifest:unknown):Trial {
   }
   return {scope,status:"passed",message:"Plan généré avec les commandes de construction et de démarrage attendues. Le démarrage de l’image fait l’objet d’un contrôle distinct."};
 }
-export async function prepareRailpack(work:string, manifest:unknown, pkg:string, lock:string):Promise<Trial[]> {
+export const comparisonTools={node:"24.24.0",pnpm:"10.34.10"} as const;
+export async function prepareRailpack(work:string, manifest:unknown, pkg:string, lock:string,aligned=false):Promise<Trial[]> {
   const trials:Trial[]=[];
   try {
     const expected=commands.parse(manifest);
@@ -78,7 +79,8 @@ export async function prepareRailpack(work:string, manifest:unknown, pkg:string,
     await writeFile(join(dir,"package.json"),JSON.stringify({name:"trial",scripts:{build:"true"},dependencies:parsed.dependencies,
       devDependencies:parsed.devDependencies,engines:parsed.engines,packageManager:parsed.packageManager}));
     await writeFile(join(dir,"pnpm-lock.yaml"),lock);
-    await writeFile(join(dir,"railpack.json"),JSON.stringify({steps:{build:{commands:[expected.build.buildCommand]}},deploy:expected.deploy}));
+    await writeFile(join(dir,"railpack.json"),JSON.stringify({steps:{build:{commands:[expected.build.buildCommand]}},deploy:expected.deploy,
+      ...(aligned?{packages:comparisonTools}:{})}));
     // Generate the build graph only. No project scripts, application files, credentials or runtime access.
     await runCommand("docker",["run","--rm","--platform=linux/amd64","--entrypoint=/railpack","--user",process.getuid!()+":"+process.getgid!(),
       "--cap-drop=ALL","--security-opt=no-new-privileges","--memory=512m","--cpus=1","--pids-limit=128","--env=HOME=/tmp",
