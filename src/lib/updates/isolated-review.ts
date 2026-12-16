@@ -40,7 +40,8 @@ const lintIssue = z.object({
 const checks = z.array(z.object({kind:z.enum(["nextPage","reactPage","schemaCheck","listCheck"]),
   status:z.enum(["passed","failed","unknown"])})).max(4);
 const fingerprint=z.string().regex(/^[a-f0-9]{64}$/).optional();
-const report = z.object({ manifestHash:fingerprint,lockHash:fingerprint,checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
+const report = z.object({ codes:z.array(z.string().regex(/^TS\d{4,5}$/)).max(8).optional(),
+  adjusted:z.array(z.enum(["TS5096","TS6059"])).max(2).optional(),manifestHash:fingerprint,lockHash:fingerprint,checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
   lint:z.array(lintIssue).max(24).optional(), missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
   reason: z.enum(["empty","missing","registry","cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
 const reasons = { empty:"aucun fichier JavaScript produit par le compilateur",missing:"script absent du manifeste",registry:"le script interroge le registre npm pendant la compilation hors ligne",
@@ -59,11 +60,14 @@ export function trialReport(scope: string, raw: string, expected: string, engine
   if (!satisfies(r.node, expected)) throw new Error("Runtime inattendu");
   const done = r.passed.map(s => labels[s]).join(", ");
   const prefix = "Node " + r.node + (done ? " · Contrôles réussis · " + done + ". " : ". ") +
-    (r.missingTests ? "Aucun test détecté. " : "");
+    (r.missingTests ? "Aucun test détecté. " : "") +
+    (r.adjusted?.includes("TS5096") ? "TS5096 · réécriture des extensions des imports relatifs à la génération. " : "") +
+    (r.adjusted?.includes("TS6059") ? "TS6059 · génération depuis la racine du workspace. " : "");
   if (engine !== undefined && (typeof engine!=="string" || !satisfies(r.node,engine)))
     return {scope,status:"blocked",message:prefix+"Moteur Node en dehors de la contrainte du manifeste."};
   if (r.step || r.reason) return { scope, status: r.reason === "typescript" || r.reason === "exit" ? "blocked" : "incomplete",
-    message: prefix + labels[r.step || "setup"] + " · " + reasons[r.reason || "exit"] + "." };
+    message: prefix + labels[r.step || "setup"] + " · " + reasons[r.reason || "exit"] +
+      (r.reason==="typescript" && r.codes?.length ? " ("+r.codes.join(", ")+")" : "") + "." };
   if (r.missingTests) return {scope,status:"incomplete",message:prefix+"Vérification fonctionnelle à prévoir."};
   const tested = r.passed.some(s => ["test","build","build:vercel","vercel-build","emit"].includes(s));
   return { scope, status: tested ? "passed" : "incomplete", message: prefix + (tested

@@ -5,6 +5,10 @@ const { join } = require("node:path");
 const { writeFileSync } = require("node:fs");
 const digest = file => require("node:crypto").createHash("sha256").update(readFileSync(file)).digest("hex");
 
+function typeCodes(text) {
+  return [...new Set([...text.matchAll(/\berror (TS\d{4,5}):/g)].map(m=>m[1]))].slice(0,8);
+}
+
 function hostedFailure(out) {
   if (/CONVEX_DEPLOY_KEY|convex deploy|Convex deployment/i.test(out)) return "convex";
   if (/binaries\.prisma\.sh|Prisma.*engine.*download/i.test(out)) return "prisma";
@@ -136,6 +140,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
   const passed = [];
   let missingTests = false;
   let server, fonts;
+  const adjusted=[];
   function invoke(step, program, args, dir = cwd) {
     const child = spawn(program, args, { cwd: dir, env, encoding: "utf8", timeout: 150000, maxBuffer: 4000000 });
     if (child.error || child.status !== 0) {
@@ -161,7 +166,8 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
           {cwd,env,encoding:"utf8",timeout:90000,maxBuffer:4000000});
         if (!scan.error && [0,1].includes(scan.status)) hookSuggestions(scan.stdout,lint,cwd);
       }
-      throw Object.assign(new Error("step"), { step, reason, matched, lint });
+      const codes = reason==="typescript" ? typeCodes(out) : [];
+      throw Object.assign(new Error("step"), { step, reason, matched, lint, codes });
     }
     return child.stdout;
   }
@@ -305,10 +311,27 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
           throw Object.assign(new Error("Missing build script"),{step:build,reason:"missing"});
         // An independent JS emission is useful on services that only expose
         // vercel-build. Never count it as a successful provider command.
-        const output=mkdtempSync(join(require("node:os").tmpdir(),"emit-"));
-        invoke("emit","node",[compiler,"--project","tsconfig.json","--noEmit","false","--noEmitOnError",
-          "--emitDeclarationOnly","false","--outDir",output,"--pretty","false"]);
-        const js=readdirSync(output,{recursive:true}).filter(name=>/\.[cm]?js$/.test(name));
+        let output;
+        const flags=[];
+        while (true) {
+          output=mkdtempSync(join(require("node:os").tmpdir(),"emit-"));
+          try {
+            invoke("emit","node",[compiler,"--project","tsconfig.json","--noEmit","false","--noEmitOnError",
+              "--emitDeclarationOnly","false","--outDir",output,"--pretty","false",...flags]);
+            break;
+          } catch (error) {
+            // Only adapt output settings. Preserve every diagnostic from the application.
+            if (!error.codes?.length || error.codes.some(c=>adjusted.includes(c) || !["TS5096","TS6059"].includes(c)))
+              throw error;
+            for (const code of error.codes) {
+              if (code==="TS5096") flags.push("--rewriteRelativeImportExtensions");
+              if (code==="TS6059") flags.push("--rootDir",root);
+              adjusted.push(code);
+            }
+          }
+        }
+        const js=readdirSync(output,{recursive:true}).filter(name=>/\.[cm]?js$/.test(name) &&
+          require("node:fs").statSync(join(output,name)).size>0);
         if (!js.length) throw Object.assign(new Error("No JS"),{step:"emit",reason:"empty"});
         passed.push("emit");
       }
@@ -331,12 +354,12 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     }
     const fingerprints=profile.requireBuild ? {manifestHash:digest(join(cwd,"package.json")),
       lockHash:digest(join(root,profile.pnpm?"pnpm-lock.yaml":"package-lock.json"))} : {};
-    return { passed, ...fingerprints, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
+    return { passed, ...(adjusted.length && {adjusted}), ...fingerprints, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
   } catch (error) {
-    return { passed, ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
+    return { passed, ...(adjusted.length && {adjusted}), ...(error.codes?.length && {codes:error.codes}), ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   } finally { server?.kill(); }
 }
-module.exports = { exercise, hostedFailure, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions, verifiedFonts };
+module.exports = { exercise, typeCodes, hostedFailure, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions, verifiedFonts };
 if (require.main === module) {
   if (process.argv[2]==="--fonts") serveFonts();
   else console.log(JSON.stringify(exercise(JSON.parse(process.argv[2]))));
