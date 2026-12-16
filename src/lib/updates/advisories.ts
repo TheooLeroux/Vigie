@@ -1,5 +1,5 @@
 import * as z from "zod/mini";
-import { ApiError } from "../api-error";
+import { ApiError, TemporaryReadError, temporaryReadDelay } from "../api-error";
 import { mapConcurrent, planningCatalog } from "./planning";
 
 export type PackageIdentity = { name: string; version: string };
@@ -24,12 +24,17 @@ export async function packageAdvisories(items: PackageIdentity[], transport: typ
           response = await transport("https://api.osv.dev/v1/querybatch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ queries }), redirect: "error", signal: AbortSignal.timeout(30_000) });
         } catch {
           if (attempt < 1) continue;
-          throw new ApiError(`OSV est injoignable pour ${[...new Set(batch.map(item => item.name))].slice(0, 5).join(", ")} après deux tentatives. Aucun candidat non vérifié retenu.`, 502);
+          throw new TemporaryReadError(`OSV est injoignable pour ${[...new Set(batch.map(item => item.name))].slice(0, 5).join(", ")} après deux tentatives. Aucun candidat non vérifié retenu.`, 502);
         }
         if (!response.ok) {
-          if (attempt < 1 && (response.status === 429 || response.status >= 500)) {
-            await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
-            continue;
+          await response.body?.cancel();
+          const wait = temporaryReadDelay(response);
+          if (wait !== undefined) {
+            if (!attempt && wait <= 2000) {
+              await new Promise(resolve => setTimeout(resolve, wait));
+              continue;
+            }
+            throw new TemporaryReadError("OSV ne permet pas de vérifier les versions candidates. Remédiation arrêtée.", 502, wait);
           }
           throw new ApiError("OSV ne permet pas de vérifier les versions candidates. Remédiation arrêtée.", 502);
         }

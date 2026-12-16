@@ -13,7 +13,8 @@ async function main() {
   const result = { runs: [] as string[], noEligibleTarget: 0, deferred: 0, failed: 0 };
   for (const id of projects) {
     try {
-      const current = await planDailyAssessments(undefined, id, batchId, process.env.VIGIE_ASSESSMENT_EXCLUDED === "1");
+      const current = await planDailyAssessments(undefined, id, batchId, process.env.VIGIE_ASSESSMENT_EXCLUDED === "1",
+        undefined, process.env.VIGIE_ASSESSMENT_SCHEDULED === "1");
       result.runs.push(...current.runs);
       result.noEligibleTarget += current.noEligibleTarget;
       result.deferred += current.deferred;

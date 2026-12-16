@@ -99,6 +99,7 @@ export type SourceCorrection = {
 };
 
 export type UpdateResult = {
+  retryReadAfterSeconds?: number;
   preflightOnly?: true;
   review?: { kind: "catalog" | "sources" | "postgres" | "wordpress"; blocker: string; offers: string[];
     correction?: SourceCorrection;
@@ -136,6 +137,7 @@ export type UpdateRun = {
   requestId?: string;
   purpose?: "assessment";
   assessmentOrigin?: "maintenance" | "manual";
+  assessmentRetry?: { previousId: string; attempt: number };
   assessmentEngine?: string;
   assessmentSources?: Record<string, string>;
   assessmentCatalogs?: Record<string, string>;

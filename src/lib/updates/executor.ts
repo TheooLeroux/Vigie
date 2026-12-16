@@ -17,6 +17,7 @@ import { z } from "zod";
 import { withAuditActor } from "../audit-context";
 import { log, transaction } from "../db";
 import { ApiError } from "../http";
+import { TemporaryReadError } from "../api-error";
 import { synchronizeVercel } from "../vercel";
 import { synchronizeRailway } from "../railway";
 import { collectHostingInventories } from "../hosting-inventory";
@@ -1033,6 +1034,9 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
             else if (stage === "failed" && result.stage === "checking" && error instanceof ApiError && error.status === 409)
               result.stopPhase = "before";
             result.stage = stage;
+            const cause = error instanceof NodePreparationError ? error.failures.get(targets[index].root) : error;
+            if (run.purpose === "assessment" && cause instanceof TemporaryReadError)
+              result.retryReadAfterSeconds = Math.ceil(cause.delay / 1000);
             if (error instanceof NodePreparationError) {
               const root = targets[index].root;
               const localFailure = error.failures.get(root);
@@ -1075,7 +1079,12 @@ export async function executeUpdate(id: string, executeGroup: typeof nodeGroup |
     const published = run.results.some(result => result.commit || result.deploymentId || result.backup) || (!(error instanceof ApiError && error.status === 409) && run.results.some(result => ["publishing", "verifying", "attention"].includes(result.stage)));
     run.stage = run.purpose === "assessment" ? "failed" : published ? "attention" : "failed";
     run.message = error instanceof ApiError ? error.message : "Une étape de mise à jour a échoué. Les informations de récupération sont conservées.";
-    for (const result of run.results.filter(result => result.stage !== "completed" && result.stage !== "attention")) { result.stage = run.stage; result.message = run.message; }
+    for (const result of run.results.filter(result => result.stage !== "completed" && result.stage !== "attention")) {
+      result.stage = run.stage;
+      result.message = run.message;
+      if (run.purpose === "assessment" && error instanceof TemporaryReadError)
+        result.retryReadAfterSeconds = Math.ceil(error.delay / 1000);
+    }
     if (run.purpose !== "assessment") await withAuditActor(run.actor, () => log("live", "updates.failed", run.message, run.projectId));
   } finally {
     clearInterval(heartbeat);
