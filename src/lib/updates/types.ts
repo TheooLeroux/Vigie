@@ -105,7 +105,7 @@ export type UpdateResult = {
     decision?: {selected:string[]; deferred:{change:string;reason:string}[]; attempts:number; limited:boolean};
     trials?: { scope: string; status: "passed" | "blocked" | "incomplete"; message: string;
       simulation?: "aligned" | "receipt" | "preview" | "production" | "workspace" | "export" | "application" | "emit";
-      testedChanges?: string[]; missingExports?: string[] }[] };
+      testedChanges?: string[]; missingExports?: string[]; testFailed?: true }[] };
   catalogSelection?: { examined: number; node: string; simulated: boolean; changes: string[]; residual: number; lock?: CatalogLockReport };
   stopPhase?: "before" | "after";
   assessment?: { changes: string[]; limitation?: string; sourceCommit?: string; requiresApproval?: true };

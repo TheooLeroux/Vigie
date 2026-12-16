@@ -87,6 +87,22 @@ test("TS2305 ne révèle que les modules proposés et compare les deux groupes s
   assert.deepEqual(await exportControls(changes,{...trial,missingExports:["unknown"]},async()=>trial),[]);
 });
 
+test("Un second échec aux tests distingue le lanceur du module sans export",async()=>{
+  const changes=["icons","vitest","sdk-test","react"].map(n=>n+" · 1.0.0 → 2.0.0");
+  const failed={scope:"copie",status:"blocked" as const,message:"export",missingExports:["icons"]};
+  const testFailure=trialReport("copie",JSON.stringify({node:"24.1.0",reason:"exit",passed:["typecheck"],step:"test"}),"24");
+  assert.equal(testFailure.testFailed,true);
+  const controls=await exportControls(changes,failed,async group=>{
+    if (group.includes(changes[0])) return failed;
+    if (group.includes(changes[1])) return testFailure;
+    return {scope:"copie",status:"passed",message:"ok",testedChanges:group};
+  },[changes[3]]);
+  assert.equal(controls.length,4);
+  assert.match(controls[2].scope,/vitest · 1.0.0 → 2.0.0/);
+  assert.deepEqual(controls[3].testedChanges,changes.slice(2));
+  assert.throws(()=>trialReport("essai",JSON.stringify({node:"24.1.0",passed:["test"],commands:["private.ts linked"]}),"24"));
+});
+
 test("La fiche distingue la compilation indépendante du blocage de la commande de production",()=>{
   const html=renderToStaticMarkup(createElement(UpdateTrials,{review:{kind:"catalog",offers:[],blocker:"hébergeur",trials:[
     {scope:"Application seule",simulation:"application",testedChanges:["react · 1 → 2"],status:"passed",message:"ok"},
@@ -151,6 +167,20 @@ test("Docker isole le changement Vercel, les deux branches, les empreintes et le
     assert.equal(miss.reason,"cache");
     assert.deepEqual(miss.passed,["git"]);
     assert.deepEqual(miss.nested,["install"]);
+    const tools=join(prepared,"node_modules/.bin");
+    mkdirSync(tools,{recursive:true});
+    writeFileSync(join(tools,"esbuild"),"#!/bin/sh\ntest \"$1\" = --version && echo built > proof\n",{mode:0o755});
+    const runTool="chmod +x ../../node_modules/.bin/esbuild && "+exportApp;
+    const same=await nested(runTool+"echo -n candidate > package-lock.json && npx esbuild --version && test -s proof");
+    assert.deepEqual(same.commands,["esbuild linked"],JSON.stringify(same));
+    assert.deepEqual(same.passed,["git","vercel-build"],JSON.stringify(same));
+    const partial=await nested(runTool+"npm exec -- esbuild --version && test -s proof");
+    assert.deepEqual(partial.commands,["esbuild unlocked"]);
+    assert.deepEqual(partial.passed,["git","vercel-build"],JSON.stringify(partial));
+    const wrong=await nested(runTool+"echo '{}' > package-lock.json && npx esbuild --version");
+    assert.deepEqual(wrong.commands,["esbuild different"]);
+    assert.deepEqual(wrong.passed,["git"]);
+    assert.equal(wrong.reason,"cache");
     const baseProfile={git:false,member:"",custom:true,node:"24",pnpm:false,requireBuild:true,standalone:true,
       rehearsal:{mode:"production" as const,commit,ref:"main"}};
     const ordinary=JSON.stringify({scripts:{build:"test -z \"$DATABASE_URL\"","build:vercel":"exit 1"}});

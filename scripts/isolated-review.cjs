@@ -147,26 +147,54 @@ function verifiedFonts(cwd) {
 // A workspace script can start another npm process with its own --cache or
 // .npmrc. Route only its package operations through the prepared cache.
 // The real CLI still performs the install, integrity checks and lifecycle.
-function nestedNpm(bin, cli, args) {
+// An archive extracted elsewhere has no node_modules. Only reconnect the
+// prepared tree if the lock is byte-identical. Never replace an existing tree.
+function linkArchive(root) {
+  const {dirname}=require("node:path");
+  for (let dir=process.cwd();dir.startsWith("/tmp/");dir=dirname(dir)) {
+    const modules=join(dir,"node_modules");
+    if (existsSync(modules)) return "installed";
+    const lock=join(dir,"package-lock.json");
+    if (!existsSync(lock)) continue;
+    if (digest(lock)!==digest("/prepared/package-lock.json")) return "different";
+    require("node:fs").symlinkSync(join(root,"node_modules"),modules,"dir");
+    return "linked";
+  }
+  return "unlocked";
+}
+
+function nestedNpm(bin, root, cli, args) {
   const verb=cli==="npx" ? "exec" : args[0];
   if (["ci","install","i","exec","pack"].includes(verb)) {
     const end=args.indexOf("--");
-    const pos=cli==="npx" ? 0 : end<0 ? args.length : end;
-    args.splice(pos,0,"--offline","--cache=/tmp/.npm","--no-audit","--no-fund");
+    const pos=cli==="npx" ? 0 : verb==="exec" ? 1 : end<0 ? args.length : end;
+    if (verb==="exec") {
+      const flags=args.slice(pos);
+      const spec=flags.find(v=>v.startsWith("--package="))?.slice(10) || flags.find(v=>!v.startsWith("-"));
+      const tool=/^(esbuild|tsx|typescript|tsc|npm|vercel|pnpm|turbo|vite|rollup|tsup|ncc)(?:@\d{1,3}\.\d{1,3}\.\d{1,3})?$/.test(spec) ? spec : "other";
+      const tree=linkArchive(root);
+      if (tree==="unlocked") process.env.npm_config_prefix=bin;
+      require("node:fs").appendFileSync(join(bin,"tools"),tool+" "+tree+"\n");
+    }
+    // Explicit values keep npx from consuming the command as a flag argument.
+    args.splice(pos,0,"--offline=true","--cache=/tmp/.npm","--audit=false","--fund=false");
     require("node:fs").appendFileSync(join(bin,"calls"),verb+"\n");
   }
   const p=spawnSync(cli==="npx" ? "/usr/local/bin/npx" : "/usr/local/bin/npm",args,{stdio:"inherit"});
   process.exit(p.status ?? 1);
 }
 
-function offlineTools(env) {
+function offlineTools(env,root) {
   const bin=mkdtempSync("/tmp/tools-");
+  // For a partial export without a lock, expose the workspace binaries
+  // as npm's global fallback. npm still resolves explicit version requests.
+  require("node:fs").symlinkSync(join(root,"node_modules/.bin"),join(bin,"bin"),"dir");
   for (const cli of ["npm","npx"]) {
-    const script='#!/bin/sh\nexec /usr/local/bin/node /review.cjs --nested '+bin+' '+cli+' "$@"\n';
+    const script='#!/bin/sh\nexec /usr/local/bin/node /review.cjs --nested '+bin+' '+root+' '+cli+' "$@"\n';
     writeFileSync(join(bin,cli),script,{mode:0o700,flag:"wx"});
   }
   env.PATH=bin+":"+env.PATH;
-  return join(bin,"calls");
+  return bin;
 }
 
 function exercise(profile, source = "/source", prepared = "/prepared", spawn = spawnSync) {
@@ -178,10 +206,13 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
   let missingTests = false;
   let server, fonts, calls;
   function nested() {
-    if (!calls || !existsSync(calls)) return {};
+    if (!calls || !existsSync(join(calls,"calls"))) return {};
     try {
-      const seen=new Set(readFileSync(calls,"utf8").split("\n"));
-      return {nested:["ci","install","i","exec","pack"].filter(name=>seen.has(name))};
+      const seen=new Set(readFileSync(join(calls,"calls"),"utf8").split("\n"));
+      const tools=join(calls,"tools");
+      const commands=existsSync(tools) ? readFileSync(tools,"utf8").trim().split("\n").slice(0,4)
+        .filter(line=>/^(?:(?:esbuild|tsx|typescript|tsc|npm|vercel|pnpm|turbo|vite|rollup|tsup|ncc)(?:@\d{1,3}\.\d{1,3}\.\d{1,3})?|other) (?:installed|different|linked|unlocked)$/.test(line)) : [];
+      return {...(commands.length && {commands}),nested:["ci","install","i","exec","pack"].filter(name=>seen.has(name))};
     } catch { return {}; }
   }
   const adjusted=[];
@@ -332,7 +363,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       for (const step of ["typecheck", "type-check", "test", build]) {
         if (!Object.hasOwn(scripts, step)) continue;
         if (step === "test" && /no test specified/i.test(scripts[step])) continue;
-        if (step==="vercel-build" && profile.git && rehearsal && env.npm_config_cache) calls=offlineTools(env);
+        if (step==="vercel-build" && profile.git && rehearsal && env.npm_config_cache) calls=offlineTools(env,root);
         try { invoke(step, "npm", ["run", step]); }
         catch(error) {
           // A correction is a diagnostic only. Keep the missing suite visible,
@@ -409,6 +440,6 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
 module.exports = { exercise, typeCodes, exportFailures, hostedFailure, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions, verifiedFonts };
 if (require.main === module) {
   if (process.argv[2]==="--fonts") serveFonts();
-  else if (process.argv[2]==="--nested") nestedNpm(process.argv[3],process.argv[4],process.argv.slice(5));
+  else if (process.argv[2]==="--nested") nestedNpm(process.argv[3],process.argv[4],process.argv[5],process.argv.slice(6));
   else console.log(JSON.stringify(exercise(JSON.parse(process.argv[2]))));
 }

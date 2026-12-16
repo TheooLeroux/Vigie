@@ -42,6 +42,7 @@ const checks = z.array(z.object({kind:z.enum(["nextPage","reactPage","schemaChec
 const fingerprint=z.string().regex(/^[a-f0-9]{64}$/).optional();
 const report = z.object({
   missingExports:z.array(z.number().int().nonnegative()).max(4).optional(),
+  commands:z.array(z.string().regex(/^(?:(?:esbuild|tsx|typescript|tsc|npm|vercel|pnpm|turbo|vite|rollup|tsup|ncc)(?:@\d{1,3}\.\d{1,3}\.\d{1,3})?|other) (?:installed|different|linked|unlocked)$/)).max(4).optional(),
   nested:z.array(z.enum(["ci","install","i","exec","pack"])).max(5).optional(),
   codes:z.array(z.string().regex(/^TS\d{4,5}$/)).max(8).optional(),
   adjusted:z.array(z.enum(["TS5096","TS6059"])).max(2).optional(),manifestHash:fingerprint,lockHash:fingerprint,checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
@@ -66,6 +67,12 @@ export function trialReport(scope: string, raw: string, expected: string, engine
   const done = r.passed.map(s => labels[s]).join(", ");
   const prefix = "Node " + r.node + (done ? " · Contrôles réussis · " + done + ". " : ". ") +
     (r.nested?.length ? "Cache hors ligne imposé pour "+r.nested.map(n=>"npm "+n).join(", ")+". " : "") +
+    (r.commands ?? []).map(command=>{
+      const [tool,tree]=command.split(" ");
+      const context=tree==="linked" ? "dépendances reliées au verrou identique" : tree==="installed" ? "dépendances présentes" :
+        tree==="different" ? "verrou différent, dépendances non reliées" : "outils du workspace proposés sans verrou local";
+      return (tool==="other" ? "Autre outil" : tool)+" · "+context+". ";
+    }).join("") +
     (r.missingTests ? "Aucun test détecté. " : "") +
     (r.adjusted?.includes("TS5096") ? "TS5096 · réécriture des extensions des imports relatifs à la génération. " : "") +
     (r.adjusted?.includes("TS6059") ? "TS6059 · génération depuis la racine du workspace. " : "");
@@ -73,6 +80,7 @@ export function trialReport(scope: string, raw: string, expected: string, engine
     return {scope,status:"blocked",message:prefix+"Moteur Node en dehors de la contrainte du manifeste."};
   if (r.step || r.reason) return { scope, status: r.reason === "typescript" || r.reason === "exit" ? "blocked" : "incomplete",
     ...(missingExports.length ? {missingExports} : {}),
+    ...(r.step==="test" && r.reason==="exit" ? {testFailed:true} : {}),
     message: prefix + labels[r.step || "setup"] + " · " + reasons[r.reason || "exit"] +
       (r.reason==="typescript" && r.codes?.length ? " ("+r.codes.join(", ")+")" : "") + "." +
       (missingExports.length ? " Export manquant dans "+missingExports.join(", ")+"." : "") };
@@ -432,7 +440,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
               preparedManifest,resolved,git) : result;
           });
         const outcome=await runBuild(key,args,scope,standalone);
-        if (git && rehearsal && outcome.status!=="passed") {
+        if (git && rehearsal) {
           // Reuse the identical, read-only dependency set in a clean container.
           const second=[...args];
           second[second.length-1]=JSON.stringify({...attemptProfile,standalone:true});
@@ -491,13 +499,14 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
             if (candidate.status!=="passed") {
               const withoutCompiler=all.filter(change=>!change.startsWith("typescript · "));
               const smaller=trialChanges(JSON.parse(manifest),all,true);
-              if (smaller.length && smaller.length<all.length) trials.push(await attempt(smaller,undefined,production,false,true));
+              const conservative=smaller.length && smaller.length<all.length ? await attempt(smaller,undefined,production,false,true) : undefined;
+              if (conservative) trials.push(conservative);
               if (withoutCompiler.length && withoutCompiler.length<all.length &&
                   JSON.stringify(withoutCompiler)!==JSON.stringify(smaller)) {
                 const control=await attempt(withoutCompiler,undefined,production,false,true);
                 trials.push({...control,scope:control.scope+" · TypeScript conservé"});
               }
-              trials.push(...await exportControls(all,candidate,group=>attempt(group,undefined,production,false,true)));
+              trials.push(...await exportControls(all,candidate,group=>attempt(group,undefined,production,false,true),conservative?.testedChanges));
             }
           }
         }
