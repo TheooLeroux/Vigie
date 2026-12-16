@@ -1,5 +1,6 @@
 import "./auth-fixture";
 import test from "node:test";
+import { createRequire } from "node:module";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { UpdateTrials } from "../src/components/update-trials";
@@ -29,6 +30,23 @@ test("Railway · un plan ou un démarrage partiel ne qualifie pas la migration",
   for (const step of steps) assert.equal(api(steps.filter(s=>s!==step),200).status,"incomplete");
   for (const http of [undefined,500,0]) assert.equal(api(steps,http).status,"incomplete");
   assert.equal(checkedRailway(ready,JSON.stringify({passed:steps,http:404}),"static").status,"incomplete");
+});
+
+test("Une erreur métier reste bloquante après le démarrage et ne restitue pas de journal privé",()=>{
+  const {testReason}=createRequire(import.meta.url)("../scripts/railway-rehearsal.cjs");
+  assert.equal(testReason("error 42P01 private"),"schema");
+  assert.equal(testReason("violates unique constraint private"),"constraint");
+  assert.equal(testReason("Error: listen EADDRINUSE: address already in use"),"port");
+  assert.equal(testReason("No tests to run"),"no-tests");
+  assert.equal(testReason("10 tests executed · 0 failed"),undefined);
+  const raw=JSON.stringify({passed:["test-db","build","production-deps","migration","http"],migrations:3,http:200,
+    node:"24.1.0",step:"test",testFailed:true,reason:testReason("AssertionError: private")});
+  const result=checkedRailway(trialReport("copie",raw,"24"),raw,"adonis");
+  assert.equal(result.status,"blocked");
+  assert.equal(result.testFailed,true);
+  assert.match(result.message,/3 migration/);
+  assert.match(result.message,/HTTP 200/);
+  assert.doesNotMatch(result.message,/private/);
 });
 
 test("La fiche sépare le démarrage Railway du basculement du constructeur",()=>{
@@ -67,7 +85,7 @@ test("Railway · compilation, serveur statique, migration réelle sur une base v
   try {
     for(const dir of [prepared,source,tools]) await mkdir(dir,{mode:0o755});
     const manifest={name:"sample",version:"1.0.0",dependencies:{serve:"14.2.5",pg:"8.16.3"},
-      scripts:{build:"node compile.cjs",test:"node -e 'process.exit(0)'"}};
+      scripts:{build:"node compile.cjs",test:"node verify.cjs"}};
     await writeFile(join(prepared,"package.json"),JSON.stringify(manifest));
     await writeFile(join(source,"package.json"),JSON.stringify(manifest));
     const uid=process.getuid?.()??1000;
@@ -81,6 +99,11 @@ test("Railway · compilation, serveur statique, migration réelle sur une base v
       for (const f of ["package.json","pnpm-lock.yaml","ace","bin/server.js"]) fs.copyFileSync(f,"build/"+f);`;
     await mkdir(join(source,"bin"));
     await writeFile(join(source,"compile.cjs"),compile);
+    await writeFile(join(source,"verify.cjs"),`if (process.env.DATABASE_URL) {
+      if(process.env.PGDATABASE!=="trial_checks") process.exit(1);
+      const c=new (require("pg").Client)({connectionString:process.env.DATABASE_URL});
+      c.connect().then(()=>c.query("select * from sample")).then(()=>c.end());
+    }`);
     await writeFile(join(source,"ace"),`const c=new (require("pg").Client)({connectionString:process.env.DATABASE_URL});
       if(process.argv.slice(2).join(" ")!=="migration:run --force") process.exit(1);
       c.connect().then(()=>c.query("create table sample(id int); create table adonis_schema(id int); insert into adonis_schema values(1)")).then(()=>c.end())`);

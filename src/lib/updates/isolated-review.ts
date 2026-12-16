@@ -30,7 +30,7 @@ export function directOffers(service: string, updates: readonly string[], versio
     return [match[1]+" · "+match[2]+" → "+match[3]];
   });
 }
-const steps = z.enum(["production-deps","migration","http","offline-ci","emit","workspace","tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
+const steps = z.enum(["test-db","production-deps","migration","http","offline-ci","emit","workspace","tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
 const lintIssue = z.object({
   file:z.string().max(160).regex(/^src\/(?:[\w@()-][\w.@()-]*\/){0,14}[\w@()-][\w.@()-]*\.[jt]sx?$/),
   line:z.number().int().min(1).max(999999),
@@ -50,8 +50,9 @@ const report = z.object({
   codes:z.array(z.string().regex(/^TS\d{4,5}$/)).max(8).optional(),
   adjusted:z.array(z.enum(["TS5096","TS6059"])).max(2).optional(),manifestHash:fingerprint,lockHash:fingerprint,checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
   lint:z.array(lintIssue).max(24).optional(), missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
-  reason: z.enum(["response","lock","empty","missing","registry","cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
-const reasons = { response:"aucune réponse locale conforme après démarrage",lock:"verrou pnpm absent de la sortie de compilation",empty:"aucun fichier JavaScript produit par le compilateur",missing:"script absent du manifeste",registry:"le script interroge le registre npm pendant la compilation hors ligne",
+  reason: z.enum(["schema","constraint","assertion","port","response","lock","empty","missing","registry","cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
+const reasons = { schema:"table ou colonne absente de la base de test",constraint:"contrainte de données non satisfaite",
+  assertion:"résultat de test différent du résultat attendu",port:"port de test déjà occupé",response:"aucune réponse locale conforme après démarrage",lock:"verrou pnpm absent de la sortie de compilation",empty:"aucun fichier JavaScript produit par le compilateur",missing:"script absent du manifeste",registry:"le script interroge le registre npm pendant la compilation hors ligne",
   cache:"le script demande un paquet absent du cache npm hors ligne",
   convex:"déploiement ou configuration Convex requis, aucun accès au service externe",
   metadata:"révision ou contenu de l’archive Git non confirmé",
@@ -59,7 +60,7 @@ const reasons = { response:"aucune réponse locale conforme après démarrage",l
   lint:"autres diagnostics ESLint à traiter", network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
   timeout:"délai dépassé", module:"module introuvable", hosting:"paramètres de l’hébergeur requis",
   typescript:"erreur TypeScript", exit:"commande en échec" };
-const labels = { "production-deps":"installation de production hors ligne",migration:"migration sur PostgreSQL 17 vierge",http:"réponse HTTP locale","offline-ci":"installation npm depuis le cache",emit:"génération JavaScript par TypeScript",workspace:"compilation d’une dépendance du workspace",eslint:"contrôle ESLint des noms inutilisés", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
+const labels = { "test-db":"préparation de la base de tests","production-deps":"installation de production hors ligne",migration:"migration sur PostgreSQL 17 vierge",http:"réponse HTTP locale","offline-ci":"installation npm depuis le cache",emit:"génération JavaScript par TypeScript",workspace:"compilation d’une dépendance du workspace",eslint:"contrôle ESLint des noms inutilisés", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
   build:"compilation", "build:vercel":"build:vercel", "vercel-build":"vercel-build", typecheck:"types", "type-check":"types" };
 
 export function trialReport(scope: string, raw: string, expected: string, engine?: unknown, upgrades:string[]=[]): Trial {
@@ -76,19 +77,19 @@ export function trialReport(scope: string, raw: string, expected: string, engine
         tree==="different" ? "verrou différent, dépendances non reliées" : "outils du workspace proposés sans verrou local";
       return (tool==="other" ? "Autre outil" : tool)+" · "+context+". ";
     }).join("") +
-    (r.testFailed && r.step!=="test" ? "La suite de tests a également échoué. " : "") +
+    (r.testFailed && r.step!=="test" && r.step!=="test-db" ? "La suite de tests a également échoué. " : "") +
     (r.missingTests ? "Aucun test détecté. " : "") +
     (r.adjusted?.includes("TS5096") ? "TS5096 · réécriture des extensions des imports relatifs à la génération. " : "") +
     (r.adjusted?.includes("TS6059") ? "TS6059 · génération depuis la racine du workspace. " : "");
   if (engine !== undefined && (typeof engine!=="string" || !satisfies(r.node,engine)))
     return {scope,status:"blocked",message:prefix+"Moteur Node en dehors de la contrainte du manifeste."};
-  if (r.step || r.reason) return { scope, status: r.reason === "typescript" || r.reason === "exit" ? "blocked" : "incomplete",
+  if (r.step || r.reason) return { scope, status: r.reason === "typescript" || r.reason === "exit" || ["schema","assertion","constraint"].includes(r.reason||"") ? "blocked" : "incomplete",
     ...(missingExports.length ? {missingExports} : {}),
     ...(r.testFailed || r.step==="test" && r.reason==="exit" ? {testFailed:true} : {}),
     message: prefix + labels[r.step || "setup"] + " · " + reasons[r.reason || "exit"] +
       (r.reason==="typescript" && r.codes?.length ? " ("+r.codes.join(", ")+")" : "") + "." +
       (missingExports.length ? " Export manquant dans "+missingExports.join(", ")+"." : "") };
-  if (r.missingTests) return {scope,status:"incomplete",message:prefix+"Vérification fonctionnelle à prévoir."};
+  if (r.missingTests) return {scope,status:"incomplete",...(r.http ? {testFailed:true} : {}),message:prefix+"Vérification fonctionnelle à prévoir."};
   const tested = r.passed.some(s => ["test","build","build:vercel","vercel-build","emit"].includes(s));
   return { scope, status: tested ? "passed" : "incomplete", message: prefix + (tested
     ? "Essai hors ligne, sans publication." : "Aucune compilation ou suite de tests exécutable confirmée.") };
@@ -545,6 +546,15 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
             }
           }
         }
+      }
+    }
+    // A red suite on the deployed version cannot select upgrades. Replay
+    // a conservative subset only to separate startup from the suite result.
+    if (railway==="adonis" && baseline.testFailed && manifest && changes.length && review) {
+      const safe=await screened(trialChanges(JSON.parse(manifest),changes,true)).catch(()=>[]);
+      if (safe.length) {
+        const comparison=await attempt(safe);
+        trials.push({...comparison,scope:"Comparaison sur copie · "+safe.length+" changement(s) · sélection suspendue"});
       }
     }
     if (!manifest || git || !changes.length || !review || baseline.status!=="passed") return trials;
