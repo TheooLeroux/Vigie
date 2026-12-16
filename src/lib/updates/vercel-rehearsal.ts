@@ -47,7 +47,7 @@ export function rehearsalPlan(kind:string, reason:string, config:Record<string,u
 
 // Compare the named module in isolation and the rest of the batch without
 // it. These controls belong to the simulation, never to review.decision.
-export async function exportControls(all:string[], failed:Trial, run:(changes:string[])=>Promise<Trial>) {
+export async function exportControls(all:string[], failed:Trial, run:(changes:string[])=>Promise<Trial>, known:string[] = []) {
   const results:Trial[]=[];
   if (failed.status!=="blocked" || !failed.missingExports || all.length<2) return results;
   const name=(change:string)=>change.split(" · ")[0];
@@ -61,7 +61,34 @@ export async function exportControls(all:string[], failed:Trial, run:(changes:st
   const label=" · sans mise à jour de "+suspects.map(name).join(", ");
   const control=await run(rest);
   results.push({...control,scope:control.scope+label});
-  if (control.status!=="passed") {
+  if (control.testFailed) {
+    // Once types pass, compare the test runner and adapters before trying
+    // broader changes. Keep the known-good group together and cap the work.
+    const extra=rest.filter(c=>!known.includes(c));
+    const runner=extra.find(c=>["jest","vitest","mocha","ava"].includes(name(c)));
+    const adapters=extra.filter(c=>/(?:^@testing-library\/|-test$|^@vitest\/)/.test(name(c)));
+    if (runner) {
+      const single=await run([runner]);
+      results.push({...single,scope:"Application seule · "+runner});
+    }
+    const tried=new Set([rest,known].map(group=>JSON.stringify(group)));
+    const compare=async (group:string[],note:string)=>{
+      if (!group.length || tried.has(JSON.stringify(group))) return false;
+      tried.add(JSON.stringify(group));
+      const next=await run(group);
+      results.push({...next,scope:next.scope+note});
+      return next.status==="passed";
+    };
+    const without=(excluded:string[])=>rest.filter(c=>!excluded.includes(c));
+    const keep=(excluded:string[])=>compare(without(excluded),label+" · versions conservées de "+excluded.map(name).join(", "));
+    if (runner && await keep([runner])) return results;
+    if (adapters.length && await keep(adapters)) return results;
+    if (runner && adapters.length && await keep([runner,...adapters])) return results;
+    if (known.length && known.every(c=>rest.includes(c))) {
+      const tooling=extra.filter(c=>["next","eslint-config-next","typescript","vite","eslint"].includes(name(c)));
+      if (tooling.length) await compare(rest.filter(c=>known.includes(c) || tooling.includes(c))," · lot prudent et outils de compilation");
+    }
+  } else if (control.status!=="passed") {
     const stable=rest.filter(change=>name(change)!=="typescript");
     if (stable.length && stable.length!==rest.length) {
       const current=await run(stable);
