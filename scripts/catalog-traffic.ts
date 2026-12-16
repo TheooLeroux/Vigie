@@ -48,6 +48,10 @@ async function main(){
   const write=await db.query("UPDATE wordpress_catalog SET data=$1 WHERE cache_key=$2 AND data=$3 AND expires_at>$4",
     [JSON.stringify(report),key,row.data,new Date().toISOString()]);
   if(write.rowCount!==1)throw Error();
+  if(signal.http===200 && report.reduction) {
+    const {refreshCatalogReviews}=await import("../src/lib/updates/catalog-monitor");
+    console.log("Contrôle du candidat",await refreshCatalogReviews(undefined,key));
+  }
   console.log(target.name,signal.http,signal.message);
 }
 main().catch(()=>{console.error("Accueil non confirmé. Aucune validation ajoutée.");process.exitCode=1;}).finally(()=>postgresPool().end());

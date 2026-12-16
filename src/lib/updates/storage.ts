@@ -1,4 +1,5 @@
 import { database } from "../db";
+import { selectionFingerprint, type CatalogReference } from "./catalog-reference";
 import { openConnectorSecret, sealConnectorSecret } from "../connector-secrets";
 import { isPostgres } from "../storage";
 import type { CatalogLockReport, SourceSettings, UpdateRun } from "./types";
@@ -51,15 +52,32 @@ export async function readUpdateHistory(projectIds: string[]) {
     else projectHistory.runs.push(run);
   }
   const keys=new Map<string,NonNullable<CatalogLockReport["partial"]>>();
+  const refs=new Map<string,{key:string;selection:string}>();
   for(const {assessment} of history.values())for(const item of assessment?.results??[]){
     const partial=item.catalogSelection?.lock?.partial;
     const target=assessment?.targets.find(t=>t.id===item.targetId);
-    if(partial && target?.provider==="vercel")keys.set("vigie:catalog-preview:"+assessment!.id+":"+target.remoteId,partial);
+    if(partial && target?.provider==="vercel"){
+      const key="vigie:catalog-preview:"+assessment!.id+":"+target.remoteId;
+      keys.set(key,partial);
+      const selection=selectionFingerprint(assessment!,target.id);
+      if(selection)refs.set("vigie:catalog-current:"+target.id,{key,selection});
+    }
   }
   if(keys.size){
     const {readCatalogReports}=await import("../hosting-storage");
-    const reports=await readCatalogReports<import("./catalog-preview").CatalogPreview>(keys.keys(),new Date().toISOString());
-    for(const [key,preview] of reports)keys.get(key)!.preview=preview;
+    const now=new Date().toISOString();
+    const references=await readCatalogReports<CatalogReference>(refs.keys(),now);
+    const fallback=new Map<string,string>();
+    for (const [id,reference] of references) {
+      const link=refs.get(id);
+      if(link && (reference.selection===link.selection || reference.tested===link.selection) && reference.key.startsWith("vigie:catalog-preview:"))
+        fallback.set(link.key,reference.key);
+    }
+    const reports=await readCatalogReports<import("./catalog-preview").CatalogPreview>([...keys.keys(),...fallback.values()],now);
+    for(const [key,partial] of keys) {
+      const prior=reports.get(fallback.get(key)??"");
+      partial.preview=reports.get(key)??(prior?.verification?.state==="verified"?prior:undefined);
+    }
   }
   return history;
 }

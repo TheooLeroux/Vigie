@@ -12,12 +12,23 @@ export type CatalogPreview={
   homepage?:{at:string;http:number;message:string};
   reduction?:import("./catalog-reduction").Reduction;
   browser?:BrowserTestProof;
+  environment?:string;
+  monitoredAlerts?:string[];
+  verification?:{
+    state:"verified"|"changed"|"unavailable";
+    checkedAt:string;
+    controlAt?:string;
+    message:string;
+  };
   trials?:{scope:string;status:"passed"|"blocked"|"incomplete";message:string}[];
 };
 export function catalogBrowserProof(report:CatalogPreview,now=Date.now()){
   const p=report.plan;
   if (p && report.manifest && matchesBrowserProof(report.browser,{commit:p.commit,production:p.productionId,
     node:p.node,manifest:report.manifest,lock:p.lockDigest},now)) return report.browser;
+}
+export function matchesSelection(report:CatalogPreview,digest?:string){
+  return !!digest && (report.originalDigest===digest || report.verification?.state==="verified" && report.plan?.lockDigest===digest);
 }
 
 export function replaySelection(selection:Selection,before:Versions,held:string[]){

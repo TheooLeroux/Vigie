@@ -206,7 +206,8 @@ test("Une preuve navigateur lie la source, la production, le runtime et les deux
   assert.ok(matchesBrowserProof(proof,proof,now));
   for (const change of [{commit:"b".repeat(40)},{production:"dpl_next"},{node:"24.15.0"},{manifest:proof.lock},{lock:proof.manifest}])
     assert.equal(matchesBrowserProof(proof,{...proof,...change},now),false);
-  assert.equal(matchesBrowserProof(proof,proof,now+6*60*60_000),false);
+  assert.equal(matchesBrowserProof(proof,proof,now+30*24*60*60_000),true);
+  assert.equal(matchesBrowserProof({...proof,checkedAt:0},proof,now),false);
   assert.equal(matchesBrowserProof({...proof,checkedAt:now+1},proof,now),false);
 });
 

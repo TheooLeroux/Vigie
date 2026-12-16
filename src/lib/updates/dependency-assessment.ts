@@ -57,6 +57,11 @@ export async function assessHosted(target: UpdateTarget, result: UpdateResult, i
   if (versions && node) return assessCatalog(result, versions, node, scope.productionId, !build || manager === "pnpm", readers.propose, {},
     workerCatalog({ manager, inventory: reproduced ?? coverage?.lockVersions ?? coverage?.inventory,
       trial: async (chosen,lock,pins,runtime) => {
+        if (manager==="npm" && control) {
+          const {monitoredTrials}=await import("./catalog-monitor");
+          const verified=await monitoredTrials(target,control,scope.commit,runtime,chosen,lock.hash,pins).catch(()=>undefined);
+          if (verified) return verified;
+        }
         const { runCatalogTrial } = await import("./catalog-trial");
         return runCatalogTrial(target,scope.commit,scope.productionId,typeof request==="string"?request:undefined,
             {manager,versions:chosen,lock,pins,node:runtime},versions);
