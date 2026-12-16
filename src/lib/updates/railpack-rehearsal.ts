@@ -83,7 +83,7 @@ export async function runFinalImage(image:string,recipe:RailwayRecipe,input:Imag
   }
   if(recipe==="static") {
     const {node,assets}=await start();
-    return "Node "+node+" · HTTP 200, page et "+assets+" fichier(s) JS/CSS identiques à la compilation.";
+    return "Node "+node+" · HTTP 200, page et "+assets+" fichier"+(assets>1?"s":"")+" JS/CSS identiques à la compilation.";
   }
   return trialDatabase(async db=>{
     const ledger=async()=>{
