@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { environmentFingerprint } from "../src/lib/updates/test-environment";
 import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
 import { z } from "zod";
@@ -68,13 +69,16 @@ async function main(){
     const host=async()=>{
       const [p,d]=await Promise.all([api("/v9/projects/"+remote),api("/v13/deployments/"+production)]);
       const reason=protectedSource(p,d,remote,production,commit,selection.node);
-      if(reason)throw new Error(reason);
+      if(reason || report.environment!==environmentFingerprint(p))throw Error();
       if(d.meta?.vigieRequest!==request || d.meta?.vigieDependencyMode!=="npm")throw Error();
       return p;
     };
     const first=await api("/v9/projects/"+remote);
     const reason=protectedSource(first,await api("/v13/deployments/"+production),remote,production,commit,selection.node);
     if(reason)return block(reason);
+    report.environment=environmentFingerprint(first);
+    if (!report.environment || prior?.environment && prior.environment!==report.environment)
+      return block("Environnement Vercel non confirmé ou modifié.");
     if(k.manager!=="npm")return block("La prévisualisation figée de ce gestionnaire reste à qualifier.");
     await host();
     const checked=await hostedDependencyPreflight(target,true);
@@ -134,8 +138,10 @@ async function main(){
       const d=await api("/v13/deployments/"+prior.deployment);
       if (d.readyState!=="READY" || !d.meta?.vigieRequest || !previewMatches(d,prior.deployment!,remote,plan,d.meta.vigieRequest))throw Error();
       const updated=await db.query("UPDATE wordpress_catalog SET data=$1 WHERE cache_key=$2 AND data=$3 AND expires_at>$4",
-        [JSON.stringify({...prior,browser:report.browser,trials}),key,saved,new Date().toISOString()]);
+        [JSON.stringify({...prior,environment:report.environment,browser:report.browser,trials}),key,saved,new Date().toISOString()]);
       if (updated.rowCount!==1)throw Error();
+      const {refreshCatalogReviews}=await import("../src/lib/updates/catalog-monitor");
+      if (!(await refreshCatalogReviews(undefined,key)).verified)throw Error();
       report.status="ready";
       report.message="Tests navigateur confirmés sur le candidat existant. Aucun déploiement demandé.";
       return;

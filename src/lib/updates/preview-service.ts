@@ -156,6 +156,10 @@ async function inspectActive(key: Key, run: PreviewRun) {
     const api = vercelPreviewApi(token,teamId);
     const next = await inspectDependencyBuild(scope, run, api, fetch, async()=>{
       const review=run.catalogReview;
+      if (run.browserReceipt && !review) {
+        const fresh=await readBrowserTestProof("vercel:"+key.connectionId+":"+key.remoteId,run.commit,run.productionId);
+        return !!fresh && JSON.stringify(fresh)===JSON.stringify(run.browserReceipt);
+      }
       if (!review || process.env.VIGIE_UPDATES_ENABLED!=="1") return false;
       const {prepareCatalogPublication,reductionDigest}=await import("./catalog-publication");
       try {
@@ -365,13 +369,14 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
       approval.assessment!==ref.assessment || approval.deployment!==ref.deployment || approval.lockDigest!==plan.lockDigest ||
       !/^[0-9a-f-]{36}$/.test(ref.assessment) || source.archiveTree)
       throw new ApiError("La référence de prévisualisation est absente ou invalide.",409);
-    const keyName="vigie:catalog-preview:"+ref.assessment+":"+key.remoteId;
-    const {readCatalogReports}=await import("../hosting-storage");
+    const {readUpdateHistory}=await import("./storage");
     const {matchesCatalogProof,catalogBrowserProof}=await import("./catalog-preview");
-    const reports=await readCatalogReports<import("./catalog-preview").CatalogPreview>([keyName],new Date().toISOString());
-    if (!matchesCatalogProof(plan,reports.get(keyName),scope.commit,scope.productionId))
+    const run=(await readUpdateHistory([key.projectId])).get(key.projectId)?.assessment;
+    const report=run?.results.find(r=>r.targetId===approval.targetId)?.catalogSelection?.lock?.partial?.preview;
+    if (run?.id!==ref.assessment || report?.verification?.state!=="verified" ||
+      !matchesCatalogProof(plan,report,scope.commit,scope.productionId))
       throw new ApiError("Prévisualisation expirée, modifiée ou sans accueil fonctionnel.",409);
-    testedBrowser=catalogBrowserProof(reports.get(keyName)!);
+    testedBrowser=catalogBrowserProof(report);
   }
   return withVercelCredentials(key.connectionId, async (token, teamId) => {
     const api = vercelPreviewApi(token, teamId);
@@ -397,6 +402,10 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
       throw new ApiError("La production ou la validité du test navigateur a changé avant publication.", 409);
     const run: PreviewRun = { manager, nodeVersion: source.nodeVersion, archiveTree: source.archiveTree, runtimeProfile: source.runtimeProfile, previousLockDigest: active?.lockDigest, staticFramework, hostedRoutes, autoPromote: true, expectedVersions: plan?.versions, npmAllowances: (plan ?? baseline)?.allowances, npmOverrides: (plan ?? baseline)?.overrides, requestId, environment: "production", startedAt: new Date().toISOString(), productionId: scope.productionId, commit: scope.commit, state: "starting", message: "Création du déploiement de production." };
     if (source.configuredNode) run.configuredNode = source.configuredNode;
+    if (browser && !plan?.catalog) {
+      run.browserReceipt=browser;
+      run.expectedLockDigest=browser.lock;
+    }
     if (plan?.catalog?.reduction && approval) {
       const {reductionDigest}=await import("./catalog-publication");
       run.expectedLockDigest=plan.lockDigest;

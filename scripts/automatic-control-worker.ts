@@ -33,6 +33,12 @@ async function main() {
       return;
     }
     const result = await reconcileAutomaticControls({ provider, force: scanDue, forceRevision, projectId, projectIds });
+    if (provider==="vercel") {
+      const {refreshCatalogReviews}=await import("../src/lib/updates/catalog-monitor");
+      const reviews=await refreshCatalogReviews(projectId?[projectId]:projectIds).catch(()=>undefined);
+      if (!reviews || reviews.unavailable) console.warn("Revalidation de candidats incomplète. Les candidats concernés restent suspendus.");
+      if (reviews) console.log("Contrôle des prévisualisations",reviews);
+    }
     process.exitCode = await reportWatchResult(`Analyses ${provider}`, result);
   } finally { await postgresPool().end(); }
 }

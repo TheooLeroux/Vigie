@@ -1,4 +1,5 @@
-import { automaticControlFresh, controlSource } from "../automatic-control-state";
+import { automaticControlFresh, controlSource, type AutomaticControl } from "../automatic-control-state";
+import { matchesSelection,type CatalogPreview } from "./catalog-preview";
 import type { ProjectObservationDetail } from "../types";
 import { verifiedImageNoChange } from "./image-policy";
 import { remainingNpmFindings, type UpdateResult, type UpdateRun, type UpdateState, type UpdateTarget } from "./types";
@@ -17,14 +18,31 @@ export function finishAssessment(result: UpdateResult, changes: string[], limita
   if (remainingNpmFindings(result).length) result.message += " Des failles npm restent à corriger. Le détail des alertes et du gain est disponible dans les contrôles.";
 }
 
+export function reviewIsCurrent(report:CatalogPreview,control?:AutomaticControl,now=Date.now()){
+  const v=report.verification;
+  const checked=Date.parse(v?.checkedAt??"");
+  return !!control && automaticControlFresh(control,now) && !!control.checkedAt && !!report.environment &&
+    v?.state==="verified" && v.controlAt===control.checkedAt && checked<=now && checked>=Date.parse(control.checkedAt) &&
+    report.status==="ready" && report.homepage?.http===200 && !!report.reduction && !!report.plan &&
+    control.securityCoverage?.deploymentId===report.plan.productionId;
+}
+
 export function currentAssessmentEvidence(detail: ProjectObservationDetail, state?: UpdateState | null, now = Date.now()) {
   const run = state?.assessment;
   if (!run || run.purpose !== "assessment" || !["completed", "failed"].includes(run.stage)) return [];
   const age = now - Date.parse(run.updatedAt);
-  if (!Number.isFinite(age) || age < 0 || age >= assessmentInterval) return [];
+  if (!Number.isFinite(age) || age < 0) return [];
   return run.results.filter(result => {
     const target = state!.targets.find(target => target.id === result.targetId);
     if (!target || !run.assessmentSources?.[target.id]) return false;
+    if (age>=assessmentInterval) {
+      // Only a monitored partial preview can outlive its daily assessment.
+      const lock=result.catalogSelection?.lock, report=lock?.partial?.preview;
+      const control=state!.automaticControls?.find(c=>c.targetId===target.id);
+      if (run.stage!=="completed" || target.provider!=="vercel" || !result.preflightOnly ||
+        !report || !matchesSelection(report,lock?.digest) || control?.identity!==run.assessmentSources[target.id] ||
+        !reviewIsCurrent(report,control,now)) return false;
+    }
     if (result.review) {
       const control = state!.automaticControls?.find(c => c.targetId === target.id);
       if (!run.reviewOnlyIds?.includes(target.id) || !control || control.identity !== run.assessmentSources[target.id] ||

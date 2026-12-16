@@ -1,7 +1,7 @@
 import type { ProjectObservationDetail } from "@/lib/types";
 import { productionTargetHeld } from "@/lib/production-observation";
 import { projectHealth } from "@/lib/project-health";
-import { currentAssessmentEvidence } from "@/lib/updates/assessment";
+import { currentAssessmentEvidence,reviewIsCurrent } from "@/lib/updates/assessment";
 import { projectUpdateActions, updateGroups } from "@/lib/updates/project-actions";
 import type { UpdateState, UpdateTarget } from "@/lib/updates/types";
 import { formatDate } from "./ui";
@@ -9,7 +9,7 @@ import { UpdateTrials } from "./update-trials";
 import { CatalogResolution, resolutionLabels } from "./catalog-resolution";
 
 import type { CatalogPreview } from "@/lib/updates/catalog-preview";
-import { catalogBrowserProof } from "@/lib/updates/catalog-preview";
+import { catalogBrowserProof,matchesSelection } from "@/lib/updates/catalog-preview";
 
 export function UpdatePlan({ state, detail, selected, disabled, onToggle, onPartial }: {
   state: UpdateState;
@@ -66,12 +66,19 @@ export function UpdatePlan({ state, detail, selected, disabled, onToggle, onPart
       const preview=selection?.lock?.partial?.preview;
       const reduction=preview?.reduction;
       if (!reduction || !preview.plan || !preview.deployment || !preview.manifest ||
-        preview.status!=="ready" || preview.homepage?.http!==200 || preview.originalDigest!==selection?.lock?.digest ||
+        !selection || preview.status!=="ready" || preview.homepage?.http!==200 || !matchesSelection(preview,selection.lock?.digest) ||
         preview.initial!==reduction.initial || preview.findings===undefined || preview.findings>=preview.initial ||
         target.sourceBlock || state.blockedTargetIds?.includes(target.id)) return null;
+      const control=state.automaticControls?.find(c=>c.targetId===target.id);
+      if (!reviewIsCurrent(preview,control) || control?.identity!==run.assessmentSources?.[target.id])
+        return <p className="maintenance-warning" key={"partial-"+target.id}>{target.name} · {
+          preview.verification && preview.verification.state!=="verified" ? preview.verification.message :
+          "Publication suspendue en attendant la vérification des deux inventaires."}</p>;
       const changes=selection.changes.filter(change=>!preview.held.includes(change.split(" · ")[0]));
       return <section className="updates-target" key={"partial-"+target.id}>
         <strong>Mise à jour partielle · {target.name}</strong>
+        <p>Production et candidat contrôlés le {formatDate(preview.verification!.checkedAt)}.
+          {preview.browser && catalogBrowserProof(preview) && " Test navigateur du "+formatDate(new Date(preview.browser.checkedAt).toISOString())+" toujours valide."}</p>
         <p>{preview.initial} → {preview.findings} alertes OSV sur le verrou testé. Aucun nouvel avis détecté.</p>
         <ul>{changes.map(change=><li key={change}>{change}</li>)}</ul>
         {!!preview.held.length && <p>Versions maintenues · {preview.held.join(", ")}</p>}

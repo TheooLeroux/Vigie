@@ -35,6 +35,7 @@ export type PreviewRun = {
   staticFramework?: "astro" | "vite" | "create-react-app";
   expectedVersions?: Record<string, string>;
   expectedLockDigest?: string;
+  browserReceipt?: import("./browser-test-proof").BrowserTestProof;
   expectedCatalog?: { manifest: string; node: string };
   catalogReview?: {
     approval: import("./catalog-publication").CatalogApproval;

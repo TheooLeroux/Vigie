@@ -5,11 +5,10 @@ import { automaticControlFresh } from "../automatic-control-state";
 import { requireProject,list } from "../db";
 import { readProjectObservationBatch } from "../project-observation-batch";
 import type { Project } from "../types";
-import { packageAdvisories } from "./advisories";
-import { currentAssessmentEvidence } from "./assessment";
-import { catalogBrowserProof, matchesCatalogProof, protectedSource, type CatalogPreview } from "./catalog-preview";
-import { matchesBaseline, remainingCount } from "./catalog-reduction";
-import { vercelUpdateRequest } from "./providers";
+import { inspectReview } from "./catalog-monitor";
+import { currentAssessmentEvidence, reviewIsCurrent } from "./assessment";
+import { catalogBrowserProof, matchesCatalogProof, matchesSelection, type CatalogPreview } from "./catalog-preview";
+import { remainingCount } from "./catalog-reduction";
 import { receiptVersions } from "./receipt-versions";
 import { activeUpdateStages } from "./types";
 
@@ -58,7 +57,7 @@ export async function prepareCatalogPublication(approval:CatalogApproval){
   const control=state.automaticControls?.find(c=>c.targetId===targetId);
   const coverage=control?.securityCoverage;
   const inventory=coverage?.lockVersions??coverage?.inventory;
-  if (!item?.preflightOnly || !report || report.originalDigest!==lock?.digest || lock.manager!=="npm" ||
+  if (!item?.preflightOnly || !report || !reviewIsCurrent(report,control) || !matchesSelection(report,lock?.digest) || lock?.manager!=="npm" ||
     !control || control.identity!==state.assessment.assessmentSources?.[targetId] || !automaticControlFresh(control) ||
     coverage?.source!=="vercel" || coverage.deploymentId!==item.previousDeploymentId || !inventory?.length) stop();
   const deployments=JSON.parse(control.identity)[5];
@@ -71,14 +70,6 @@ export async function prepareCatalogPublication(approval:CatalogApproval){
   const {publishedDependencyReceipt}=await import("./preview-service");
   const before=receiptVersions(await publishedDependencyReceipt(target,request),deployments,commit);
   if (!before || !Object.entries(before).every(([name,v])=>inventory.some(p=>p.name===name && p.version===v))) stop();
-  const api=(path:string)=>vercelUpdateRequest(target,path);
-  const [p,d,candidate,scan]=await Promise.all([api("/v9/projects/"+target.remoteId),api("/v13/deployments/"+production),
-    api("/v13/deployments/"+approval.deployment),packageAdvisories(inventory)]);
-  if (protectedSource(p,d,target.remoteId,production,commit,plan.node) || d.meta?.vigieRequest!==request ||
-    d.meta?.vigieDependencyMode!=="npm" || candidate.id!==approval.deployment || candidate.projectId!==target.remoteId ||
-    candidate.target!=null && candidate.target!=="preview" || candidate.readyState!=="READY" ||
-    candidate.gitSource?.sha!==commit || candidate.meta?.vigieBaseline!==production ||
-    candidate.meta?.vigieDependencyMode!=="catalog-preview" || candidate.meta?.vigieCatalogDigest!==plan.lockDigest ||
-    !matchesBaseline(plan.catalog.reduction,control,inventory,scan)) stop();
+  if ((await inspectReview(target,report,control)).state!=="verified") stop();
   return {target,plan};
 }

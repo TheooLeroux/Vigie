@@ -1,4 +1,5 @@
 import type { UpdateResult } from "@/lib/updates/types";
+import { matchesSelection } from "@/lib/updates/catalog-preview";
 
 type Selection = NonNullable<UpdateResult["catalogSelection"]>;
 
@@ -28,9 +29,10 @@ export function CatalogResolution({selection}: {selection?: Selection}) {
         <ul>{lock.partial.pins.map(p=><li key={p.parent+">"+p.child}>{p.parent} → {p.child} · {p.from} → {p.to}</li>)}</ul>
       </>}
       <p>Signalements évités · {lock.partial.avoided.join(", ")}</p>
-      {preview && preview.originalDigest===lock.digest && <>
+      {preview && matchesSelection(preview,lock.digest) && <>
         <strong>Prévisualisation Vercel · {({ready:"protégée",blocked:"bloquée",incomplete:"à confirmer"})[preview.status]}</strong>
         <p>{preview.message}</p>
+        {preview.verification && <p>{preview.verification.message}</p>}
         {preview.homepage && <p className={preview.homepage.http>=500?"maintenance-warning":undefined}>
           <strong>Accueil · HTTP {preview.homepage.http}</strong> — {preview.homepage.message}
         </p>}

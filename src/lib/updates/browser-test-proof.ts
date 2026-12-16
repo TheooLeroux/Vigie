@@ -14,7 +14,7 @@ export function matchesBrowserProof(proof: BrowserTestProof | undefined, source:
     /^\d+\.\d+\.\d+$/.test(source.node) && [source.manifest,source.lock].every(s => /^[a-f0-9]{64}$/.test(s)) &&
     proof.commit === source.commit && proof.production === source.production && proof.node === source.node &&
     proof.manifest === source.manifest && proof.lock === source.lock && Number.isSafeInteger(proof.checkedAt) &&
-    proof.checkedAt <= now && now - proof.checkedAt < 6*60*60_000;
+    proof.checkedAt > 0 && proof.checkedAt <= now;
 }
 
 // Use only an exact runtime recorded by the worker for the selected Vercel Node line.

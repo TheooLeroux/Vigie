@@ -90,9 +90,9 @@ test("La confirmation vise un seul essai, sans exception transmise par le naviga
   assert.equal(approvedPlan(report,{...approval,lockDigest:digest},commit,prod),undefined);
 });
 
-test("Playwright doit avoir testé ce manifeste et ce verrou depuis moins de six heures",()=>{
+test("Playwright reste lié au manifeste et au verrou, indépendamment de l’âge du test",()=>{
   assert.ok(catalogBrowserProof(report,now));
-  assert.ok(!catalogBrowserProof(report,now+6*3600000));
+  assert.ok(catalogBrowserProof(report,now+30*24*3600000));
   for (const diff of [{browser:undefined},{manifest:digest},{plan:{...plan,node:"24.23.0"}},{plan:{...plan,lockDigest:digest}}])
     assert.ok(!catalogBrowserProof({...report,...diff},now));
 });

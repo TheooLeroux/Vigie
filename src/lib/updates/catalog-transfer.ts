@@ -8,7 +8,7 @@ import { postgresPool } from "../storage";
 const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
 const prefix="vigie:catalog-lock:";
 const retained="vigie:reviewed-npm:";
-function reviewedKey(deployment:string,expected:string){
+export function reviewedKey(deployment:string,expected:string){
   if (!/^dpl_[\w-]+$/.test(deployment) || !/^[a-f0-9]{64}$/.test(expected)) throw Error("Candidat invalide.");
   return retained+deployment+":"+expected;
 }

@@ -257,8 +257,8 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
         ?? (scope.vigieProjectId && await projectDatabaseCheck(scope.vigieProjectId, "before", currentId, http));
       const checks = before ? { databaseChecks: [before] } : {};
       if (before && before.status === "blocked") return { ...next, ...checks, state: "failed", stopPhase: "before", message: before.message };
-      if (run.catalogReview && (!checkReview || !await checkReview()))
-        return failed("Bilan, alertes ou prévisualisation modifiés. Publication partielle suspendue.");
+      if ((run.catalogReview || run.browserReceipt) && (!checkReview || !await checkReview()))
+        return failed("Bilan, alertes ou environnement modifiés. Publication suspendue.");
       const base = await api("/v13/deployments/"+run.productionId);
       const latest = await api("/v9/projects/"+scope.projectId);
       if (base.id!==run.productionId || base.projectId!==scope.projectId || base.readyState!=="READY" ||
