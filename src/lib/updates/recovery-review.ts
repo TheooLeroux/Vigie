@@ -1,3 +1,4 @@
+import { recoveryEvidence } from "./postgres-rehearsal";
 import { database } from "../storage";
 import { railwayPostgresTarget, secondaryPostgresId } from "../railway-postgres-monitor";
 import type { Trial } from "./isolated-review";
@@ -47,12 +48,14 @@ export async function recoveryReview(target: UpdateTarget, image?: string, deplo
         "Fichiers et export SQL relus et contrôlés. " + (evidence.maria === "11.4" ? "Restauration MariaDB 11.4 et présence des tables WordPress vérifiées en isolation." : "Restauration de la base à confirmer.") : "Intégrité à reconfirmer dans le stockage.")},
         {scope:"Sauvegarde avant installation",status:"blocked",message:"L’agent a dépassé son délai. La copie externe ne remplace pas le point de retour attendu par l’agent."}];
     }
-    const restored = verified && evidence.kind === (target.remoteId === secondaryPostgresId ? "secondary" : "postgres") &&
-      deployment && evidence.deploymentId === deployment &&
-      image?.endsWith("@"+evidence.imageDigest);
-    return [{scope,status:restored?"passed":"incomplete",message:label+(restored ?
-      (evidence.tables?.every((count:number)=>!count) ? "Export sans données de table restauré en isolation." :
-      "Export restauré et tables vérifiées dans une instance isolée.") + " Bascule du volume Railway non testée." :
-      "Restauration à tester sur l’export de cette image avant tout remplacement.")}];
+    const proof=recoveryEvidence.safeParse(evidence);
+    if (!verified || !proof.success || evidence.kind!==(target.remoteId===secondaryPostgresId?"secondary":"postgres") ||
+        !deployment || evidence.deploymentId!==deployment || !image?.endsWith("@"+evidence.imageDigest))
+      return [{scope,status:"incomplete",message:label+"Restauration et redémarrage à vérifier sur l’export de cette image."}];
+    const {major,readable,populated}=proof.data.verified;
+    const total=readable.reduce((a,b)=>a+b,0), filled=populated.reduce((a,b)=>a+b,0);
+    const summary=total ? total+" tables vérifiées, dont "+filled+" avec données." : "Aucune table de données dans les exports ni après restauration.";
+    return [{scope,status:"passed",message:label+"PostgreSQL "+major+" · "+readable.length+" base(s) restaurée(s). "+
+      summary+" Comptages inchangés après redémarrage en isolation. Bascule du volume Railway non testée."}];
   } catch { return [{scope,status:"incomplete",message:"Preuve de récupération indisponible. Installation suspendue."}]; }
 }
