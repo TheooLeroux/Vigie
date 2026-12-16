@@ -24,7 +24,7 @@ test("Railway · un plan ou un démarrage partiel ne qualifie pas la migration",
   assert.equal(railwayRecipe(manifest,[ready]),"adonis");
   assert.equal(railwayRecipe(manifest,[{...ready,status:"blocked"}]),undefined);
   const api=(passed:string[],http?:number)=>checkedRailway(ready,JSON.stringify({passed,http,migrations:1}),"adonis");
-  const steps=["build","production-deps","migration","http"];
+  const steps=["build","production-deps","migration","http","restart"];
   assert.equal(api(steps,200).status,"passed");
   assert.equal(checkedRailway(ready,JSON.stringify({passed:steps,http:200,migrations:0}),"adonis").status,"incomplete");
   for (const step of steps) assert.equal(api(steps.filter(s=>s!==step),200).status,"incomplete");
@@ -39,7 +39,7 @@ test("Une erreur métier reste bloquante après le démarrage et ne restitue pas
   assert.equal(testReason("Error: listen EADDRINUSE: address already in use"),"port");
   assert.equal(testReason("No tests to run"),"no-tests");
   assert.equal(testReason("10 tests executed · 0 failed"),undefined);
-  const raw=JSON.stringify({passed:["test-db","build","production-deps","migration","http"],migrations:3,http:200,
+  const raw=JSON.stringify({passed:["test-db","build","production-deps","migration","http","restart"],migrations:3,http:200,
     node:"24.1.0",step:"test",testFailed:true,reason:testReason("AssertionError: private")});
   const result=checkedRailway(trialReport("copie",raw,"24"),raw,"adonis");
   assert.equal(result.status,"blocked");
@@ -106,7 +106,7 @@ test("Railway · compilation, serveur statique, migration réelle sur une base v
     }`);
     await writeFile(join(source,"ace"),`const c=new (require("pg").Client)({connectionString:process.env.DATABASE_URL});
       if(process.argv.slice(2).join(" ")!=="migration:run --force") process.exit(1);
-      c.connect().then(()=>c.query("create table sample(id int); create table adonis_schema(id int); insert into adonis_schema values(1)")).then(()=>c.end())`);
+      c.connect().then(()=>c.query("create table if not exists sample(id int); create table if not exists adonis_schema(id int); insert into adonis_schema select 1 where not exists (select 1 from adonis_schema)")).then(()=>c.end())`);
     await writeFile(join(source,"bin/server.js"),`const c=new (require("pg").Client)({connectionString:process.env.DATABASE_URL});
       c.connect().then(()=>c.query("select * from sample")).then(()=>
         require("node:http").createServer((req,res)=>res.end("ok")).listen(+process.env.PORT,process.env.HOST))`);
@@ -120,7 +120,13 @@ test("Railway · compilation, serveur statique, migration réelle sur une base v
       const result=await run(recipe);
       assert.equal(result.status,"passed",result.message);
       assert.match(result.message,/HTTP 200/);
+      if (recipe==="adonis") assert.match(result.message,/registre des migrations inchangé/);
     }
+    await writeFile(join(source,"ace"),`const c=new (require("pg").Client)({connectionString:process.env.DATABASE_URL});
+      c.connect().then(()=>c.query("create table if not exists sample(id int); create table if not exists adonis_schema(id int); insert into adonis_schema values (1)")).then(()=>c.end())`);
+    const changed=await run("adonis");
+    assert.equal(changed.status,"blocked",changed.message);
+    assert.match(changed.message,/registre des migrations différent/);
     await writeFile(join(source,"ace"),"process.exit(1)");
     const blocked=await run("adonis");
     assert.notEqual(blocked.status,"passed");

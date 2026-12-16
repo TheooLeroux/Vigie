@@ -48,10 +48,10 @@ export function checkedRailway(trial:Trial,raw:string,recipe:RailwayRecipe):Tria
   if (recipe==="adonis" && !(Number.isInteger(migrations) && migrations>0))
     return {...trial,status:trial.status==="blocked"?"blocked":"incomplete",
       message:trial.message+" Aucune migration confirmée dans la base de démarrage."};
-  const required=recipe==="static" ? ["build","http"] : ["build","production-deps","migration","http"];
+  const required=recipe==="static" ? ["build","http"] : ["build","production-deps","migration","http","restart"];
   if (!required.every(step=>passed.includes(step)) || (recipe==="static" ? http!==200 :
       !Number.isInteger(http) || http<200 || http>=500))
-    return {...trial,status:"incomplete",message:"Démarrage local de la recette Railway non confirmé."};
+    return trial.status==="passed" ? {...trial,status:"incomplete",message:"Démarrage local de la recette Railway non confirmé."} : trial;
   return {...trial,message:trial.message+" "+(recipe==="static" ?
     "HTTP 200 et page identique à dist/index.html." :
     "PostgreSQL 17 vierge et configuration fictive. "+migrations+" migration(s) enregistrée(s). Réponse HTTP "+http+" sur /, sans validation métier.")+
