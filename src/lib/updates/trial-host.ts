@@ -40,6 +40,13 @@ const commands=z.object({build:z.object({builder:z.literal("NIXPACKS"),buildComm
   "pnpm install && pnpm build","NODE_ENV=development pnpm install && pnpm build && cd build && pnpm install --prod",
 ])}),deploy:z.object({startCommand:z.string().regex(/^(?:npx serve dist -s -l \$(?:PORT|\{PORT\})|cd build && node ace migration:run --force && node bin\/server\.js)$/)})});
 const scope="Plan Railpack";
+export function railwayRecipe(manifest:unknown,plans:Trial[]) {
+  const expected=commands.safeParse(manifest);
+  if (!expected.success || !plans.some(t=>t.scope===scope && t.status==="passed")) return;
+  const {build,deploy}=expected.data;
+  if (build.buildCommand==="pnpm install && pnpm build" && deploy.startCommand.startsWith("npx serve ")) return "static" as const;
+  if (build.buildCommand.startsWith("NODE_ENV=development ") && deploy.startCommand.startsWith("cd build && ")) return "adonis" as const;
+}
 export function comparePlan(raw:unknown,manifest:unknown):Trial {
   const expected=commands.parse(manifest);
   const plan=z.object({steps:z.array(z.object({name:z.string(),commands:z.array(z.unknown())})),
@@ -64,7 +71,7 @@ export async function prepareRailpack(work:string, manifest:unknown, pkg:string,
   try {
     const expected=commands.parse(manifest);
     if (expected.deploy.startCommand.includes("migration:run")) trials.push({scope:"Démarrage Railway",status:"blocked",
-      message:"Migration de base forcée au démarrage. Aucun accès aux données ni exécution de la migration. Validation humaine nécessaire."});
+      message:"Migration forcée au démarrage. Un essai sur base vide ne valide pas les données existantes. Validation humaine nécessaire avant bascule."});
     const dir=join(work,"railpack"),out=join(work,"plan");
     await mkdir(dir); await mkdir(out);
     const parsed=JSON.parse(pkg);
