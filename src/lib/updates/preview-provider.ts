@@ -92,7 +92,9 @@ export function productionPnpmVersion(events: unknown) {
   return versions.size === 1 ? [...versions][0] : undefined;
 }
 
-export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string; productionPnpm?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false, browser?: import("./browser-test-proof").BrowserTestProof, inputsOnly = false) {
+export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">, source: Awaited<ReturnType<typeof confirmedSource>> & { workspaceHash?: string; productionPnpm?: string }, bundle: string, requestId: string, api: PreviewApi, expectedLock?: string, plan?: import("./hosted-npm-plan").HostedNpmPlan, baseline?: import("./hosted-npm-plan").HostedNpmPlan, autoPromote = false, browser?: import("./browser-test-proof").BrowserTestProof, inputsOnly = false, delivery?:string) {
+  if (plan?.catalog ? !delivery || !/^[a-f0-9]{64}$/.test(delivery) || !autoPromote || inputsOnly || !!baseline : delivery!==undefined)
+    throw new ApiError("Livraison du verrou de prévisualisation non confirmée.",409);
   if (plan && (plan.commit !== scope.commit || plan.productionId !== scope.productionId)) throw new ApiError("La production a changé depuis la proposition.", 409);
   if (source.nodeVersion && !/^\d{1,2}\.x$/.test(source.nodeVersion)) throw new ApiError("Branche Node non vérifiée.", 409);
   const guard = source.configuredNode && source.nodeVersion ? `node -e 'if(process.versions.node.split(".")[0]!=="${source.nodeVersion.split(".")[0]}")process.exit(1)' && ` : "";
@@ -110,6 +112,7 @@ export async function submitProductionBuild(scope: Omit<PreviewScope, "teamId">,
     build: { env: { ...(source.archiveTree && { VIGIE_ARCHIVE_TREE: source.archiveTree }), ...(source.workspaceHash && { VIGIE_PNPM_WORKSPACE_HASH: source.workspaceHash }), ...(source.productionPnpm && { VIGIE_PRODUCTION_PNPM: source.productionPnpm }), VIGIE_NPM_WORKER: bundle, VIGIE_SOURCE_SHA: scope.commit,
       VIGIE_BROWSER_INPUTS_ONLY: inputsOnly ? "1" : "", VIGIE_BROWSER_TEST_PROOF: browser ? JSON.stringify(browser) : "", VIGIE_PRODUCTION_BASE: scope.productionId, ...(source.buildScript && { VIGIE_BUILD_SCRIPT: source.buildScript }),
       ...(expectedLock ? { VIGIE_EXPECTED_NPM_LOCK: expectedLock } : {}),
+      ...(delivery ? { VIGIE_DELIVERY:delivery } : {}),
       ...(baseline ? { VIGIE_NPM_BASELINE: JSON.stringify(baseline) } : {}),
       ...(plan ? { VIGIE_NPM_PLAN: JSON.stringify(plan) } : {}) } },
     meta: { ...(source.archiveTree && { vigieArchiveTree: source.archiveTree }), ...(source.buildScript && { vigieBuildScript: source.buildScript }), vigieBaseline: scope.productionId, vigieDependencyMode: inputsOnly ? "browser-input" : "npm", vigieRequest: requestId },

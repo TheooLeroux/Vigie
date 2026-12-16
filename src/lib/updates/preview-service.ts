@@ -406,6 +406,9 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
       if (bundle.length+Buffer.byteLength(JSON.stringify(plan))>59000)
         throw new ApiError("Cette proposition dépasse la taille maximale du constructeur.",409);
     }
+    const raw=run.catalogReview && await (await import("./catalog-transfer")).reviewedCatalogLock(
+      run.catalogReview.approval.deployment,run.catalogReview.approval.lockDigest);
+    if (run.catalogReview && !raw) throw new ApiError("Verrou de prévisualisation expiré. Relancez les contrôles.",409);
     const db = await storage();
     const claimed = await db.prepare(`INSERT INTO vercel_preview_runs(connection_id,remote_id,project_id,request_id,active,data) VALUES(?,?,?,?,1,?)
       ON CONFLICT(connection_id,remote_id) DO UPDATE SET project_id=excluded.project_id,request_id=excluded.request_id,active=1,data=excluded.data
@@ -419,12 +422,17 @@ export async function startProductionUpdate(key: Key, requestId: string, plan?: 
     }
     await runtimeCache()?.delete(idleKey).catch(() => {});
     let id: string;
+    const lease=raw && run.catalogReview ? await (await import("./catalog-transfer"))
+      .offerCatalogLock(raw,run.catalogReview.approval.lockDigest).catch(()=>null) : undefined;
+    if (lease===null) return save(key,run,{...run,state:"failed",stopPhase:"before",message:"Transfert du verrou indisponible."});
     try {
-      id = await submitProductionBuild(scope, { ...source, productionPnpm }, bundle, requestId, api, undefined, plan, baseline, true, browser);
+      id = await submitProductionBuild(scope, { ...source, productionPnpm }, bundle, requestId, api, undefined, plan, baseline, true, browser,false,lease?.token);
     }
     catch (error) {
-      if (error instanceof ApiError && [400, 401, 403, 404, 422, 429].includes(error.status))
+      if (error instanceof ApiError && ([400, 401, 403, 404, 422, 429].includes(error.status) || lease && error.status===409)) {
+        await lease?.revoke().catch(()=>{});
         return save(key, run, { ...run, state: "failed", message: error.message });
+      }
       // An interrupted POST may already have reached Vercel. Reconcile by request ID on the next read.
       return run;
     }

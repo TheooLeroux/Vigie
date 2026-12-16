@@ -68,6 +68,26 @@ test("Le candidat Vercel exige la branche Node effectivement déployée", async 
   assert.equal(drift.state, "failed");
   assert.match(drift.message, /version Node/);
 });
+test("Le constructeur reçoit un accès jetable uniquement pour le verrou figé et sans attribution de domaine",async()=>{
+  const source=await confirmedSource(scope,api());
+  const token="a".repeat(64);
+  const plan={commit:scope.commit,productionId:scope.productionId,versions:{next:"1.2.3"},overrides:{},allowances:[],
+    catalog:{assessment:"review",deployment:"dpl_checked",manifest:"a".repeat(64)}};
+  let submitted=0;
+  const post:PreviewApi=async(_,method,payload:any)=>{
+    submitted++;
+    assert.equal(method,"POST");
+    assert.equal(payload.autoAssignCustomDomains,false);
+    assert.equal(payload.build.env.VIGIE_DELIVERY,token);
+    assert.ok(!JSON.stringify(payload.meta).includes(token));
+    return {id:"dpl_candidate"};
+  };
+  await assert.rejects(submitProductionBuild(scope,source,"bundle","id",post,undefined,plan,undefined,true));
+  await assert.rejects(submitProductionBuild(scope,source,"bundle","id",post,undefined,undefined,undefined,true,undefined,false,token));
+  await assert.rejects(submitProductionBuild(scope,source,"bundle","id",post,undefined,plan,undefined,false,undefined,false,token));
+  await submitProductionBuild(scope,source,"bundle","id",post,undefined,plan,undefined,true,undefined,false,token);
+  assert.equal(submitted,1);
+});
 test("Lancement limité au commit et à la construction de production", async () => {
   const source = await confirmedSource(scope, api());
   await assert.rejects(confirmedSource(scope, api(preview, { ...project, buildCommand: "npm run build:vercel" }), undefined,
