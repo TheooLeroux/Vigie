@@ -61,8 +61,11 @@ function run(profile) {
   for (const section of ["dependencies","devDependencies","optionalDependencies"]) {
     for(const n of Object.keys(app[section]||{})) app[section][n]=plan.dependencies[n];
   }
-  if(plan.overrides) app.overrides=plan.overrides;
+  if(!profile.pnpm) app.overrides=plan.overrides||{};
   fs.writeFileSync(join(cwd,"package.json"),JSON.stringify(app));
+  const digest=file=>require("node:crypto").createHash("sha256").update(fs.readFileSync(join(cwd,file))).digest("hex");
+  const inputs=()=>({manifest:digest("package.json"),lock:digest("package-lock.json")});
+  const browser=profile.browser && !profile.pnpm ? inputs() : undefined;
   // Check real installed root packages, including the downgrade of Node types.
   for(const [name,version] of Object.entries(plan.dependencies)) {
     if(read(join(cwd,"node_modules",name,"package.json")).version!==version) throw Error("version");
@@ -88,7 +91,11 @@ function run(profile) {
   else if (scripts["type-check"]) script("type-check");
   else if(has("tsconfig.json") && has("node_modules/typescript/bin/tsc"))
     invoke("tsc","node",["node_modules/typescript/bin/tsc","--noEmit","--incremental","false","--pretty","false"]);
-  if(profile.browser)invoke("test","sh",["-ec",profile.tests.map(name=>"npm run "+name).join(" && ")]);
+  if(profile.browser){
+    if(browser && JSON.stringify(inputs())!==JSON.stringify(browser)) throw Error("inputs");
+    invoke("test","sh",["-ec",profile.tests.map(name=>"npm run "+name).join(" && ")]);
+    if(browser && JSON.stringify(inputs())!==JSON.stringify(browser)) throw Error("inputs");
+  }
   else if(scripts.test && !/no test specified/i.test(scripts.test)) script("test");
   else out.push({step:"test",flag:"absent"});
   if(!scripts.build) out.push({step:"build",flag:"absent"});
@@ -112,7 +119,8 @@ function run(profile) {
       }
     } finally {server?.kill();}
   }
-  return {node:process.versions.node,steps:out};
+  if(browser && JSON.stringify(inputs())!==JSON.stringify(browser)) throw Error("inputs");
+  return {node:process.versions.node,steps:out,browser};
 }
 module.exports={diagnose,staticHome};
 if(require.main===module)console.log(JSON.stringify(run(JSON.parse(process.argv[2]))));

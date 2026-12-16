@@ -238,6 +238,29 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
     timer = setTimeout(poll, 5000);
     return () => { controller.abort(); clearTimeout(timer); };
   }, [running, assessmentActive, retryQueued, refresh]);
+  async function publishPartial(target:UpdateTarget, report:import("@/lib/updates/catalog-preview").CatalogPreview) {
+    if (submitting.current || waiting || !state?.assessment || !report.plan || !report.deployment || !report.reduction) return;
+    if (!window.confirm("Confirmez-vous les tests fonctionnels et la publication en production de "+target.name+
+      " uniquement ? Les alertes OSV passent de "+report.initial+" à "+report.findings+
+      ". La validation vaut uniquement pour le verrou "+report.plan.lockDigest.slice(0,12)+".")) return;
+    submitting.current=true;
+    generation.current++;
+    setBusy(true); setLaunchError(""); setNotice("");
+    const key="partial:"+report.deployment;
+    try {
+      if (lastRequest.current?.key!==key) lastRequest.current={key,id:crypto.randomUUID()};
+      const result=await request("updates/partial","POST",{projectId,requestId:lastRequest.current.id,
+        assessment:state.assessment.id,targetId:target.id,deployment:report.deployment,
+        lockDigest:report.plan.lockDigest,confirmed:true});
+      lastRequest.current=null;
+      if (result.state==="failed") setLaunchError(result.message);
+      else setNotice(target.name+" · "+result.message);
+    } catch (e) { setLaunchError(e instanceof Error?e.message:"Publication partielle à vérifier."); }
+    finally {
+      if (alive.current) await refresh().catch(()=>{});
+      submitting.current=false; setBusy(false);
+    }
+  }
   async function launch(assessment: boolean) {
     if (submitting.current || waiting || !state || (assessment ? !canAssess : !selected.length)) return;
     if (!assessment) {
@@ -302,6 +325,7 @@ export function ProjectUpdates({ projectId, request, onState, detail, observatio
       {assessmentActive && <p className="updates-note" role="status">{state.assessment?.message}</p>}
       {state.assessment?.stage === "failed" && !assessmentActive && <p className="updates-error">Dernier bilan en échec · {state.assessment.message}</p>}
       <UpdatePlan state={state} detail={detail} disabled={waiting} selected={selected}
+        onPartial={publishPartial}
         onToggle={(ids, checked) => setSelection(checked ? [...new Set([...selected, ...ids])] : selected.filter(id => !ids.includes(id)))} />
       {canStart && <div className="update-launch-bar">
         <p>Les versions compatibles peuvent être publiées après validation, y compris les versions majeures.</p>

@@ -1,6 +1,7 @@
 import type { HostedNpmPlan } from "./hosted-npm-plan";
 import type { CatalogPin, UpdateResult } from "./types";
 import type { Versions } from "./catalog-lock";
+import { matchesBrowserProof, type BrowserTestProof } from "./browser-test-proof";
 
 type Selection=NonNullable<UpdateResult["catalogSelection"]>;
 export type PreviewPlan=HostedNpmPlan & {node:string;lockDigest:string};
@@ -9,8 +10,15 @@ export type CatalogPreview={
   held:string[]; deployment?:string; url?:string; manifest?:string;
   plan?:PreviewPlan; findings?:number; initial?:number; originalDigest:string;
   homepage?:{at:string;http:number;message:string};
+  reduction?:import("./catalog-reduction").Reduction;
+  browser?:BrowserTestProof;
   trials?:{scope:string;status:"passed"|"blocked"|"incomplete";message:string}[];
 };
+export function catalogBrowserProof(report:CatalogPreview,now=Date.now()){
+  const p=report.plan;
+  if (p && report.manifest && matchesBrowserProof(report.browser,{commit:p.commit,production:p.productionId,
+    node:p.node,manifest:report.manifest,lock:p.lockDigest},now)) return report.browser;
+}
 
 export function replaySelection(selection:Selection,before:Versions,held:string[]){
   const lock=selection.lock;
@@ -44,6 +52,7 @@ export function matchesCatalogProof(plan:HostedNpmPlan,report:CatalogPreview|und
     plan.commit===commit && tested.commit===commit && plan.productionId===productionId && tested.productionId===productionId &&
     !!plan.node && tested.node===plan.node && /^[a-f0-9]{64}$/.test(tested.lockDigest) && plan.lockDigest===tested.lockDigest &&
     JSON.stringify(plan.versions)===JSON.stringify(tested.versions) && JSON.stringify(plan.overrides)===JSON.stringify(tested.overrides) &&
+    JSON.stringify(ref.reduction)===JSON.stringify(report.reduction) &&
     !plan.allowances.length && !tested.allowances.length;
 }
 

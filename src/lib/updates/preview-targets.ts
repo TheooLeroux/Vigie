@@ -36,6 +36,11 @@ export type PreviewRun = {
   expectedVersions?: Record<string, string>;
   expectedLockDigest?: string;
   expectedCatalog?: { manifest: string; node: string };
+  catalogReview?: {
+    approval: import("./catalog-publication").CatalogApproval;
+    digest: string;
+    reduction: import("./catalog-reduction").Reduction;
+  };
   npmAllowances?: import("./hosted-npm-plan").HostedNpmPlan["allowances"];
   npmOverrides?: import("./hosted-npm-plan").HostedNpmPlan["overrides"];
   changes?: { name: string; from: string; to: string }[];

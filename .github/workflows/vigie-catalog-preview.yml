@@ -13,6 +13,10 @@ on:
       hold:
         description: Paquets à conserver à la version déployée, séparés par des espaces
         type: string
+      recheck:
+        description: Rejouer les tests navigateur du candidat existant sans créer de déploiement
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -39,6 +43,7 @@ jobs:
           VIGIE_ASSESSMENT: ${{ inputs.assessment }}
           VIGIE_PREVIEW_PROJECT: ${{ inputs.remote }}
           VIGIE_HOLD: ${{ inputs.hold }}
+          VIGIE_RECHECK: ${{ inputs.recheck }}
           VIGIE_ISOLATED_REVIEWS: "1"
           VIGIE_UPDATE_EXPECT_PURPOSE: assessment
           DATABASE_URL: ${{ secrets.VIGIE_UPDATES_DATABASE_URL }}

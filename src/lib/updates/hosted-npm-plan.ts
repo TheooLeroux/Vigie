@@ -2,7 +2,7 @@ import { valid } from "semver";
 export type HostedNpmPlan = {
   lockDigest?: string;
   node?: string;
-  catalog?: { assessment: string; deployment: string; manifest: string };
+  catalog?: { assessment: string; deployment: string; manifest: string; reduction?: import("./catalog-reduction").Reduction };
   commit: string;
   productionId: string;
   versions: Record<string, string>;

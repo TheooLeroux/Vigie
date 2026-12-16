@@ -192,6 +192,28 @@ test("Promotion automatique du seul build validé tant que la même production e
   assert.equal(calls.length, 2);
 });
 
+test("La promotion partielle exige le reçu de réduction unique et une dernière vérification du bilan",async()=>{
+  const digest="e".repeat(64),manifest="f".repeat(64),node="24.24.0",lockDigest="1".repeat(64);
+  const staged={...preview,target:"production",readySubstate:"STAGED"};
+  const operation:PreviewRun={...run,environment:"production",deploymentId:preview.id,autoPromote:true,
+    expectedLockDigest:lockDigest,expectedCatalog:{manifest,node},expectedVersions:{next:"1.0.1"},
+    catalogReview:{digest,reduction:{initial:2,remaining:[],baselineLock:"a".repeat(64),before:"b".repeat(64)},
+      approval:{projectId:"id",targetId:"t",requestId:run.requestId,assessment:"a",confirmed:true,deployment:"dpl_example",lockDigest}}};
+  const events=[...logs,{text:"VIGIE_NPM_MANIFEST "+manifest},{text:"VIGIE_NPM_NODE "+node},{text:"VIGIE_NPM_REDUCTION "+digest}];
+  let promotions=0;
+  const inspect=(rows:typeof logs,review?:()=>Promise<boolean>)=>inspectDependencyBuild(scope,operation,async(path,method)=>{
+    if(method==="POST"){promotions++;return {};}
+    return api(staged,project,rows)(path);
+  },fetch,review);
+  for(const rows of [events.slice(0,-1),[...events,events.at(-1)!],[...events.slice(0,-1),{text:"VIGIE_NPM_REDUCTION "+manifest}]])
+    assert.equal((await inspect(rows,async()=>true)).state,"failed");
+  assert.equal((await inspect(events)).state,"failed");
+  assert.equal((await inspect(events,async()=>false)).state,"failed");
+  assert.equal(promotions,0);
+  assert.equal((await inspect(events,async()=>true)).state,"building");
+  assert.equal(promotions,1);
+});
+
 test("3dquote contrôle Auth et Quote avant la promotion et après la bascule", async () => {
   const projectScope = { ...scope, vigieProjectId: "084da146-2516-4842-a5a5-bb3a73330097" };
   const operation: PreviewRun = { ...run, environment: "production", deploymentId: preview.id, autoPromote: true };

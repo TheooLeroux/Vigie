@@ -12,6 +12,7 @@ import { hostedTestEnvironment, invokesPlaywright, coversTestScript } from "./ho
 import { checkPackageVersions, packageAdvisories } from "../src/lib/updates/advisories";
 import { proposeObservedNpm } from "../src/lib/updates/observed-npm-proposal";
 import { npmAlerts } from "../src/lib/updates/npm-alerts";
+import { verifyReduction } from "../src/lib/updates/catalog-reduction";
 import { catalogApp, catalogInput, pinHostedManifest, type HostedNpmPlan } from "../src/lib/updates/hosted-npm-plan";
 import { buildSuspect, compilerBranchAfterError, generatesPrismaClient, hasMultipleTypeFailures, needsTailwind3 } from "./vercel-dependency-diagnostic";
 import { checkHostedLockSources, freshLock, npm, originalNpmProblem, selectLock, strict, verifyRecoveryAudit, verifyInstalledTree } from "./vercel-dependency-lock";
@@ -343,6 +344,8 @@ async function build(state: State) {
     throw new Error("Le verrou final diffère du déploiement actif.");
   console.log("VIGIE_BASE_LOCK " + digest(state.originalLock));
   if (state.pinned?.catalog) {
+    if (state.pinned.catalog.reduction)
+      console.log("VIGIE_NPM_REDUCTION " + digest(JSON.stringify(state.pinned.catalog.reduction)));
     console.log("VIGIE_NPM_MANIFEST " + digest(readFileSync("package.json","utf8")));
     console.log("VIGIE_NPM_NODE " + process.versions.node);
   }
@@ -390,16 +393,24 @@ async function installPlan(state: State, plan: HostedNpmPlan) {
     if (frozen) writeFileSync(lockFile,winner.lock);
     const audit = spawnSync("npm", ["audit", "--package-lock-only", "--json", "--include=dev", "--include=optional", "--include=peer"], { encoding: "utf8", timeout: 180_000, maxBuffer: 16_000_000 });
     if (audit.error || audit.signal || ![0, 1].includes(audit.status ?? -1)) throw new Error("Audit npm interrompu.");
-    const findings = npmAlerts(JSON.parse(audit.stdout), winner.lock);
+    const auditReport=JSON.parse(audit.stdout);
+    const findings = npmAlerts(auditReport, winner.lock);
     const packages = Object.entries(JSON.parse(winner.lock).packages) as [string, { name?: string; version: string; dev?: boolean }][];
     const inventory = packages.filter(([key]) => key).map(([key, p]) => ({ name: p.name || key.split("node_modules/").at(-1)!, version: p.version, dev: !!p.dev }));
-    for (const { name, version, ids } of await packageAdvisories(inventory)) for (const id of ids) {
-      const usage = inventory.some(p => p.name === name && p.version === version && !p.dev) ? "production" : "development";
-      if (!plan.allowances.some(a => a.name === name && a.id === id && (usage === "development" || a.usage === "production")))
-        throw new Error("Avis OSV supplémentaire sur " + name + " : " + id);
+    const scan=await packageAdvisories(inventory);
+    if (frozen) {
+      if (!frozen.reduction) throw new Error("Bilan de réduction absent.");
+      verifyReduction(frozen.reduction,inventory,scan,findings);
+      console.log("Vigie audit final " + JSON.stringify(auditReport.metadata.vulnerabilities));
+    } else {
+      for (const { name, version, ids } of scan) for (const id of ids) {
+        const usage = inventory.some(p => p.name === name && p.version === version && !p.dev) ? "production" : "development";
+        if (!plan.allowances.some(a => a.name === name && a.id === id && (usage === "development" || a.usage === "production")))
+          throw new Error("Avis OSV supplémentaire sur " + name + " : " + id);
+      }
+      if (findings.some(f => !plan.allowances.some(a => a.name === f.name && a.id === f.id && a.severity === f.severity && (f.usage === "development" || a.usage === "production"))))
+        throw new Error("L’audit du verrou Vercel dépasse les alertes de la proposition.");
     }
-    if (findings.some(f => !plan.allowances.some(a => a.name === f.name && a.id === f.id && a.severity === f.severity && (f.usage === "development" || a.usage === "production"))))
-      throw new Error("L’audit du verrou Vercel dépasse les alertes de la proposition.");
     npm(["ci", "--no-audit", ...strict, ...(frozen ? ["--ignore-scripts"] : [])]);
     if (frozen) {
       if (readFileSync("package.json","utf8")!==catalogInput(plan)) throw new Error("Installation modifiée.");

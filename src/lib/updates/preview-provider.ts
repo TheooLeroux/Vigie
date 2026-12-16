@@ -134,7 +134,8 @@ export function configurationFailure(run: PreviewRun, detail: {readyState: strin
     return "Mise à jour bloquée. Vercel exécute npm run build sans produire le reçu de validation de Vigie. Corrigez la commande de construction puis redéployez.";
 }
 
-export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRun, api: PreviewApi, http = fetch): Promise<PreviewRun> {
+export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRun, api: PreviewApi, http = fetch,
+  checkReview?: () => Promise<boolean>): Promise<PreviewRun> {
   let observation: PreviewRun["productionObservation"];
   let stopPhase: PreviewRun["stopPhase"];
   const failed = (message: string): PreviewRun => ({ ...run, ...(observation && { productionObservation: observation }), stopPhase, state: "failed", message });
@@ -198,12 +199,13 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
       if (configuration) return { ...next, state: "failed", stopPhase, sourceIncompatible: true, configurationIncompatible: true, diagnostic:"Projet · Vérifiez la configuration du constructeur.", message: configuration };
       return failed("Le build ne confirme pas le verrou npm validé.");
     }
-    if (run.expectedLockDigest || run.expectedCatalog) {
+    if (run.expectedLockDigest || run.expectedCatalog || run.catalogReview) {
       const unique = (key:string, value?:string) => {
         const found=lines.filter(line=>line.startsWith(key+" "));
         return !!value && found.length===1 && found[0]===key+" "+value;
       };
       if (!verified || !unique("VIGIE_NPM_LOCK",run.expectedLockDigest) ||
+        run.catalogReview && (!run.expectedCatalog || !unique("VIGIE_NPM_REDUCTION",run.catalogReview.digest)) ||
         run.expectedCatalog && (!unique("VIGIE_NPM_MANIFEST",run.expectedCatalog.manifest) ||
           !unique("VIGIE_NPM_NODE",run.expectedCatalog.node)))
         return failed("Le verrou, le manifeste ou la version de Node diffère de la proposition vérifiée.");
@@ -252,6 +254,8 @@ export async function inspectDependencyBuild(scope: PreviewScope, run: PreviewRu
         ?? (scope.vigieProjectId && await projectDatabaseCheck(scope.vigieProjectId, "before", currentId, http));
       const checks = before ? { databaseChecks: [before] } : {};
       if (before && before.status === "blocked") return { ...next, ...checks, state: "failed", stopPhase: "before", message: before.message };
+      if (run.catalogReview && (!checkReview || !await checkReview()))
+        return failed("Bilan, alertes ou prévisualisation modifiés. Publication partielle suspendue.");
       const base = await api("/v13/deployments/"+run.productionId);
       const latest = await api("/v9/projects/"+scope.projectId);
       if (base.id!==run.productionId || base.projectId!==scope.projectId || base.readyState!=="READY" ||
