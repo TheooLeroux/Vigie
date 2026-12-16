@@ -5,7 +5,7 @@ import {createHash} from "node:crypto";
 import {createElement} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import {UpdateTrials} from "../src/components/update-trials";
-import {isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
+import {adonisComparison,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
 
 const buildCommand="pnpm install && pnpm build",startCommand="npx serve dist -s -l $PORT";
 const manifest={build:{builder:"NIXPACKS",buildCommand},deploy:{startCommand}};
@@ -69,4 +69,28 @@ test("La fiche distingue une image de référence réussie d’un lot incomplet"
   assert.match(html,/sources déployées/);
   assert.doesNotMatch(html.split("</section>")[0],/lot de 16/);
   assert.match(html,/lot de 16/);
+});
+
+test("Railpack distingue la variante Adonis et isole les variables fictives",()=>{
+  const deployed=structuredClone(raw);
+  deployed.deploy.startCommand="cd build && node ace migration:run --force && node bin/server.js";
+  const command="NODE_ENV=development pnpm install && pnpm build && cd build && pnpm install --prod";
+  deployed.steps[1].commands[0].cmd=command;
+  const {plan,warm}=isolatedPlans(deployed,{build:{builder:"NIXPACKS",buildCommand:command},deploy:deployed.deploy},"adonis");
+  const other=adonisComparison(plan);
+  assert.deepEqual(other.deploy,deployed.deploy);
+  assert.deepEqual(other.steps[1].commands.slice(1).map(c=>c.cmd),["pnpm install","pnpm build","sh -ec 'cd build && pnpm install --prod'"]);
+  assert.match(other.steps[0].commands.at(-1)!.cmd!,/ignore-scripts/);
+  assert.doesNotMatch(plan.steps[0].commands.at(-1)!.cmd!,/ignore-scripts/);
+  assert.equal(other.steps[1].variables?.NODE_ENV,"development");
+  assert.doesNotMatch(JSON.stringify([plan,warm]),/APP_KEY|DATABASE_URL/);
+  assert.equal(other.steps[1].variables?.DB_HOST,"127.0.0.1");
+});
+
+test("Le diagnostic BuildKit ne publie jamais les journaux applicatifs",()=>{
+  const reason=buildIssue('process "pnpm build" did not complete · private data · E_INVALID_ENV');
+  assert.match(reason,/construction.*Configuration applicative/);
+  assert.doesNotMatch(reason,/private/);
+  assert.equal(buildIssue("private"),"");
+  assert.match(buildIssue('process "sh -ec cd build && pnpm install --prod" did not complete'),/production/);
 });

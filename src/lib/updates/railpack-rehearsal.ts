@@ -58,8 +58,59 @@ export function verifyReceipt(raw:string,input:ImageInput,recipe:RailwayRecipe) 
   return result;
 }
 
-type Docker=(args:string[],timeout?:number,input?:string)=>Promise<string>;
-export async function runFinalImage(image:string,recipe:RailwayRecipe,input:ImageInput,docker:Docker) {
+// BuildKit can include source text, private paths and registry URLs.
+// Return only fixed labels, even for an unrecognized failure.
+export function buildIssue(log:string) {
+  const phase=[
+    [/process "sh -ec cd build && pnpm install --prod|> sh -ec cd build && pnpm install --prod:$/m,"installation de production"],
+    [/process "[^"\n]*pnpm build|> .*pnpm install && pnpm build:/,"commande de construction"],
+    [/process "[^"\n]*pnpm install|> .*pnpm install --frozen-lockfile/,"installation du verrou"],
+    [/process "[^"\n]*node-gyp/,"préparation de node-gyp"],
+    [/test .*\/sys\/class\/net.*did not complete/,"contrôle de la boucle locale"],
+    [/failed to (?:dial|bootstrap)|booting buildkit.*error|failed to initialize|failed to start daemon/i,"lancement du constructeur"],
+    [/failed to (?:resolve|fetch)|load metadata|error getting credentials/,"lecture de l’image de base"],
+    [/exporting to|failed to export/,"export de l’image"]
+  ] as const;
+  const cases=[
+    [/ERR_PNPM_NO_OFFLINE_META|ERR_PNPM_NO_OFFLINE_TARBALL/,"Paquet absent du cache hors ligne."],
+    [/ERR_PNPM_.*LOCKFILE/,"Verrou non accepté par pnpm."],
+    [/ENETUNREACH|EAI_AGAIN|ENOTFOUND|network is unreachable/,"Accès réseau indisponible."],
+    [/ERR_PNPM_UNSUPPORTED_ENGINE/,"Moteur Node incompatible."],
+    [/ERR_PNPM_PEER_DEP_ISSUES/,"Conflit de dépendances."],
+    [/TS\d{4}|typescript errors/i,"Erreur de compilation TypeScript."],
+    [/no space left on device/,"Espace disque insuffisant."],
+    [/is not running/,"Arrêt du processus avant la réponse HTTP."],
+    [/permission denied|operation not permitted|EACCES/i,"Opération refusée dans le conteneur."],
+    [/E_(?:INVALID|MISSING)_ENV|EnvValidationException|Invalid environment variables/i,"Configuration applicative requise."],
+    [/ERR_MODULE_NOT_FOUND|Cannot find (?:package|module)|MODULE_NOT_FOUND/,"Module non résolu."],
+    [/command not found|exit code: 127/,"Commande indisponible."],
+    [/not found|ENOENT|no such file/i,"Fichier ou ressource absent."],
+    [/ERR_PNPM_|ELIFECYCLE/,"Échec d’une étape pnpm."],
+    [/timeout|deadline exceeded/i,"Délai dépassé."],
+    [/cni failed|failed to set up network|failed to setup network|CNI plugin/i,"Initialisation du réseau isolé impossible."],
+    [/exit code: 137|out of memory/i,"Limite mémoire à vérifier."],
+    [/failed to solve/i,"Échec du constructeur BuildKit."],
+  ] as const;
+  const step=phase.find(([test])=>test.test(log))?.[1];
+  return (step?"Étape en échec · "+step+". ":"")+(cases.find(([test])=>test.test(log))?.[1]??"");
+}
+
+// A failed default build remains visible. Compare an explicit alternative
+// on a new graph, with the same source, lock, runtime and startup command.
+export function adonisComparison(plan:ReturnType<typeof isolatedPlans>["plan"]) {
+  const alternative=structuredClone(plan);
+  const install=alternative.steps.find(s=>s.name==="install")!;
+  const build=alternative.steps.find(s=>s.name==="build")!;
+  // Railpack installs from manifests before the source is available.
+  // Leave application hooks to the explicit install in the build command.
+  install.commands.at(-1)!.cmd+=" --ignore-scripts";
+  const env=trialEnvironment("adonis");
+  build.variables={...build.variables,...env,NODE_ENV:"development",HUSKY:"0"};
+  build.commands=[{cmd:offline},{cmd:"pnpm install"},{cmd:"pnpm build"},{cmd:"sh -ec 'cd build && pnpm install --prod'"}];
+  return alternative;
+}
+
+function trialEnvironment(recipe:RailwayRecipe) {
   const fixture=createRequire(import.meta.url)("../../../scripts/railway-rehearsal.cjs");
   const env:Record<string,string>={};
   fixture.configure(env,recipe);
@@ -68,6 +119,12 @@ export async function runFinalImage(image:string,recipe:RailwayRecipe,input:Imag
     fixture.selectDatabase(env,"trial");
     env.NODE_ENV="production";
   }
+  return env;
+}
+
+type Docker=(args:string[],timeout?:number,input?:string)=>Promise<string>;
+export async function runFinalImage(image:string,recipe:RailwayRecipe,input:ImageInput,docker:Docker) {
+  const env=trialEnvironment(recipe);
   const probe=await readFile(join(process.cwd(),"scripts/railpack-probe.cjs"),"utf8");
   async function start(db?:string) {
     const name="vigie-start-"+randomUUID();
@@ -110,16 +167,7 @@ export async function rehearseImages(work:string,source:string,manifest:unknown,
   let reason="";
   const docker:Docker=(args,timeout=60000,input)=>runCommand("docker",args,{timeout,env,input,
     failureDiagnostic: lines=>{
-      // Never return command output, app paths or package names from the build.
-      const log=lines.join("\n");
-      if(/ERR_PNPM_NO_OFFLINE_META|ERR_PNPM_NO_OFFLINE_TARBALL/.test(log)) reason="Paquet absent du cache hors ligne.";
-      else if(/ERR_PNPM_.*LOCKFILE/.test(log)) reason="Verrou non accepté par pnpm.";
-      else if(/ENETUNREACH|EAI_AGAIN|ENOTFOUND/.test(log)) reason="Accès réseau indisponible.";
-      else if(/ERR_PNPM_UNSUPPORTED_ENGINE/.test(log)) reason="Moteur Node incompatible.";
-      else if(/ERR_PNPM_PEER_DEP_ISSUES/.test(log)) reason="Conflit de dépendances.";
-      else if(/TS\d{4}/.test(log)) reason="Erreur de compilation TypeScript.";
-      else if(/no space left on device/.test(log)) reason="Espace disque insuffisant.";
-      else if(/is not running/.test(log)) reason="Arrêt du processus avant la réponse HTTP.";
+      reason=buildIssue(lines.reverse().join("\n"));
       return undefined;
     }});
   const trials:Trial[]=[];
@@ -136,6 +184,8 @@ export async function rehearseImages(work:string,source:string,manifest:unknown,
     await mkdir(config);
     const raw=JSON.parse(await readFile(join(work,"plan","railpack-plan.json"),"utf8"));
     const {plan,warm}=isolatedPlans(raw,manifest,recipe);
+    const tools=raw.steps.find((s:{name:string})=>s.name==="packages:mise")?.assets?.["generated-mise-toml"];
+    const version=/^\s*pnpm = "(\d+\.\d+\.\d+)"$/m.exec(tools)?.[1];
     const planFile=join(work,"isolated.json"), warmFile=join(work,"warm.json");
     await writeFile(planFile,JSON.stringify(plan));
     await writeFile(warmFile,JSON.stringify(warm));
@@ -144,7 +194,7 @@ export async function rehearseImages(work:string,source:string,manifest:unknown,
     await create(true);
     const ready=[];
     for (const [i,input] of variants.entries()) {
-      const scope="Image Railpack · "+(i?"lot de "+input.changes.length+" changements":"sources déployées");
+      const scope="Image Railpack · "+(i?"lot de "+input.changes.length+" changements":"sources déployées")+(version?" · pnpm "+version:"");
       reason="";
       stage="Préparation des dépendances publiques";
       try {
@@ -164,20 +214,34 @@ export async function rehearseImages(work:string,source:string,manifest:unknown,
     await docker(["buildx","rm","--keep-state",builder]);
     created=false;
     await create(false);
-    for(const {input,scope,i} of ready) {
+    for(const {input,scope:original,i} of ready) {
+      let scope=original;
       const image=builder+":"+i, dir=join(work,"image-"+i);
       reason="";
-      stage="Construction de l’image hors réseau";
+      stage="Préparation des sources filtrées";
       try {
         await cp(source,dir,{recursive:true,filter:f=>!/(?:^|[\\/])(?:\.env[^\\/]*|\.npmrc|\.yarnrc.*|\.netrc|\.git|node_modules|\.dockerignore|railpack\.json)$/i.test(f)});
         await writeFile(join(dir,"package.json"),input.manifest);
         await writeFile(join(dir,"pnpm-lock.yaml"),input.lock);
-        await docker([...build,"--load","--tag",image,"-f",planFile,dir],600000);
+        stage="Construction de l’image hors réseau";
+        const compile=(file:string)=>docker([...build,"--load","--tag",image,"-f",file,dir],600000);
+        try { await compile(planFile); }
+        catch(error) {
+          if(recipe!=="adonis") throw error;
+          trials.push(fail(scope));
+          scope=original+" · variante Adonis";
+          reason="";
+          stage="Construction avec paramètres fictifs et scripts différés";
+          const file=join(work,"adonis-"+i+".json");
+          await writeFile(file,JSON.stringify(adonisComparison(plan)));
+          await compile(file);
+        }
+        stage="Lecture de l’empreinte de l’image";
         const id=(await docker(["image","inspect","--format={{.Id}}",image])).trim();
         if(!/^sha256:[a-f0-9]{64}$/.test(id)) throw Error();
         stage="Démarrage et vérification de l’image "+id.slice(7,19);
         const message=await runFinalImage(id,recipe,input,docker);
-        trials.push({scope,status:"passed",message:message+" Manifeste et verrou confirmés. Image locale "+id.slice(7,19)+", sans bascule Railway."});
+        trials.push({scope,status:"passed",message:(scope===original?"":"Variante uniquement, scripts différés et compilation en mode développement avec paramètres fictifs. ")+message+" Manifeste et verrou confirmés. Image locale "+id.slice(7,19)+", sans bascule Railway."});
       } catch { trials.push(fail(scope)); }
       finally { await docker(["image","rm",image]).catch(()=>{}); }
     }
