@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { parse } from "yaml";
 import { valid, validRange, satisfies, gt, major } from "semver";
 import type { CatalogPin } from "./types";
-import { publicLock } from "./isolated-review";
+import { publicLock } from "./public-lock";
 import { npmPeerConflicts, runCommand } from "./process";
 import { stableVersion } from "./versions";
 import type { PackageIdentity } from "./advisories";
