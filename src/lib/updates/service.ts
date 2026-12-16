@@ -29,6 +29,7 @@ import { assessmentHasNoTarget, noAssessmentTargetMessage, failedWordPressInspec
 import type { ProjectObservationDetail } from "../types";
 import { catalogRevision, changedBlockedSource, deferRepeatedAssessment, assessmentInputsChanged } from "./assessment-retry";
 import { reviewKind } from "./review-eligibility";
+import { assessmentSchedule } from "./assessment-schedule";
 
 function eligibleForAssessment(detail: ProjectObservationDetail, targets: UpdateState["targets"]) {
   const hosted = previewTargets(detail.project, detail, { targets }, true, true);
@@ -146,7 +147,9 @@ export async function startFullProjectUpdate(raw: unknown) {
 }
 
 const startSchema = z.object({ projectId: z.string().uuid(), targetIds: z.array(z.string().max(300)).min(1).max(30).optional() });
-export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate, options: { assessment?: boolean; retryAssessment?: boolean; requestId?: string; replacement?: { runId: string; identity: string } } = {}) {
+export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate, options: { assessment?: boolean; retryAssessment?: boolean; scheduledAssessment?: boolean; requestId?: string; replacement?: { runId: string; identity: string } } = {}) {
+  if (options.scheduledAssessment && (!options.assessment || options.requestId || options.retryAssessment || options.replacement))
+    throw new ApiError("Renouvellement réservé aux bilans automatiques.", 409);
   const input = startSchema.parse(raw);
   if (!options.assessment && !updatesEnabled()) throw new ApiError("Le service de mise à jour n’est pas encore activé.", 503);
   await refreshProjectHosting(input.projectId);
@@ -217,14 +220,24 @@ export async function startProjectUpdate(raw: unknown, dispatch = dispatchUpdate
         throw new ApiError("Un autre traitement a remplacé le bilan interrompu.", 409);
     }
     const existing = recorded.find(run => activeUpdateStages.includes(run.stage));
+    if (existing && options.scheduledAssessment) throw new ApiError("Un traitement est déjà en cours.", 409);
     if (existing && options.requestId && existing.requestId !== options.requestId)
       throw new ApiError(existing.purpose ? "Un bilan préalable est en cours." : "Une mise à jour est déjà en cours.", 409);
     if (existing?.purpose === "assessment" && !options.assessment) throw new ApiError("Un bilan préalable est en cours. Attendez sa fin avant de lancer une installation.", 409);
     if (existing) return { run: existing, created: false };
     if (options.assessment && !options.requestId) {
-      const history = recorded.filter(run => run.purpose === "assessment" && run.assessmentOrigin !== "maintenance")
+      const assessments = recorded.filter(run => run.purpose === "assessment")
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-      const today = history.find(run => run.createdAt.slice(0, 10) === now.slice(0, 10));
+      const history = assessments.filter(run => run.assessmentOrigin !== "maintenance");
+      // Recheck under the project lock. Another worker or an operator may
+      // have completed a report since the fleet was read.
+      if (options.scheduledAssessment) {
+        const latest = assessments[0];
+        const decision = assessmentSchedule(latest, Date.parse(now));
+        if (decision === "wait") return { run: latest, created: false };
+        if (decision === "retry") candidate.assessmentRetry = { previousId: latest.id, attempt: (latest.assessmentRetry?.attempt ?? 0) + 1 };
+      }
+      const today = !options.scheduledAssessment && history.find(run => run.createdAt.slice(0, 10) === now.slice(0, 10));
       if (!today && !options.retryAssessment && deferRepeatedAssessment(candidate, history)) {
         // A replay of today's planner must not inflate the number of skipped builds.
         const id = "assessment-deferred:" + project.id + ":" + now.slice(0,10);

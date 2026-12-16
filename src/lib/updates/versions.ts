@@ -1,5 +1,5 @@
 import { compare, intersects, minVersion, prerelease, valid, rcompare, satisfies, validRange } from "semver";
-import { ApiError } from "../api-error";
+import { ApiError, TemporaryReadError, temporaryReadDelay } from "../api-error";
 import type { PeerConflict } from "./process";
 import { mapConcurrent, planningCatalog } from "./planning";
 import { packageIdentity, type PackageIdentity } from "./advisories";
@@ -37,26 +37,22 @@ async function loadMetadata(name: string, transport: typeof fetch, all: boolean)
       if (error instanceof ApiError && !(error instanceof RegistryUnavailable)) throw error;
       if (error instanceof RegistryUnavailable && (attempt === 1 || error.delay > 2000)) throw error;
       if (!attempt) await new Promise(resolve => setTimeout(resolve, error instanceof RegistryUnavailable ? error.delay : 250));
-      if (attempt === 1) throw new ApiError(`La lecture du catalogue de ${name} a échoué après deux tentatives. Aucune version non vérifiée n’a été retenue.`, 502);
+      if (attempt === 1) throw new TemporaryReadError(`La lecture du catalogue de ${name} a échoué après deux tentatives. Aucune version non vérifiée n’a été retenue.`, 502);
     }
   }
   throw new ApiError(`Le catalogue de ${name} est indisponible.`, 502);
 }
-class RegistryUnavailable extends ApiError {
-  constructor(name: string, status: number, readonly delay: number) {
-    super(`Catalogue npm de ${name} temporairement indisponible (HTTP ${status}).`, 503);
-    this.retryAfter = Math.ceil(delay / 1000);
+class RegistryUnavailable extends TemporaryReadError {
+  constructor(name: string, status: number, delay: number) {
+    super(`Catalogue npm de ${name} temporairement indisponible (HTTP ${status}).`, 503, delay);
   }
 }
 async function readMetadata(name: string, transport: typeof fetch, all: boolean) {
   const response = await transport(`https://registry.npmjs.org/${encodeURIComponent(name)}${all ? "" : "/latest"}`, { headers: { Accept: all ? "application/vnd.npm.install-v1+json" : "application/json" }, redirect: "error", signal: AbortSignal.timeout(30_000) });
   if (!response.ok) {
     await response.body?.cancel();
-    if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
-      const header = response.headers.get("Retry-After");
-      const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header || "") - Date.now();
-      throw new RegistryUnavailable(name, response.status, Number.isFinite(delay) ? Math.max(0, delay) : 250);
-    }
+    const delay = temporaryReadDelay(response);
+    if (delay !== undefined) throw new RegistryUnavailable(name, response.status, delay);
     throw new ApiError(`Le catalogue de ${name} est indisponible (HTTP ${response.status}).`, 502);
   }
   if (!response.body) throw new ApiError(`Catalogue npm de ${name} vide.`, 502);

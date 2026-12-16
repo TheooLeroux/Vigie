@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
 import { join } from "node:path";
 import { ApiError } from "../http";
+import { TemporaryReadError, temporaryReadDelay } from "../api-error";
 import { withVercelCredentials } from "../vercel";
 import { withRailwayCredentials } from "../railway";
 import { publicAddress } from "../connectors/wordpress-observer";
@@ -20,6 +21,9 @@ export async function vercelConnectionRequest(connectionId: string, path: string
     const url = new URL(`https://api.vercel.com${path}`);
     url.searchParams.set("teamId", teamId);
     const response = await transport(url, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(input ? { body: JSON.stringify(input) } : {}), redirect: "error", signal: AbortSignal.timeout(30_000) });
+    const delay = temporaryReadDelay(response);
+    if (method === "GET" && delay !== undefined)
+      throw new TemporaryReadError(`Lecture Vercel temporairement indisponible (HTTP ${response.status}).`, 502, delay);
     if (!response.ok) throw new ApiError(`Vercel refuse l’opération (${response.status}). Vérifiez l’accès au projet.`, 502);
     return response.json();
   });
@@ -30,6 +34,9 @@ export function railwayUpdateRequest(target: UpdateTarget, query: string, variab
 export async function railwayConnectionRequest(connectionId: string, query: string, variables: unknown, transport: typeof fetch = fetch) {
   return withRailwayCredentials(connectionId, async token => {
     const response = await transport("https://backboard.railway.com/graphql/v2", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }), redirect: "error", signal: AbortSignal.timeout(30_000) });
+    const delay = temporaryReadDelay(response);
+    if (/^\s*query\b/.test(query) && delay !== undefined)
+      throw new TemporaryReadError(`Lecture Railway temporairement indisponible (HTTP ${response.status}).`, 502, delay);
     if (!response.ok) throw new ApiError(`Railway refuse l’opération (${response.status}). Vérifiez l’accès au service.`, 502);
     const data = await response.json();
     if (data.errors || !data.data) throw new ApiError("Railway n’a pas confirmé l’opération demandée.", 502);

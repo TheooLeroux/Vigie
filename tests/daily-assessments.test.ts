@@ -9,6 +9,11 @@ import { projectHealth } from "../src/lib/project-health";
 import { assessmentResultIsSafe, currentAssessmentResults, assessmentInterval, nodeAssessmentChanges } from "../src/lib/updates/assessment";
 import { securityCheck } from "../src/lib/updates/security";
 import { planDailyAssessments } from "../src/lib/updates/daily-assessments";
+import { assessmentSchedule, interruptedAssessment, renewalAge } from "../src/lib/updates/assessment-schedule";
+import { packageAdvisories } from "../src/lib/updates/advisories";
+import { latestPackageVersion } from "../src/lib/updates/versions";
+import { TemporaryReadError } from "../src/lib/api-error";
+import { githubRequest } from "../src/lib/updates/github";
 import { recordAssessmentAfterUpdate } from "../src/lib/updates/assessment-after-update";
 import { ProjectMaintenanceSummary } from "../src/components/project-health-summary";
 import type { UpdateRun } from "../src/lib/updates/types";
@@ -150,10 +155,100 @@ test("Bilan historique sans cible : le résultat affiche le périmètre à quali
   assert.doesNotMatch(html, /Aucune meilleure version validée/);
 });
 
-test("Workflow quotidien : une exécution journalière réutilise les validations avec la finalité obligatoire assessment", async () => {
+test("Renouvellement sur 24 h glissantes, avant expiration et indépendamment de minuit UTC", () => {
+  const end = Date.parse("2026-12-15T23:59:00Z");
+  const run = { ...fixture().state.assessment!, updatedAt: new Date(end).toISOString() };
+  assert.equal(assessmentSchedule(null), "renew");
+  assert.equal(assessmentSchedule(run, end + 120000), "wait");
+  assert.equal(assessmentSchedule(run, end + renewalAge - 1), "wait");
+  assert.equal(assessmentSchedule(run, end + renewalAge), "renew");
+  assert.equal(assessmentSchedule(run, end + 31 * 3600000), "renew");
+  for (const stage of ["checking", "queued", "attention"] as const)
+    assert.equal(assessmentSchedule({ ...run, stage }, end + 2 * assessmentInterval), "wait");
+});
+
+test("Reprises espacées et bornées, sans assimiler un refus de sécurité ou un accueil HTTP 500 à une panne npm", () => {
+  const run = fixture().state.assessment!;
+  const end = Date.parse(run.updatedAt), minute = 60000;
+  run.stage = "failed";
+  const result = run.results[0];
+  result.stage = "failed";
+  result.message = "Catalogue npm de @eslint/js temporairement indisponible (HTTP 502).";
+  const at = (minutes: number) => assessmentSchedule(run, end + minutes * minute);
+  assert.equal(at(29), "wait");
+  assert.equal(at(30), "retry");
+  run.assessmentRetry = { previousId: "last", attempt: 1 };
+  assert.equal(at(179), "wait");
+  assert.equal(at(180), "retry");
+  run.assessmentRetry.attempt = 2;
+  assert.equal(at(600), "wait");
+  assert.equal(at(1440), "renew");
+  delete run.assessmentRetry;
+  for (const message of ["Accueil HTTP 500", "TS2305", "Sécurité bloquée", "Catalogue npm de x temporairement indisponible (HTTP 403)."]) {
+    result.message = message;
+    assert.equal(at(600), "wait");
+  }
+  result.message = "Erreur réseau";
+  result.retryReadAfterSeconds = 7200;
+  assert.equal(at(119), "wait");
+  assert.equal(at(120), "retry");
+  run.results.push({ ...result, retryReadAfterSeconds: undefined, message: "Tests en échec." });
+  assert.equal(at(600), "wait");
+  run.results.pop();
+  run.results[0].retryReadAfterSeconds = 90000;
+  assert.equal(at(1440), "wait");
+  run.message = interruptedAssessment;
+  run.results = [];
+  assert.equal(at(30), "retry");
+  run.assessmentOrigin = "maintenance";
+  assert.equal(at(60), "wait");
+});
+
+test("Les lectures npm, OSV et GitHub respectent Retry-After sans réessayer les refus d’accès", async () => {
+  for (const read of [
+    (transport: typeof fetch) => latestPackageVersion("x", transport),
+    (transport: typeof fetch) => packageAdvisories([{ name: "x", version: "1.0.0" }], transport),
+    (transport: typeof fetch) => githubRequest("/repos/qa/test", "fake", "GET", undefined, transport),
+  ]) {
+    let count = 0;
+    await assert.rejects(read(async () => {
+      count++;
+      return new Response(null, { status: 429, headers: { "Retry-After": "7200" } });
+    }), error => error instanceof TemporaryReadError && error.delay === 7200000);
+    assert.equal(count, 1);
+    await assert.rejects(read(async () => new Response(null, {status: 403})), error => !(error instanceof TemporaryReadError));
+  }
+  await assert.rejects(githubRequest("/repos/qa/test", "fake", "POST", {}, async () => new Response(null, {status: 502})),
+    error => !(error instanceof TemporaryReadError));
+});
+
+test("Passage horaire : seuls les projets à renouveler sont préparés, y compris si un autre échoue", async () => {
+  const base = fixture().state.assessment!;
+  const projects = ["fresh", "old", "new", "busy", "broken"].map(id => ({ ...healthFixture().project, id }));
+  const seen: string[] = [];
+  const result = await planDailyAssessments({ projects: async () => projects, expire: async () => {},
+    start: async (raw, _dispatch, options) => {
+      const id = (raw as {projectId: string}).projectId;
+      assert.equal(options?.scheduledAssessment, true);
+      assert.equal(options.assessment, true);
+      seen.push(id);
+      if (id === "broken") throw new Error();
+      return { ...base, id, stage: "queued" };
+    } }, undefined, undefined, false, async () => new Map([
+      ["fresh", {runs: [], assessment: base}],
+      ["old", {runs: [], assessment: {...base, updatedAt: new Date(Date.now() - assessmentInterval).toISOString()}}],
+      ["busy", {runs: [], assessment: {...base, stage: "checking"}}],
+    ]), true);
+  assert.deepEqual(seen, ["old", "new", "broken"]);
+  assert.deepEqual(result, {runs: ["old", "new"], failed: 1, deferred: 2, noEligibleTarget: 0});
+});
+
+test("Workflow horaire : les reprises conservent la finalité obligatoire assessment", async () => {
   const daily = YAML.parse(await readFile(".github/workflows/vigie-daily-assessments.yml", "utf8"));
   const update = YAML.parse(await readFile(".github/workflows/vigie-updates.yml", "utf8"));
-  assert.equal(daily.on.schedule[0].cron, "17 3 * * *");
+  assert.equal(daily.on.schedule[0].cron, "17 * * * *");
+  assert.match(daily.jobs.plan.steps.at(-1).env.VIGIE_ASSESSMENT_SCHEDULED, /github.event_name == 'schedule'/);
+  assert.equal(daily.on.workflow_dispatch.inputs.due.default, false);
   assert.equal(daily.on.workflow_dispatch.inputs.project.type, "string");
   assert.equal(daily.on.workflow_dispatch.inputs.fresh.default, false);
   assert.match(daily.jobs.plan.steps.at(-1).env.VIGIE_ASSESSMENT_PROJECT, /inputs\.project/);

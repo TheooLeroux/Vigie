@@ -2,6 +2,10 @@ name: Vigie daily stable version assessments
 on:
   workflow_dispatch:
     inputs:
+      due:
+        description: Appliquer les délais automatiques de renouvellement et de reprise, sans installation
+        type: boolean
+        default: false
       excluded:
         description: Reprendre uniquement les projets avec des services exclus du dernier bilan
         type: boolean
@@ -14,7 +18,7 @@ on:
         description: Identifiants des projets à reprendre, séparés par des espaces
         type: string
   schedule:
-    - cron: '17 3 * * *'
+    - cron: '17 * * * *'
 permissions:
   contents: read
 concurrency:
@@ -49,6 +53,7 @@ jobs:
           VIGIE_UPDATES_REPOSITORIES: ${{ vars.VIGIE_MAINTENANCE_REPOSITORIES }}
           VIGIE_WORDPRESS_CONTROL_URL: https://vigie-azure.vercel.app
           VIGIE_ASSESSMENT_PROJECT: ${{ inputs.project }}
+          VIGIE_ASSESSMENT_SCHEDULED: ${{ (github.event_name == 'schedule' || inputs.due) && '1' || '' }}
           VIGIE_ASSESSMENT_BATCH: ${{ github.event_name == 'workflow_dispatch' && (inputs.fresh || inputs.excluded) && github.run_id || '' }}
           VIGIE_ASSESSMENT_EXCLUDED: ${{ github.event_name == 'workflow_dispatch' && inputs.excluded && '1' || '' }}
   assess:

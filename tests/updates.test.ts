@@ -29,6 +29,7 @@ import { waitForDeployment, checkPublicSite } from "../src/lib/updates/providers
 import { confirmDeployedNode, verifyNodeServices } from "../src/lib/updates/node-deployment";
 import { UpdateProgress } from "../src/components/project-updates";
 import { ApiError } from "../src/lib/http";
+import { TemporaryReadError } from "../src/lib/api-error";
 import type { VercelProject } from "../src/lib/vercel-types";
 import { finishAssessment } from "../src/lib/updates/assessment";
 import { expireInterruptedAssessments } from "../src/lib/updates/daily-assessments";
@@ -133,6 +134,32 @@ test("Relance ciblée : un bilan bloqué peut être repris le même jour sans re
   assert.equal(second.id, (await retry()).id);
   assert.equal(second.purpose, "assessment");
   assert.equal(second.stage, "queued");
+});
+
+test("Planificateur : une reprise après panne de lecture reste liée à son bilan et ne peut pas doubler une file active", async () => {
+  const { project } = await fixture();
+  const input = { projectId: project.id };
+  const start = () => startProjectUpdate(input, noRefresh, {assessment: true, scheduledAssessment: true});
+  await assert.rejects(startProjectUpdate(input, noRefresh, {scheduledAssessment: true}), /réservé/);
+  const run = await start();
+  await executeUpdate(run.id, async () => {
+    throw new TemporaryReadError("Lecture interrompue.", 503, 7200000);
+  }, noRefresh);
+  const failed = (await readUpdateRun(run.id))!;
+  assert.equal(failed.results[0].retryReadAfterSeconds, 7200);
+  const db = await updateStorage();
+  const age = async (hours: number) => {
+    failed.createdAt = failed.updatedAt = new Date(Date.now() - hours * 3600000).toISOString();
+    await db.prepare("UPDATE update_runs SET data=? WHERE id=?").run(JSON.stringify(failed), run.id);
+  };
+  await age(1);
+  assert.equal((await start()).id, run.id);
+  await age(3);
+  const next = await start();
+  assert.deepEqual(next.assessmentRetry, {previousId: run.id, attempt: 1});
+  assert.equal(next.purpose, "assessment");
+  assert.equal(next.stage, "queued");
+  await assert.rejects(start(), /déjà en cours/);
 });
 
 test("Bilan durable : une préparation par jour, historique séparé et aucun contrôle post-installation", async () => {

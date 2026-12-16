@@ -1,4 +1,5 @@
 import { ApiError } from "../http";
+import { TemporaryReadError, temporaryReadDelay } from "../api-error";
 
 export class GitHubAccessError extends ApiError {
   constructor(readonly githubStatus: 401 | 403 | 404, message = `GitHub refuse l’opération (${githubStatus}). Vérifiez les accès au dépôt.`) { super(message, 502); }
@@ -25,6 +26,9 @@ export async function githubRequest(path: string, token: string, method = "GET",
     signal: AbortSignal.timeout(25_000),
   });
   if (!response.ok) {
+    const delay = temporaryReadDelay(response);
+    if (method === "GET" && delay !== undefined)
+      throw new TemporaryReadError(`Lecture GitHub temporairement indisponible (HTTP ${response.status}).`, 502, delay);
     if (method === "GET" && [401, 403, 404].includes(response.status)) throw new GitHubAccessError(response.status as 401 | 403 | 404);
     throw new ApiError(`GitHub refuse l’opération (${response.status}). Vérifiez les accès au dépôt.`, 502);
   }
