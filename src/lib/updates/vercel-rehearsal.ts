@@ -82,7 +82,13 @@ export async function exportControls(all:string[], failed:Trial, run:(changes:st
     const without=(excluded:string[])=>rest.filter(c=>!excluded.includes(c));
     const keep=(excluded:string[])=>compare(without(excluded),label+" · versions conservées de "+excluded.map(name).join(", "));
     if (runner && await keep([runner])) return results;
-    if (adapters.length && await keep(adapters)) return results;
+    if (adapters.length && await keep(adapters)) {
+      if (adapters.length===1 && !tried.has(JSON.stringify(adapters))) {
+        const single=await run(adapters);
+        results.push({...single,scope:"Application seule · "+adapters[0]});
+      }
+      return results;
+    }
     if (runner && adapters.length && await keep([runner,...adapters])) return results;
     if (known.length && known.every(c=>rest.includes(c))) {
       const tooling=extra.filter(c=>["next","eslint-config-next","typescript","vite","eslint"].includes(name(c)));
