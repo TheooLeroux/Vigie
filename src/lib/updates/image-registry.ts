@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { gte, rcompare } from "semver";
 import { ApiError } from "../http";
+import { TemporaryReadError, temporaryReadDelay } from "../api-error";
 import { tailscaleChannel } from "./image-policy";
 
 export type ResolvedImage = { channel: string; reference: string; digest: string; indexDigest: string; version?: string };
@@ -97,15 +98,51 @@ export async function readRailwayPostgresBranch(major: string, transport: typeof
   return result;
 }
 
-async function readPostgresReference(digest: string, transport: typeof fetch) {
+// Retry a single read, including the response body. A new request also
+// renews the timeout and, for blobs, obtains a fresh signed CDN URL.
+async function postgresRead(label:string,request:()=>Promise<Response>) {
+  for(let attempt=0;;attempt++) {
+    try {
+      const response=await request();
+      const delay=temporaryReadDelay(response);
+      if(delay!==undefined) {
+        await response.body?.cancel().catch(()=>{});
+        throw new TemporaryReadError(`PostgreSQL Railway · ${label} · HTTP ${response.status} temporaire.`,502,delay);
+      }
+      const bytes=await bounded(response);
+      return {bytes,response};
+    } catch(error) {
+      const failure=error instanceof TemporaryReadError ? error :
+        error instanceof Error && (["TimeoutError","AbortError"].includes(error.name) ||
+          error instanceof TypeError && ["fetch failed","terminated"].includes(error.message)) ?
+        new TemporaryReadError(`PostgreSQL Railway · ${label} · lecture réseau interrompue.`,502,500) : undefined;
+      if(!failure) throw error;
+      if(attempt || failure.delay>5000) throw failure;
+      await new Promise(resolve=>setTimeout(resolve,failure.delay));
+    }
+  }
+}
+
+async function readPostgresReference(digest:string,transport:typeof fetch) {
+  try {
+    return await verifiedPostgresReference(digest,transport);
+  } catch(error) {
+    if(error instanceof ApiError) throw error;
+    if(error instanceof SyntaxError || error instanceof z.ZodError)
+      throw new ApiError("PostgreSQL Railway · réponse du registre invalide.",502);
+    throw new ApiError("PostgreSQL Railway · lecture de la référence non confirmée.",502);
+  }
+}
+
+async function verifiedPostgresReference(digest: string, transport: typeof fetch) {
   const registry = "https://ghcr.io";
   const tokenUrl = new URL("/token", registry);
   tokenUrl.searchParams.set("service", "ghcr.io");
   tokenUrl.searchParams.set("scope", "repository:" + postgresRepository + ":pull");
-  const authentication = await transport(tokenUrl, { redirect: "error", signal: AbortSignal.timeout(10_000) });
-  const { token } = z.object({ token: z.string().min(1).max(16_000) }).parse(JSON.parse((await bounded(authentication)).toString("utf8")));
+  const authentication = await postgresRead("authentification",()=>transport(tokenUrl, { redirect: "error", signal: AbortSignal.timeout(10_000) }));
+  const { token } = z.object({ token: z.string().min(1).max(16_000) }).parse(JSON.parse(authentication.bytes.toString("utf8")));
 
-  async function read(kind: "manifests" | "blobs", reference: string): Promise<unknown> {
+  async function request(kind: "manifests" | "blobs", reference: string) {
     const signal = AbortSignal.timeout(12_000);
     let response = await transport(new URL(`/v2/${postgresRepository}/${kind}/${reference}`, registry), {
       headers: { Authorization: `Bearer ${token}`, Accept: manifestTypes }, redirect: "manual", signal,
@@ -119,7 +156,11 @@ async function readPostgresReference(digest: string, transport: typeof fetch) {
       await response.body?.cancel();
       response = await transport(cdn, { redirect: "error", signal });
     }
-    const bytes = await bounded(response);
+    return response;
+  }
+
+  async function read(kind: "manifests" | "blobs", reference: string): Promise<unknown> {
+    const {bytes,response}=await postgresRead(kind==="manifests"?"manifeste":"configuration",()=>request(kind,reference));
     const expected = kind === "manifests" && /^\d{2}$/.test(reference) ? response.headers.get("docker-content-digest") : reference;
     if ("sha256:" + createHash("sha256").update(bytes).digest("hex") !== expected) {
       throw new ApiError("L’empreinte de l’image PostgreSQL Railway ne correspond pas.", 502);

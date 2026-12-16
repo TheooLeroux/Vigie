@@ -53,3 +53,41 @@ test("Le bloc Railway publie un seul avis par référence et masque le résultat
   assert.doesNotMatch(render({ ...report, advisories: reading({ digest: "other", items: [item] }) }), /CVE-2026-1234|Aucun avis PostgreSQL applicable trouvé/);
   assert.equal(projectRealtimeSql.split(railwayPostgresMonitorKey).length, 2);
 });
+
+test("Le registre Railway reprend la seule lecture interrompue sans exposer de diagnostic privé",async()=>{
+  const config=JSON.stringify({os:"linux",architecture:"amd64",config:{Env:["PG_VERSION=18.7-1"]}});
+  const manifest=JSON.stringify({config:{digest:digestOf(config)}});
+  let auth=0,manifests=0,blobs=0;
+  const result=await readRailwayPostgresImage(digestOf(manifest),async input=>{
+    const url=new URL(String(input));
+    if(url.pathname==="/token") { auth++; return Response.json({token:"secret"}); }
+    if(url.pathname.includes("/manifests/")) {
+      if(!manifests++) return new Response("private",{status:503,headers:{"Retry-After":"0"}});
+      return new Response(manifest);
+    }
+    if(!blobs++) throw new DOMException("private","TimeoutError");
+    return new Response(config);
+  });
+  assert.equal(result.version,"18.7");
+  assert.deepEqual([auth,manifests,blobs],[1,2,2]);
+});
+
+test("Le registre Railway distingue quota, interruption persistante et contenu invalide",async()=>{
+  let calls=0;
+  const digest=digestOf("config");
+  await assert.rejects(readRailwayPostgresImage(digest,async()=>{
+    calls++;
+    return new Response("private",{status:429,headers:{"Retry-After":"70"}});
+  }),{message:"PostgreSQL Railway · authentification · HTTP 429 temporaire.",delay:70000});
+  assert.equal(calls,1);
+  await assert.rejects(readRailwayPostgresImage(digest,async()=>{
+    calls++;
+    throw new TypeError("fetch failed");
+  }),{message:"PostgreSQL Railway · authentification · lecture réseau interrompue."});
+  assert.equal(calls,3);
+  await assert.rejects(readRailwayPostgresImage(digest,async()=>{
+    calls++;
+    return new Response("private");
+  }),{message:"PostgreSQL Railway · réponse du registre invalide."});
+  assert.equal(calls,4);
+});
