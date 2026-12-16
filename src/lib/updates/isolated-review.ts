@@ -10,7 +10,7 @@ import { PeerResolutionError, runCommand } from "./process";
 import { readRailwayInstance } from "./providers";
 import { inspectHost, prepareRailpack } from "./trial-host";
 import { repairReasons } from "./project-repair";
-import { alignedNpm, checkedBuild, rehearsalPlan, type Rehearsal } from "./vercel-rehearsal";
+import { alignedNpm, checkedBuild, exportControls, rehearsalPlan, type Rehearsal } from "./vercel-rehearsal";
 import { prepareFonts } from "./trial-fonts";
 import { additionalEdits, correctionDiagnostic, explainUnmatched, planCorrection, type CorrectionTrial } from "./source-correction";
 import type { UpdateResult, UpdateTarget } from "./types";
@@ -40,7 +40,10 @@ const lintIssue = z.object({
 const checks = z.array(z.object({kind:z.enum(["nextPage","reactPage","schemaCheck","listCheck"]),
   status:z.enum(["passed","failed","unknown"])})).max(4);
 const fingerprint=z.string().regex(/^[a-f0-9]{64}$/).optional();
-const report = z.object({ codes:z.array(z.string().regex(/^TS\d{4,5}$/)).max(8).optional(),
+const report = z.object({
+  missingExports:z.array(z.number().int().nonnegative()).max(4).optional(),
+  nested:z.array(z.enum(["ci","install","i","exec","pack"])).max(5).optional(),
+  codes:z.array(z.string().regex(/^TS\d{4,5}$/)).max(8).optional(),
   adjusted:z.array(z.enum(["TS5096","TS6059"])).max(2).optional(),manifestHash:fingerprint,lockHash:fingerprint,checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
   lint:z.array(lintIssue).max(24).optional(), missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
   reason: z.enum(["empty","missing","registry","cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
@@ -55,19 +58,24 @@ const reasons = { empty:"aucun fichier JavaScript produit par le compilateur",mi
 const labels = { "offline-ci":"installation npm depuis le cache",emit:"génération JavaScript par TypeScript",workspace:"compilation d’une dépendance du workspace",eslint:"contrôle ESLint des noms inutilisés", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
   build:"compilation", "build:vercel":"build:vercel", "vercel-build":"vercel-build", typecheck:"types", "type-check":"types" };
 
-export function trialReport(scope: string, raw: string, expected: string, engine?: unknown): Trial {
+export function trialReport(scope: string, raw: string, expected: string, engine?: unknown, upgrades:string[]=[]): Trial {
   const r = report.parse(JSON.parse(raw));
   if (!satisfies(r.node, expected)) throw new Error("Runtime inattendu");
+  const missingExports=r.reason==="typescript" && r.codes?.includes("TS2305")
+    ? [...new Set(r.missingExports?.map(i=>upgrades[i]).filter(Boolean))] : [];
   const done = r.passed.map(s => labels[s]).join(", ");
   const prefix = "Node " + r.node + (done ? " · Contrôles réussis · " + done + ". " : ". ") +
+    (r.nested?.length ? "Cache hors ligne imposé pour "+r.nested.map(n=>"npm "+n).join(", ")+". " : "") +
     (r.missingTests ? "Aucun test détecté. " : "") +
     (r.adjusted?.includes("TS5096") ? "TS5096 · réécriture des extensions des imports relatifs à la génération. " : "") +
     (r.adjusted?.includes("TS6059") ? "TS6059 · génération depuis la racine du workspace. " : "");
   if (engine !== undefined && (typeof engine!=="string" || !satisfies(r.node,engine)))
     return {scope,status:"blocked",message:prefix+"Moteur Node en dehors de la contrainte du manifeste."};
   if (r.step || r.reason) return { scope, status: r.reason === "typescript" || r.reason === "exit" ? "blocked" : "incomplete",
+    ...(missingExports.length ? {missingExports} : {}),
     message: prefix + labels[r.step || "setup"] + " · " + reasons[r.reason || "exit"] +
-      (r.reason==="typescript" && r.codes?.length ? " ("+r.codes.join(", ")+")" : "") + "." };
+      (r.reason==="typescript" && r.codes?.length ? " ("+r.codes.join(", ")+")" : "") + "." +
+      (missingExports.length ? " Export manquant dans "+missingExports.join(", ")+"." : "") };
   if (r.missingTests) return {scope,status:"incomplete",message:prefix+"Vérification fonctionnelle à prévoir."};
   const tested = r.passed.some(s => ["test","build","build:vercel","vercel-build","emit"].includes(s));
   return { scope, status: tested ? "passed" : "incomplete", message: prefix + (tested
@@ -362,7 +370,8 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         const aligned=rehearsal?.mode==="aligned" && manifest && artifacts && exact && active
           ? alignedNpm(manifest,artifacts,exact,active) : undefined;
         if (rehearsal?.mode==="aligned" && !aligned) return unavailable("Alignement du moteur incompatible avec le verrou de la copie.");
-        const attemptProfile={...profile,rehearsal,standalone,node:aligned ? active! : node};
+        const upgrades=standalone && custom ? chosen.map(change=>change.split(" · ")[0]) : undefined;
+        const attemptProfile={...profile,rehearsal,standalone,upgrades,node:aligned ? active! : node};
         const {tag,image}=await imageFor(attemptProfile);
         const args = offlineArguments(source,prepared,attemptProfile).map(a=>a===tag ? image : a);
         if (cache) args.splice(1,0,...mount(cache,"/npm-cache"));
@@ -417,7 +426,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
           return JSON.stringify(report.parse(JSON.parse(output)));
         },
           raw=>{
-            const result=trialReport(scope,raw,attemptProfile.node,aligned?.node || engine || undefined);
+            const result=trialReport(scope,raw,attemptProfile.node,aligned?.node || engine || undefined,upgrades);
             if (!rehearsal) runtime=JSON.parse(raw).node;
             return requireBuild ? checkedBuild(result,raw,ordinary?(independentEmit?"emit":"build"):git?"vercel-build":custom?"build:vercel":"build",
               preparedManifest,resolved,git) : result;
@@ -488,6 +497,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
                 const control=await attempt(withoutCompiler,undefined,production,false,true);
                 trials.push({...control,scope:control.scope+" · TypeScript conservé"});
               }
+              trials.push(...await exportControls(all,candidate,group=>attempt(group,undefined,production,false,true)));
             }
           }
         }
