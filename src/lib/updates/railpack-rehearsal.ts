@@ -1,0 +1,190 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile, cp } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { z } from "zod";
+import type { Trial } from "./isolated-review";
+import { runCommand } from "./process";
+import { trialDatabase, type RailwayRecipe } from "./railway-rehearsal";
+import { railpackFrontend } from "./railpack-caddy";
+import { comparePlan, railwayRecipe } from "./trial-host";
+import { publicLock } from "./public-lock";
+import { exactLock } from "./trial-decision";
+
+export type ImageInput={manifest:string;lock:string;changes:string[]};
+const buildkit="moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c";
+// Only loopback is configured for BuildKit RUN steps. Registry access by
+// the daemon (image metadata) does not give the build processes a route.
+const isolatedBuilder=`FROM ${buildkit}
+RUN mkdir -p /opt/cni/bin && ln -s /usr/bin/buildkit-cni-loopback /opt/cni/bin/loopback && printf '%s' '{"cniVersion":"1.0.0","name":"isolated","type":"loopback"}' > /etc/buildkit/cni.json`;
+const offline="sh -ec 'test \"$(ls /sys/class/net)\" = lo'";
+const graph=z.looseObject({ steps:z.array(z.looseObject({
+  name:z.string(), commands:z.array(z.looseObject({cmd:z.string().optional(),src:z.string().optional()})),
+  caches:z.array(z.string()).optional(),variables:z.record(z.string(),z.string()).optional()
+})) });
+
+// Only accept the generated pnpm plan from prepareRailpack. Never execute
+// repository-provided Railpack configuration, Dockerfiles or hooks online.
+export function isolatedPlans(raw:unknown,manifest:unknown,recipe:RailwayRecipe) {
+  if(railwayRecipe(manifest,[comparePlan(raw,manifest)])!==recipe) throw Error();
+  const plan=graph.parse(raw);
+  const install=plan.steps.find(s=>s.name==="install"), build=plan.steps.find(s=>s.name==="build");
+  if(!build || !install || !install.caches?.includes("pnpm-install") ||
+    install.commands.flatMap(c=>c.src?[c.src]:[]).join()!=="package.json,pnpm-lock.yaml" ||
+    install.commands.flatMap(c=>c.cmd?[c.cmd]:[]).join()!=="mkdir -p /app/node_modules/.cache,pnpm add -g node-gyp,pnpm install --frozen-lockfile --prefer-offline")
+    throw Error();
+  // Resolve the global tool before copying package.json so it can be
+  // reused offline even though the warmup never sees application scripts.
+  const commands=install.commands;
+  const last=commands.at(-1)!;
+  install.commands=[...commands.filter(c=>!c.src && c!==last),...commands.filter(c=>c.src),last];
+  const warm=structuredClone(plan);
+  warm.steps.find(s=>s.name==="install")!.commands.at(-1)!.cmd+=" --ignore-scripts";
+  warm.steps.find(s=>s.name==="build")!.commands=[{cmd:"true"}];
+  install.commands.splice(-1,0,{cmd:offline});
+  last.cmd+=" --offline";
+  build.commands.unshift({cmd:offline});
+  build.caches=[...new Set([...(build.caches??[]),"pnpm-install"])];
+  build.variables={...build.variables,npm_config_offline:"true"};
+  return {warm,plan};
+}
+
+const hash=(raw:string)=>createHash("sha256").update(raw).digest("hex");
+const receipt=z.object({node:z.string().regex(/^\d+\.\d+\.\d+$/),manifest:z.string(),lock:z.string(),assets:z.number().int().min(0).max(64)});
+export function verifyReceipt(raw:string,input:ImageInput,recipe:RailwayRecipe) {
+  const result=receipt.parse(JSON.parse(raw));
+  if(result.manifest!==hash(input.manifest) || result.lock!==hash(input.lock) || (recipe==="static" && !result.assets))
+    throw Error();
+  return result;
+}
+
+type Docker=(args:string[],timeout?:number,input?:string)=>Promise<string>;
+export async function runFinalImage(image:string,recipe:RailwayRecipe,input:ImageInput,docker:Docker) {
+  const fixture=createRequire(import.meta.url)("../../../scripts/railway-rehearsal.cjs");
+  const env:Record<string,string>={};
+  fixture.configure(env,recipe);
+  delete env.PATH;
+  if(recipe==="adonis") {
+    fixture.selectDatabase(env,"trial");
+    env.NODE_ENV="production";
+  }
+  const probe=await readFile(join(process.cwd(),"scripts/railpack-probe.cjs"),"utf8");
+  async function start(db?:string) {
+    const name="vigie-start-"+randomUUID();
+    const args=["run","--detach","--name",name,"--network="+(db?"container:"+db:"none"),"--read-only",
+      "--cap-drop=ALL","--security-opt=no-new-privileges","--memory=1g","--cpus=2","--pids-limit=192",
+      "--tmpfs","/tmp:rw,noexec,nosuid,size=192m","-e","npm_config_cache=/tmp/npm",
+      ...Object.entries(env).flatMap(([k,v])=>["-e",k+"="+v]),image];
+    try {
+      await docker(args);
+      const raw=await docker(["exec",name,"node","-e",probe,recipe],45000);
+      return verifyReceipt(raw,input,recipe);
+    } finally { await docker(["rm","--force",name]); }
+  }
+  if(recipe==="static") {
+    const {node,assets}=await start();
+    return "Node "+node+" · HTTP 200, page et "+assets+" fichier(s) JS/CSS identiques à la compilation.";
+  }
+  return trialDatabase(async db=>{
+    const ledger=async()=>{
+      const rows=(await docker(["exec",db,"psql","-XqAtw","-h","127.0.0.1","-U","trial","-d","trial",
+        "-c","SELECT to_jsonb(m)::text FROM public.adonis_schema m ORDER BY 1"])).trim();
+      if(!rows) throw Error();
+      return {count:rows.split("\n").length,digest:hash(rows)};
+    };
+    const first=await start(db), before=await ledger();
+    const second=await start(db), after=await ledger();
+    if(first.node!==second.node || before.digest!==after.digest) throw Error();
+    return "Node "+first.node+" · deux démarrages HTTP 200, "+after.count+" migration(s) enregistrée(s), registre inchangé sur PostgreSQL 17 temporaire.";
+  });
+}
+
+// Use one disposable BuildKit store per service. The online worker never
+// receives application code. Only its caches survive the change of worker.
+export async function rehearseImages(work:string,source:string,manifest:unknown,recipe:RailwayRecipe,variants:ImageInput[]):Promise<Trial[]> {
+  const builder="vigie-rp-"+randomUUID(),worker="localhost/"+builder+":local";
+  const config=join(work,"docker");
+  const env:NodeJS.ProcessEnv={PATH:process.env.PATH,HOME:work,DOCKER_CONFIG:config,BUILDX_GIT_INFO:"false",NODE_ENV:"production"};
+  if(process.platform==="win32") Object.assign(env,{ProgramData:process.env.ProgramData,ProgramFiles:process.env.ProgramFiles,
+    ProgramW6432:process.env.ProgramW6432,SystemRoot:process.env.SystemRoot,USERPROFILE:work,TEMP:work,TMP:work});
+  let reason="";
+  const docker:Docker=(args,timeout=60000,input)=>runCommand("docker",args,{timeout,env,input,
+    failureDiagnostic: lines=>{
+      // Never return command output, app paths or package names from the build.
+      const log=lines.join("\n");
+      if(/ERR_PNPM_NO_OFFLINE_META|ERR_PNPM_NO_OFFLINE_TARBALL/.test(log)) reason="Paquet absent du cache hors ligne.";
+      else if(/ERR_PNPM_.*LOCKFILE/.test(log)) reason="Verrou non accepté par pnpm.";
+      else if(/ENETUNREACH|EAI_AGAIN|ENOTFOUND/.test(log)) reason="Accès réseau indisponible.";
+      else if(/ERR_PNPM_UNSUPPORTED_ENGINE/.test(log)) reason="Moteur Node incompatible.";
+      else if(/ERR_PNPM_PEER_DEP_ISSUES/.test(log)) reason="Conflit de dépendances.";
+      else if(/TS\d{4}/.test(log)) reason="Erreur de compilation TypeScript.";
+      else if(/no space left on device/.test(log)) reason="Espace disque insuffisant.";
+      else if(/is not running/.test(log)) reason="Arrêt du processus avant la réponse HTTP.";
+      return undefined;
+    }});
+  const trials:Trial[]=[];
+  let stage="Préparation du plan",created=false;
+  const fail=(scope:string)=>({scope,status:"incomplete" as const,message:stage+" à confirmer. "+(reason?reason+" ":"")+"Aucune publication."});
+  async function create(online:boolean) {
+    await docker(["buildx","create","--name",builder,"--driver","docker-container","--driver-opt","image="+(online?buildkit:worker),
+      "--buildkitd-flags=--oci-worker-net="+(online?"auto":"cni")]);
+    created=true;
+  }
+  const build=["buildx","build","--builder",builder,"--platform=linux/amd64","--progress=plain",
+    "--build-arg","BUILDKIT_SYNTAX="+railpackFrontend,"--build-arg","cache-key="+builder];
+  try {
+    await mkdir(config);
+    const raw=JSON.parse(await readFile(join(work,"plan","railpack-plan.json"),"utf8"));
+    const {plan,warm}=isolatedPlans(raw,manifest,recipe);
+    const planFile=join(work,"isolated.json"), warmFile=join(work,"warm.json");
+    await writeFile(planFile,JSON.stringify(plan));
+    await writeFile(warmFile,JSON.stringify(warm));
+    stage="Préparation du constructeur isolé";
+    await docker(["build","-t",worker,"-"],180000,isolatedBuilder+"\n");
+    await create(true);
+    const ready=[];
+    for (const [i,input] of variants.entries()) {
+      const scope="Image Railpack · "+(i?"lot de "+input.changes.length+" changements":"sources déployées");
+      reason="";
+      stage="Préparation des dépendances publiques";
+      try {
+        if(!publicLock(input.lock) || !exactLock(input.lock,input.changes)) throw Error();
+        const dir=join(work,"registry-"+i);
+        await mkdir(dir);
+        const {dependencies,devDependencies,optionalDependencies}=JSON.parse(input.manifest);
+        await writeFile(join(dir,"package.json"),JSON.stringify({name:"trial",dependencies,devDependencies,optionalDependencies}));
+        await writeFile(join(dir,"pnpm-lock.yaml"),input.lock);
+        await docker([...build,"--output=type=cacheonly","-f",warmFile,dir],480000);
+        ready.push({input,scope,i});
+      } catch { trials.push(fail(scope)); }
+    }
+    if(!ready.length) return trials;
+    reason="";
+    stage="Isolation du constructeur";
+    await docker(["buildx","rm","--keep-state",builder]);
+    created=false;
+    await create(false);
+    for(const {input,scope,i} of ready) {
+      const image=builder+":"+i, dir=join(work,"image-"+i);
+      reason="";
+      stage="Construction de l’image hors réseau";
+      try {
+        await cp(source,dir,{recursive:true,filter:f=>!/(?:^|[\\/])(?:\.env[^\\/]*|\.npmrc|\.yarnrc.*|\.netrc|\.git|node_modules|\.dockerignore|railpack\.json)$/i.test(f)});
+        await writeFile(join(dir,"package.json"),input.manifest);
+        await writeFile(join(dir,"pnpm-lock.yaml"),input.lock);
+        await docker([...build,"--load","--tag",image,"-f",planFile,dir],600000);
+        const id=(await docker(["image","inspect","--format={{.Id}}",image])).trim();
+        if(!/^sha256:[a-f0-9]{64}$/.test(id)) throw Error();
+        stage="Démarrage et vérification de l’image "+id.slice(7,19);
+        const message=await runFinalImage(id,recipe,input,docker);
+        trials.push({scope,status:"passed",message:message+" Manifeste et verrou confirmés. Image locale "+id.slice(7,19)+", sans bascule Railway."});
+      } catch { trials.push(fail(scope)); }
+      finally { await docker(["image","rm",image]).catch(()=>{}); }
+    }
+  } catch { trials.push(fail("Image Railpack")); }
+  finally {
+    if(created) await docker(["buildx","rm",builder]).catch(()=>{trials.push({...fail("Image Railpack"),message:"Nettoyage du constructeur à confirmer."});});
+    await docker(["image","rm",worker]).catch(()=>{});
+  }
+  return trials;
+}

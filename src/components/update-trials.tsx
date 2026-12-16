@@ -6,11 +6,16 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
   const count=decision?.selected.length ?? 0;
   const pending=trials?.filter(t=>t.status!=="passed" && !t.scope.startsWith("Candidat ·")) ?? [];
   const railway=trials?.filter(t=>t.railway && t.status==="passed").at(-1);
+  const images=trials?.filter(t=>t.scope.startsWith("Image Railpack") && t.status==="passed");
   const simulations=trials?.filter(t=>t.simulation && t.status==="passed");
   return <div className="update-trials">
     {railway && <section>
       <strong>Railway · démarrage vérifié sur copie</strong>
       <p>{railway.scope} — {railway.message}</p>
+    </section>}
+    {!!images?.length && <section>
+      <strong>Railpack · images démarrées en isolation</strong>
+      <ul>{images.map(t=><li key={t.scope}>{t.scope} — {t.message}</li>)}</ul>
     </section>}
     {!!simulations?.length && <section>
       <strong>Vercel · essais réussis sur copie</strong>

@@ -64,7 +64,7 @@ export function comparePlan(raw:unknown,manifest:unknown):Trial {
     const missing=[!matches && "construction",!start && "démarrage"].filter(Boolean).join(" et ");
     return {scope,status:"blocked",message:"Différence entre le plan Railpack et Nixpacks pour la commande de "+missing+"."};
   }
-  return {scope,status:"passed",message:"Plan généré avec les commandes de construction et de démarrage attendues. Image finale non exécutée."};
+  return {scope,status:"passed",message:"Plan généré avec les commandes de construction et de démarrage attendues. Le démarrage de l’image fait l’objet d’un contrôle distinct."};
 }
 export async function prepareRailpack(work:string, manifest:unknown, pkg:string, lock:string):Promise<Trial[]> {
   const trials:Trial[]=[];

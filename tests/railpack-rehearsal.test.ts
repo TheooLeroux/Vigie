@@ -1,0 +1,72 @@
+import "./auth-fixture";
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {createElement} from "react";
+import {renderToStaticMarkup} from "react-dom/server";
+import {UpdateTrials} from "../src/components/update-trials";
+import {isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
+
+const buildCommand="pnpm install && pnpm build",startCommand="npx serve dist -s -l $PORT";
+const manifest={build:{builder:"NIXPACKS",buildCommand},deploy:{startCommand}};
+const raw={steps:[{name:"install",caches:["pnpm-install"],commands:[
+  {cmd:"mkdir -p /app/node_modules/.cache"},{src:"package.json"},{src:"pnpm-lock.yaml"},
+  {cmd:"pnpm add -g node-gyp"},{cmd:"pnpm install --frozen-lockfile --prefer-offline"}
+]},{name:"build",commands:[{cmd:buildCommand}]}],deploy:{startCommand}};
+
+test("Railpack prépare les paquets sans script et conserve les commandes du déploiement hors réseau",()=>{
+  const {warm,plan}=isolatedPlans(raw,manifest,"static");
+  assert.deepEqual(warm.steps[1].commands,[{cmd:"true"}]);
+  assert.match(warm.steps[0].commands.at(-1)!.cmd!,/--ignore-scripts/);
+  const install=plan.steps[0].commands;
+  assert.equal(install[1].cmd,"pnpm add -g node-gyp");
+  assert.match(install.at(-1)!.cmd!,/--offline$/);
+  for(const step of plan.steps) assert.ok(step.commands.some(c=>c.cmd?.includes("/sys/class/net")));
+  assert.deepEqual(plan.steps[1].commands.at(-1),{cmd:buildCommand});
+  assert.deepEqual(plan.deploy,raw.deploy);
+  assert.throws(()=>isolatedPlans(raw,manifest,"adonis"));
+  assert.throws(()=>isolatedPlans({...raw,deploy:{startCommand:"node another.js"}},manifest,"static"));
+  for(const i of [0,1]) {
+    const changed=structuredClone(raw);
+    changed.steps[i].commands.push({cmd:"node extra.js"});
+    assert.throws(()=>isolatedPlans(changed,manifest,"static"));
+  }
+});
+
+const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
+const input={manifest:"pkg",lock:"lock",changes:[]};
+const proof={node:"24.23.0",manifest:digest(input.manifest),lock:digest(input.lock),assets:2};
+
+test("Une page sans ressources ou une image construite avec un autre verrou ne valide pas le lot",()=>{
+  for(const diff of [{assets:0},{manifest:digest("wrong")},{lock:digest("wrong")},{node:"log"}])
+    assert.throws(()=>verifyReceipt(JSON.stringify({...proof,...diff}),input,"static"));
+});
+
+test("Le serveur Railpack utilise sa commande par défaut, sans montage, port ni réseau et est détruit sur erreur",async()=>{
+  for (const fail of [true,false]) {
+    const calls:string[][]=[];
+    const result=runFinalImage("image","static",input,async args=>{
+      calls.push(args);
+      if(fail && args[0]==="exec") throw Error("offline");
+      return JSON.stringify(proof);
+    });
+    if(fail) await assert.rejects(result);
+    else assert.match(await result,/2 fichiers/);
+    const start=calls[0];
+    assert.equal(start.at(-1),"image");
+    assert.ok(start.includes("--read-only") && start.includes("--network=none"));
+    assert.ok(!start.some(a=>/^(?:--mount|--volume|--entrypoint|--publish|-p$|-v$)/.test(a)));
+    assert.deepEqual(calls.at(-1),["rm","--force",start[start.indexOf("--name")+1]]);
+  }
+});
+
+test("La fiche distingue une image de référence réussie d’un lot incomplet",()=>{
+  const html=renderToStaticMarkup(createElement(UpdateTrials,{review:{kind:"catalog",blocker:"Nixpacks",offers:[],trials:[
+    {scope:"Image Railpack · sources déployées",status:"passed",message:"Démarrage vérifié"},
+    {scope:"Image Railpack · lot de 16 changements",status:"incomplete",message:"Échec"}
+  ]}}));
+  assert.match(html,/images démarrées en isolation/);
+  assert.match(html,/sources déployées/);
+  assert.doesNotMatch(html.split("</section>")[0],/lot de 16/);
+  assert.match(html,/lot de 16/);
+});
