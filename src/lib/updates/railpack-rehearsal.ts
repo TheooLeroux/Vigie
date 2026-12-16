@@ -215,6 +215,8 @@ export function nodeBuilder(plan:ReturnType<typeof isolatedPlans>["plan"]) {
   // This layer is independent of the manifest. BuildKit must reuse it
   // offline, just like the normal plan's node-gyp installation.
   install.commands=[
+    // The deploy step also copies this directory from the build image.
+    {cmd:"mkdir -p /root/.cache"},
     {cmd:"npm install --global pnpm@"+pnpm+" --ignore-scripts --no-audit --no-fund"},
     ...install.commands.filter(c=>c.src || c.cmd===offline),
     {cmd:"pnpm install --frozen-lockfile --ignore-scripts --prod=false"+
