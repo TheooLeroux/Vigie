@@ -8,12 +8,13 @@ export type RailwayRecipe="static"|"adonis";
 const bootstrap=`set -eu
 export PGDATA=/tmp/cluster PGHOST=/tmp
 initdb --auth-local=trust --auth-host=reject --no-locale -E UTF8 >/dev/null
-echo 'host trial trial 127.0.0.1/32 trust' > /tmp/allow
+echo 'host trial,trial_checks trial 127.0.0.1/32 trust' > /tmp/allow
 cat "$PGDATA/pg_hba.conf" >> /tmp/allow
 cp /tmp/allow "$PGDATA/pg_hba.conf"
 pg_ctl -l /tmp/start.log -o "-c listen_addresses='' -k /tmp" start >/dev/null
 createuser --no-superuser --no-createrole --no-createdb trial
 createdb -O trial trial
+createdb -O trial trial_checks
 pg_ctl -m fast stop >/dev/null
 exec postgres -k /tmp -c listen_addresses=127.0.0.1`;
 
@@ -43,9 +44,10 @@ export async function withTrialPostgres(args:string[], execute=runCommand) {
 
 export function checkedRailway(trial:Trial,raw:string,recipe:RailwayRecipe):Trial {
   const {passed,http,migrations}=JSON.parse(raw);
-  if (trial.status!=="passed") return trial;
+  if (trial.status!=="passed" && !passed.includes("http")) return trial;
   if (recipe==="adonis" && !(Number.isInteger(migrations) && migrations>0))
-    return {...trial,status:"incomplete",message:"Commande exécutée, mais aucune migration confirmée dans la base de test."};
+    return {...trial,status:trial.status==="blocked"?"blocked":"incomplete",
+      message:trial.message+" Aucune migration confirmée dans la base de démarrage."};
   const required=recipe==="static" ? ["build","http"] : ["build","production-deps","migration","http"];
   if (!required.every(step=>passed.includes(step)) || (recipe==="static" ? http!==200 :
       !Number.isInteger(http) || http<200 || http>=500))

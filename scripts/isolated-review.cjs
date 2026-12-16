@@ -231,7 +231,8 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     const child = spawn(program, args, { cwd: dir, env, encoding: "utf8", timeout: 150000, maxBuffer: 4000000 });
     if (child.error || child.status !== 0) {
       const out = String(child.stderr || "") + "\n" + String(child.stdout || "");
-      const hosted=hostedFailure(out);
+      const hosted=railway && ["test","test-db","migration"].includes(step)
+        ? railway.testReason(out) || hostedFailure(out) : hostedFailure(out);
       const reason = child.error?.code === "ETIMEDOUT" ? "timeout" :
         hosted ? hosted :
         /next\/font|fonts\.googleapis\.com|Failed to fetch .{0,80} from Google Fonts/i.test(out) ? "fonts" :
@@ -375,7 +376,20 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         if (!Object.hasOwn(scripts, step)) continue;
         if (step === "test" && /no test specified/i.test(scripts[step])) continue;
         if (step==="vercel-build" && profile.git && rehearsal && env.npm_config_cache) calls=offlineTools(env,root);
-        if (railway && step==="build" && profile.railway==="adonis") env.NODE_ENV="development";
+        if (profile.railway==="adonis" && step==="test") {
+          try {
+            invoke("test-db","node",["ace","migration:run","--force"]);
+            passed.push("test-db");
+          } catch (error) {
+            // Preserve a setup failure even when the compiled service can start.
+            testFailure=error;
+            continue;
+          }
+        }
+        if (profile.railway==="adonis" && step==="build") {
+          railway.selectDatabase(env,"trial");
+          env.NODE_ENV="development";
+        }
         try { invoke(step, railway && step==="build" ? "pnpm" : "npm", ["run", step]); }
         catch(error) {
           // A correction is a diagnostic only. Keep the missing suite visible,
@@ -403,7 +417,7 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
       }
       if (railway && passed.includes("build")) {
         http=railway.start(profile.railway,cwd,env,invoke,passed);
-        if (testFailure) throw testFailure;
+        // Return the independent startup proof and the test failure together.
       }
       if (missingBuild) {
         const compiler=[cwd,root].map(dir=>join(dir,"node_modules/typescript/bin/tsc")).find(file=>existsSync(file));
@@ -454,7 +468,8 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     }
     const fingerprints=profile.requireBuild ? {manifestHash:digest(join(cwd,"package.json")),
       lockHash:digest(join(root,profile.pnpm?"pnpm-lock.yaml":"package-lock.json"))} : {};
-    return { passed, ...(http && {http}), ...nested(), ...(adjusted.length && {adjusted}), ...fingerprints, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
+    return { passed, ...(http && {http}), ...(testFailure && {testFailed:true,step:testFailure.step,reason:testFailure.reason,
+        ...(testFailure.codes?.length && {codes:testFailure.codes})}), ...nested(), ...(adjusted.length && {adjusted}), ...fingerprints, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
   } catch (error) {
     return { passed, ...(http && {http}), ...(testFailure && {testFailed:true}), ...nested(), ...(adjusted.length && {adjusted}), ...(error.codes?.length && {codes:error.codes}), ...(error.missingExports?.length && {missingExports:error.missingExports}), ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   } finally { server?.kill(); }
