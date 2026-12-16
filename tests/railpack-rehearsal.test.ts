@@ -5,7 +5,7 @@ import {createHash} from "node:crypto";
 import {createElement} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import {UpdateTrials} from "../src/components/update-trials";
-import {adonisComparison,alignedAdonis,packageAdonis,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
+import {adonisComparison,alignedAdonis,temporaryAdonis,packageAdonis,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
 
 const buildCommand="pnpm install && pnpm build",startCommand="npx serve dist -s -l $PORT";
 const manifest={build:{builder:"NIXPACKS",buildCommand},deploy:{startCommand}};
@@ -91,6 +91,14 @@ test("Railpack distingue la variante Adonis et isole les variables fictives",()=
   assert.equal(direct.steps[1].commands[1].cmd,"pnpm run build");
   assert.match(direct.steps[1].commands.at(-1)!.cmd!,/--prod --frozen-lockfile --offline/);
   assert.match(direct.steps[0].commands.at(-1)!.cmd!,/--ignore-scripts/);
+  const fresh=temporaryAdonis(direct);
+  assert.deepEqual(fresh.deploy,direct.deploy);
+  assert.deepEqual(fresh.steps[0],direct.steps[0]);
+  assert.deepEqual(fresh.steps[1].variables,direct.steps[1].variables);
+  assert.deepEqual(fresh.steps[1].commands[0],direct.steps[1].commands[0]);
+  assert.match(fresh.steps[1].commands[1].cmd!,/mktemp -d.*cp -a.*pnpm run build.*build\/bin\/server.js.*mv/);
+  assert.deepEqual(fresh.steps[1].commands[2],direct.steps[1].commands[2]);
+  assert.equal(direct.steps[1].commands[1].cmd,"pnpm run build");
   const packaged=packageAdonis(plan);
   assert.deepEqual(packaged.deploy,deployed.deploy);
   assert.match(packaged.steps[1].commands[0].cmd!,/sys\/class\/net/);
@@ -107,4 +115,20 @@ test("Le diagnostic BuildKit ne publie jamais les journaux applicatifs",()=>{
   assert.doesNotMatch(reason,/private/);
   assert.equal(buildIssue("private"),"");
   assert.match(buildIssue('process "sh -ec cd build && pnpm install --prod" did not complete'),/production/);
+});
+
+
+test("Railpack distingue la cause du retour pnpm et indique la progression sans recopier la sortie",()=>{
+  for(const [cause,label] of [
+    ["#13 2.934 Cannot find package\n#13 2.935 '@adonisjs/assembler'",/Outil de compilation/],
+    ["#13 2.934 Failed to load native binding · private",/module natif/],
+    ["#13 2.934 \x1b[31mSyntaxError\x1b[0m: private",/Syntaxe/],
+    ["#13 2.934 compiling typescript source (tsc)\n#13 2.950 private.ts(2,15): error TS6133",/TypeScript.*compilateur TypeScript lancé/],
+    ["#13 2.934 connect ECONNREFUSED 127.0.0.1:5432",/Connexion refusée/],
+  ] as const) {
+    const reason=buildIssue('#13 1.233 > node ace build\n'+cause+'\n#13 3.412 ELIFECYCLE\nprocess "pnpm run build" did not complete');
+    assert.match(reason,label);
+    assert.match(reason,/Dernier repère Adonis/);
+    assert.doesNotMatch(reason,/private|127\.0\.0\.1|ELIFECYCLE|Échec d’une étape pnpm/);
+  }
 });

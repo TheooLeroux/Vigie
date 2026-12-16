@@ -62,7 +62,10 @@ export function verifyReceipt(raw:string,input:ImageInput,recipe:RailwayRecipe,s
 
 // BuildKit can include source text, private paths and registry URLs.
 // Return only fixed labels, even for an unrecognized failure.
-export function buildIssue(log:string) {
+export function buildIssue(raw:string) {
+  // BuildKit prefixes every line, including wrapped Adonis exceptions.
+  const log=raw.replace(/\x1b\[[0-9;]*m/g,"").replace(/^(?:#\d+\s+)?\d+\.\d+\s?/gm,"");
+  const compact=log.replace(/\s+/g," ");
   const phase=[
     [/process "sh -ec cd build && pnpm install --prod|> sh -ec cd build && pnpm install --prod:$/m,"installation de production"],
     [/process "[^"\n]*pnpm (?:run )?build|> .*pnpm install && pnpm build:/,"commande de construction"],
@@ -75,15 +78,28 @@ export function buildIssue(log:string) {
   ] as const;
   const cases=[
     [/ERR_PNPM_NO_OFFLINE_META|ERR_PNPM_NO_OFFLINE_TARBALL/,"Paquet absent du cache hors ligne."],
-    [/ERR_PNPM_.*LOCKFILE/,"Verrou non accepté par pnpm."],
+    [/ERR_PNPM_[A-Z_]*LOCKFILE/,"Verrou non accepté par pnpm."],
     [/ENETUNREACH|EAI_AGAIN|ENOTFOUND|network is unreachable/,"Accès réseau indisponible."],
     [/ERR_PNPM_UNSUPPORTED_ENGINE/,"Moteur Node incompatible."],
     [/ERR_PNPM_PEER_DEP_ISSUES/,"Conflit de dépendances."],
-    [/TS\d{4}|typescript errors/i,"Erreur de compilation TypeScript."],
+    [/Failed to load native binding|Cannot load native binding|Native binding not found|ERR_DLOPEN_FAILED/i,"Chargement du module natif impossible."],
+    [/ERR_WORKER_OUT_OF_MEMORY|exit code: 137|out of memory|SIGKILL/i,"Limite mémoire à vérifier."],
+    [/E_(?:INVALID|MISSING)_ENV|EnvValidationException|Invalid environment variables|Missing environment variable/i,"Configuration applicative requise."],
+    [/ECONNREFUSED|connection refused/i,"Connexion refusée pendant la construction."],
+    [/Cannot find (?:package|module) ['"]?(?:@adonisjs\/assembler|typescript|ts-node-maintained)|development dependency and therefore/i,"Outil de compilation Adonis absent."],
+    [/TS\d{4}|typescript errors|TSError/i,"Erreur de compilation TypeScript."],
+    [/ERR_UNKNOWN_FILE_EXTENSION|ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX|ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING/,"Chargement du TypeScript impossible."],
+    [/ERR_REQUIRE_ESM|ERR_REQUIRE_CYCLE_MODULE|Cannot use import statement|does not provide an export/i,"Modules ESM incompatibles."],
+    [/SyntaxError|Unexpected token/i,"Syntaxe du module invalide."],
+    [/ReferenceError/i,"Référence JavaScript inconnue."],
+    [/TypeError|Cannot read properties of/i,"Erreur de type JavaScript."],
+    [/RangeError|Maximum call stack/i,"Limite JavaScript dépassée."],
+    [/E_COMMAND_NOT_FOUND|is not a registered command|unknown command/i,"Commande Adonis inconnue."],
+    [/E_MISSING_APP_KEY|E_INVALID_APP_KEY/i,"Clé applicative de test absente ou invalide."],
+    [/EADDRINUSE/,"Port occupé pendant la construction."],
     [/no space left on device/,"Espace disque insuffisant."],
     [/is not running/,"Arrêt du processus avant la réponse HTTP."],
     [/permission denied|operation not permitted|EACCES/i,"Opération refusée dans le conteneur."],
-    [/E_(?:INVALID|MISSING)_ENV|EnvValidationException|Invalid environment variables/i,"Configuration applicative requise."],
     [/ERR_MODULE_NOT_FOUND|Cannot find (?:package|module)|MODULE_NOT_FOUND/,"Module non résolu."],
     [/command not found|exit code: 127/,"Commande indisponible."],
     [/not found|ENOENT|no such file/i,"Fichier ou ressource absent."],
@@ -96,11 +112,31 @@ export function buildIssue(log:string) {
     [/ERR_PNPM_|ELIFECYCLE/,"Échec d’une étape pnpm."],
     [/timeout|deadline exceeded/i,"Délai dépassé."],
     [/cni failed|failed to set up network|failed to setup network|CNI plugin/i,"Initialisation du réseau isolé impossible."],
-    [/exit code: 137|out of memory/i,"Limite mémoire à vérifier."],
     [/failed to solve/i,"Échec du constructeur BuildKit."],
   ] as const;
   const step=phase.find(([test])=>test.test(log))?.[1];
-  return (step?"Étape en échec · "+step+". ":"")+(cases.find(([test])=>test.test(log))?.[1]??"");
+  const milestones=[
+    [/build completed/i,"compilation terminée"],
+    [/copying meta files/i,"copie des fichiers annexes"],
+    [/compiling typescript source|rewrited ace file/i,"compilateur TypeScript lancé"],
+    [/cleaning up output directory/i,"préparation du dossier de sortie"],
+    [/node ace(?:\.js)? build/,"commande Ace appelée"],
+  ] as const;
+  const last=step==="commande de construction" && milestones.find(([test])=>test.test(compact))?.[1];
+  const reason=cases.find(([test])=>test.test(log) || test.test(compact))?.[1]??"";
+  // Only known tool names, never a path, exception body, or environment value.
+  const markers=[
+    [/ts-node-maintained/,"ts-node"],[/@swc\/core/,"SWC"],[/@adonisjs\/assembler/,"Assembler"],
+    [/adonisrc\.ts/,"adonisrc"],[/start\/env\.ts/,"start/env"],[/\.env\.example/,"modèle .env"],
+    [/tsconfig\.json/,"tsconfig"],[/node:internal\/modules\/esm/,"chargeur ESM"],
+    [/\bassertionerror\b/i,"assertion"],[/\b(?:segmentation fault|SIGSEGV)\b/i,"SIGSEGV"],
+    [/\b(?:aborted|SIGABRT)\b/i,"arrêt brutal"],[/\b(?:killed|SIGKILL)\b/i,"processus tué"],
+    [/\b(?:thread|pthread_create)\b/i,"thread"],[/\b(?:Failed to spawn|spawnSync|spawn )/i,"sous-processus"],
+    [/\b(?:heap|memory allocation)\b/i,"mémoire"],[/\b(?:EAGAIN|os error 11)\b/,"ressources indisponibles"],
+  ] as const;
+  const seen=step==="commande de construction"?markers.filter(([re])=>re.test(log)).map(([,label])=>label).slice(0,5):[];
+  return (step?"Étape en échec · "+step+". ":"")+reason+(last?" Dernier repère Adonis · "+last+".":"")+
+    (seen.length?" Indices · "+seen.join(", ")+".":"");
 }
 
 // A failed default build remains visible. Compare an explicit alternative
@@ -125,6 +161,16 @@ export function alignedAdonis(plan:ReturnType<typeof isolatedPlans>["plan"]) {
   const build=other.steps.find(s=>s.name==="build")!;
   build.caches=["pnpm-install"];
   build.commands=[{cmd:offline},{cmd:"pnpm run build"},{cmd:"sh -ec 'cd build && pnpm install --prod --frozen-lockfile --offline'"}];
+  return other;
+}
+
+// Repeat the direct build in a fresh directory, as in the Node simulation.
+// Keep the lock, runtime, variables, and dependency tree of the failed plan.
+// Only the generated output returns to the application directory.
+export function temporaryAdonis(direct:ReturnType<typeof alignedAdonis>) {
+  const other=structuredClone(direct);
+  const build=other.steps.find(s=>s.name==="build")!;
+  build.commands[1]={cmd:`sh -ec 'test ! -e build && dir=$(mktemp -d) && cp -a . "$dir/" && (cd "$dir" && pnpm run build) && test -f "$dir/build/bin/server.js" && mv "$dir/build" ./build'`};
   return other;
 }
 
@@ -210,8 +256,8 @@ async function buildImages(work:string,source:string,manifest:unknown,recipe:Rai
     ProgramW6432:process.env.ProgramW6432,SystemRoot:process.env.SystemRoot,USERPROFILE:work,TEMP:work,TMP:work});
   let reason="";
   const docker:Docker=(args,timeout=60000,input)=>runCommand("docker",args,{timeout,env,input,
-    failureDiagnostic: lines=>{
-      reason=buildIssue(lines.reverse().join("\n"));
+    failureDiagnostic: (lines,stdout)=>{
+      reason=buildIssue(stdout.slice(-8192)+"\n"+lines.reverse().join("\n"));
       return undefined;
     }});
   const trials:Trial[]=[];
@@ -260,7 +306,7 @@ async function buildImages(work:string,source:string,manifest:unknown,recipe:Rai
     created=false;
     await create(false);
     for(const {input,scope:original,i} of ready) {
-      let scope=original,server:string|undefined;
+      let scope=original,server:string|undefined,temporary=false;
       const image=builder+":"+i, dir=join(work,"image-"+i);
       reason="";
       stage="Préparation des sources filtrées";
@@ -278,11 +324,27 @@ async function buildImages(work:string,source:string,manifest:unknown,recipe:Rai
           reason="";
           stage=aligned?"Compilation directe du projet":"Construction avec paramètres fictifs et scripts différés";
           const file=join(work,"adonis-"+i+".json");
-          await writeFile(file,JSON.stringify(aligned?alignedAdonis(plan):adonisComparison(plan)));
-          try { await compile(file); }
-          catch(second) {
-            if(!aligned || !compileSource) throw second;
-            trials.push(fail(scope));
+          const comparison=aligned?alignedAdonis(plan):adonisComparison(plan);
+          const attempts=aligned?[comparison,temporaryAdonis(comparison)]:[comparison];
+          let compiledNatively=false;
+          for(const attempt of attempts) {
+            temporary=attempt!==comparison;
+            if(temporary) {
+              scope=original+" · compilation native en dossier temporaire";
+              stage="Compilation native dans un dossier temporaire";
+              reason="";
+            }
+            await writeFile(file,JSON.stringify(attempt));
+            try {
+              await compile(file);
+              compiledNatively=true;
+              break;
+            } catch(error) {
+              if(attempt===attempts.at(-1) && (!aligned || !compileSource)) throw error;
+              trials.push(fail(scope));
+            }
+          }
+          if(!compiledNatively && aligned && compileSource) {
             scope=original+" · assemblage après compilation Node";
             reason="";
             stage="Nouvelle compilation sur la base de test";
@@ -305,6 +367,7 @@ async function buildImages(work:string,source:string,manifest:unknown,recipe:Rai
         const message=await runFinalImage(id,recipe,input,docker,server);
         if(aligned && !message.startsWith("Node "+comparisonTools.node+" ")) throw Error();
         const note=server?"Compilation Node séparée, serveur vérifié dans l’image Railpack. ":scope===original ? (aligned?"Variante avec versions imposées. ":"") :
+          temporary?"Compilation native Railpack en dossier temporaire avec paramètres fictifs. ":
           aligned?"Variante avec compilation directe et paramètres fictifs. ":"Variante avec scripts différés et paramètres fictifs. ";
         trials.push({scope,status:"passed",message:note+message+" Manifeste et verrou confirmés. Image locale "+id.slice(7,19)+", sans bascule Railway."});
       } catch { trials.push(fail(scope)); }
