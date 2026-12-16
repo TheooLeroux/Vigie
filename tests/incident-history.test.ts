@@ -97,6 +97,34 @@ test("Les bilans sans cible, partiels et bloqués sont séparés et les sorties 
   assert.equal((await read({since:"2026-02-02"})).assessments?.complete,0);
 });
 
+test("Une lecture npm rétablie exige le même paquet, la même source et conserve le blocage de l’installation", async () => {
+  const { project, read, add } = await fixture();
+  const db = await updateStorage();
+  const message = "Catalogue npm de @eslint/js temporairement indisponible (HTTP 502).";
+  async function record(minute: number, source: string, name?: string, targetId = "web") {
+    const id = randomUUID(), stage = name ? "completed" : "failed";
+    const result = {targetId, stage, message: name ? "Simulation npm" : message,
+      review: {blocker: "Installation du verrou impossible."},
+      catalogSelection: name ? {changes: [name + " · 9.0.0 → 10.0.1"], simulated: true} : undefined};
+    await db.prepare("INSERT INTO update_runs(id,project_id,stage,data) VALUES(?,?,?,?)").run(id,project.id,stage,JSON.stringify({
+      id,projectId:project.id,stage,purpose:"assessment",message,createdAt:at(minute),updatedAt:at(minute+2),
+      assessmentSources: {[targetId]: source},targets:[{id:targetId}],results:[result],
+    }));
+    if (!name) await add(minute+1,"updates.assessment_failed",message);
+  }
+  await record(1, "private-source");
+  await record(4, "private-source", "@eslint/jsx");
+  await record(7, "different", "@eslint/js");
+  await record(10, "private-source", "@eslint/js", "other");
+  assert.equal((await read()).counts?.open, 1);
+  await record(13, "private-source", "@eslint/js");
+  const page = await read();
+  assert.equal(page.items[0].incident?.recoveredRead, "npm");
+  assert.equal(page.items[0].incident?.recoveredAt, at(15));
+  assert.ok(page.items[0].incident?.followUp);
+  assert.doesNotMatch(JSON.stringify(page), /private-source|10\.0\.1/);
+});
+
 test("Une lecture rétablie ne vaut que pour la cible en échec et ne prouve aucune installation", async () => {
   const { project, read, add } = await fixture();
   const db = await updateStorage();
