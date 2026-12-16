@@ -9,7 +9,8 @@ export { publicLock };
 import { githubUpdateToken, repositoryAllowed } from "./github";
 import { PeerResolutionError, runCommand } from "./process";
 import { readRailwayInstance } from "./providers";
-import { inspectHost, prepareRailpack } from "./trial-host";
+import { checkedRailway, withTrialPostgres, type RailwayRecipe } from "./railway-rehearsal";
+import { inspectHost, prepareRailpack, railwayRecipe } from "./trial-host";
 import { repairReasons } from "./project-repair";
 import { alignedNpm, checkedBuild, exportControls, rehearsalPlan, type Rehearsal } from "./vercel-rehearsal";
 import { prepareFonts } from "./trial-fonts";
@@ -17,7 +18,7 @@ import { additionalEdits, correctionDiagnostic, explainUnmatched, planCorrection
 import type { UpdateResult, UpdateTarget } from "./types";
 
 export type Trial = NonNullable<NonNullable<UpdateResult["review"]>["trials"]>[number];
-type Profile = { git: boolean; member: string; custom: boolean; node: string; pnpm: boolean; rehearsal?:Rehearsal; requireBuild?:boolean; standalone?:boolean };
+type Profile = { railway?:RailwayRecipe; git: boolean; member: string; custom: boolean; node: string; pnpm: boolean; rehearsal?:Rehearsal; requireBuild?:boolean; standalone?:boolean };
 
 // Keep offers separate from a solver decision. These inputs are used only for disposable tests.
 export function directOffers(service: string, updates: readonly string[], versions: Record<string,string>) {
@@ -29,7 +30,7 @@ export function directOffers(service: string, updates: readonly string[], versio
     return [match[1]+" · "+match[2]+" → "+match[3]];
   });
 }
-const steps = z.enum(["offline-ci","emit","workspace","tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
+const steps = z.enum(["production-deps","migration","http","offline-ci","emit","workspace","tsc","eslint","syntax","git","typecheck","type-check","test","build","build:vercel","vercel-build","setup"]);
 const lintIssue = z.object({
   file:z.string().max(160).regex(/^src\/(?:[\w@()-][\w.@()-]*\/){0,14}[\w@()-][\w.@()-]*\.[jt]sx?$/),
   line:z.number().int().min(1).max(999999),
@@ -42,14 +43,15 @@ const checks = z.array(z.object({kind:z.enum(["nextPage","reactPage","schemaChec
   status:z.enum(["passed","failed","unknown"])})).max(4);
 const fingerprint=z.string().regex(/^[a-f0-9]{64}$/).optional();
 const report = z.object({
+  migrations:z.number().int().min(0).max(999999).optional(),http:z.number().int().min(200).max(499).optional(),testFailed:z.literal(true).optional(),
   missingExports:z.array(z.number().int().nonnegative()).max(4).optional(),
   commands:z.array(z.string().regex(/^(?:(?:esbuild|tsx|typescript|tsc|npm|vercel|pnpm|turbo|vite|rollup|tsup|ncc)(?:@\d{1,3}\.\d{1,3}\.\d{1,3})?|other) (?:installed|different|linked|unlocked)$/)).max(4).optional(),
   nested:z.array(z.enum(["ci","install","i","exec","pack"])).max(5).optional(),
   codes:z.array(z.string().regex(/^TS\d{4,5}$/)).max(8).optional(),
   adjusted:z.array(z.enum(["TS5096","TS6059"])).max(2).optional(),manifestHash:fingerprint,lockHash:fingerprint,checks:checks.optional(), fonts:z.number().int().positive().max(64).optional(),
   lint:z.array(lintIssue).max(24).optional(), missingTests: z.literal(true).optional(), matched: z.literal(true).optional(), passed: z.array(steps).max(10), step: steps.optional(), node: z.string().regex(/^\d+\.\d+\.\d+$/),
-  reason: z.enum(["empty","missing","registry","cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
-const reasons = { empty:"aucun fichier JavaScript produit par le compilateur",missing:"script absent du manifeste",registry:"le script interroge le registre npm pendant la compilation hors ligne",
+  reason: z.enum(["response","lock","empty","missing","registry","cache","convex","metadata","prisma","fonts","no-tests","lint","network","environment","timeout","module","hosting","typescript","exit"]).optional() });
+const reasons = { response:"aucune réponse locale conforme après démarrage",lock:"verrou pnpm absent de la sortie de compilation",empty:"aucun fichier JavaScript produit par le compilateur",missing:"script absent du manifeste",registry:"le script interroge le registre npm pendant la compilation hors ligne",
   cache:"le script demande un paquet absent du cache npm hors ligne",
   convex:"déploiement ou configuration Convex requis, aucun accès au service externe",
   metadata:"révision ou contenu de l’archive Git non confirmé",
@@ -57,7 +59,7 @@ const reasons = { empty:"aucun fichier JavaScript produit par le compilateur",mi
   lint:"autres diagnostics ESLint à traiter", network:"accès réseau requis en environnement isolé", environment:"configuration privée requise",
   timeout:"délai dépassé", module:"module introuvable", hosting:"paramètres de l’hébergeur requis",
   typescript:"erreur TypeScript", exit:"commande en échec" };
-const labels = { "offline-ci":"installation npm depuis le cache",emit:"génération JavaScript par TypeScript",workspace:"compilation d’une dépendance du workspace",eslint:"contrôle ESLint des noms inutilisés", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
+const labels = { "production-deps":"installation de production hors ligne",migration:"migration sur PostgreSQL 17 vierge",http:"réponse HTTP locale","offline-ci":"installation npm depuis le cache",emit:"génération JavaScript par TypeScript",workspace:"compilation d’une dépendance du workspace",eslint:"contrôle ESLint des noms inutilisés", tsc:"vérification TypeScript", git:"archive Git locale", syntax:"syntaxe JavaScript", setup:"préparation", test:"tests",
   build:"compilation", "build:vercel":"build:vercel", "vercel-build":"vercel-build", typecheck:"types", "type-check":"types" };
 
 export function trialReport(scope: string, raw: string, expected: string, engine?: unknown, upgrades:string[]=[]): Trial {
@@ -74,6 +76,7 @@ export function trialReport(scope: string, raw: string, expected: string, engine
         tree==="different" ? "verrou différent, dépendances non reliées" : "outils du workspace proposés sans verrou local";
       return (tool==="other" ? "Autre outil" : tool)+" · "+context+". ";
     }).join("") +
+    (r.testFailed && r.step!=="test" ? "La suite de tests a également échoué. " : "") +
     (r.missingTests ? "Aucun test détecté. " : "") +
     (r.adjusted?.includes("TS5096") ? "TS5096 · réécriture des extensions des imports relatifs à la génération. " : "") +
     (r.adjusted?.includes("TS6059") ? "TS6059 · génération depuis la racine du workspace. " : "");
@@ -81,7 +84,7 @@ export function trialReport(scope: string, raw: string, expected: string, engine
     return {scope,status:"blocked",message:prefix+"Moteur Node en dehors de la contrainte du manifeste."};
   if (r.step || r.reason) return { scope, status: r.reason === "typescript" || r.reason === "exit" ? "blocked" : "incomplete",
     ...(missingExports.length ? {missingExports} : {}),
-    ...(r.step==="test" && r.reason==="exit" ? {testFailed:true} : {}),
+    ...(r.testFailed || r.step==="test" && r.reason==="exit" ? {testFailed:true} : {}),
     message: prefix + labels[r.step || "setup"] + " · " + reasons[r.reason || "exit"] +
       (r.reason==="typescript" && r.codes?.length ? " ("+r.codes.join(", ")+")" : "") + "." +
       (missingExports.length ? " Export manquant dans "+missingExports.join(", ")+"." : "") };
@@ -121,6 +124,7 @@ export function offlineArguments(source: string, prepared: string, profile: Prof
       profile.member && !/^[\w-]+(?:\/[\w-]+)*$/.test(profile.member)) throw new Error("Profil non qualifié");
   return [...hardening, "--network=none", "--user=node", ...mount(source,"/source"), ...mount(prepared,"/prepared"),
     ...mount(join(process.cwd(),"scripts/isolated-review.cjs"),"/review.cjs"),
+    ...(profile.railway ? mount(join(process.cwd(),"scripts/railway-rehearsal.cjs"),"/railway.cjs") : []),
     "node:" + profile.node + "-bookworm","node","/review.cjs",JSON.stringify(profile)];
 }
 
@@ -144,13 +148,17 @@ export function trialChanges(pkg: { dependencies?: Record<string,string>; devDep
 async function install(prepared: string, profile: Profile, update: boolean, workspace: boolean, image:string, cache?:string) {
   const npm = "npm ci --ignore-scripts --no-audit --no-fund --include=dev";
   const refresh = "npm install --package-lock-only --ignore-scripts --no-audit --no-fund --strict-peer-deps";
-  const command = profile.pnpm
+  const command = profile.railway && cache ?
+    "npm install --prefix /rail-tools/bin --ignore-scripts --no-audit --no-fund pnpm@10 && "+
+    "/rail-tools/bin/node_modules/.bin/pnpm install --store-dir=/rail-tools/store --ignore-scripts --config.manage-package-manager-versions=false "+
+    (update ? "--no-frozen-lockfile --strict-peer-dependencies" : "--frozen-lockfile")
+    : profile.pnpm
     ? "npx --yes --ignore-scripts --package=pnpm@10 -- pnpm install --ignore-scripts --config.manage-package-manager-versions=false " +
       (update ? "--no-frozen-lockfile --strict-peer-dependencies" : "--frozen-lockfile")
     : (workspace ? "npm update --workspace=" + profile.member + " --package-lock-only --ignore-scripts --no-audit --no-fund && " :
        update ? refresh + " && " : "") + npm;
   await runCommand("docker", [...hardening,"--user="+process.getuid!()+":"+process.getgid!(),"-w","/prepared",
-    ...mount(prepared,"/prepared",false),...(cache ? [...mount(cache,"/npm-cache",false),"-e","npm_config_cache=/npm-cache"]:[]),
+    ...mount(prepared,"/prepared",false),...(cache && profile.railway ? mount(cache,"/rail-tools",false) : cache ? [...mount(cache,"/npm-cache",false),"-e","npm_config_cache=/npm-cache"]:[]),
     ...(profile.rehearsal?.mode==="aligned" ? ["-e","npm_config_engine_strict=true"]:[]),image,"sh","-ec",command], {timeout: 240_000,peerResolution:true,
       errorPatterns:[{pattern:/ERR_PNPM_PEER_DEP_ISSUES|ERESOLVE/,message:"peer"},
         {pattern:/ERR_PNPM_UNSUPPORTED_ENGINE|EBADENGINE/,message:"engine"}]});
@@ -329,8 +337,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
       (active ? ". Branche observée ou déclarée dans la construction · "+active+".x." : ".")+
       " L’essai local vise cette version précise. L’hébergeur doit encore la confirmer."});
     const pnpm = files.includes([target.root,"pnpm-lock.yaml"].filter(Boolean).join("/"));
-    const requireBuild=!!manifest && (git || custom || kind==="runtime");
-    const profile = { git, custom, node, member, pnpm, requireBuild };
+    let railway:RailwayRecipe|undefined;
     let modes:Rehearsal[]=[];
     if (!node || git && (!member || target.sharedLock?.commit !== commit || target.sharedLock.member !== member))
       return [unavailable("Version de Node ou périmètre du workspace non confirmé.")];
@@ -341,7 +348,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
       const host=await inspectHost(target,deployment,commit,settings,node,engine || undefined)
         .catch(()=>unavailable("Paramètres du déploiement Vercel non confirmés."));
       trials.push(host);
-      if (requireBuild && !pnpm) {
+      if (manifest && (git || custom || kind==="runtime") && !pnpm) {
         const plan=rehearsalPlan(kind,target.sourceBlock || "",settings,active,exact,commit,target.branch,host);
         modes=plan.modes;
         trials.push(...plan.notes);
@@ -352,9 +359,15 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
     if (manifest && !artifacts) return [...trials,unavailable("Le fichier "+lock+" est absent de la racine testée.")];
     if (artifacts && !publicLock(artifacts)) return [...trials,unavailable("Le fichier "+lock+" contient un format ou une source de paquets à qualifier.")];
     if (kind==="builder") {
-      if (manifest && artifacts && pnpm && deployedManifest) trials.push(...await prepareRailpack(work,deployedManifest,manifest,artifacts));
+      if (manifest && artifacts && pnpm && deployedManifest) {
+        const plans=await prepareRailpack(work,deployedManifest,manifest,artifacts);
+        trials.push(...plans);
+        railway=railwayRecipe(deployedManifest,plans);
+      }
       else trials.push(unavailable("Le déploiement Nixpacks ou les entrées Railpack restent à confirmer."));
     }
+    const requireBuild=!!manifest && (git || custom || kind==="runtime" || !!railway);
+    const profile = { git, custom, node, member, pnpm, requireBuild, railway };
     const manifests = git ? files.filter(f=>f==="package.json" || /^[\w-]+(?:\/[\w-]+)+\/package\.json$/.test(f)) : ["package.json"];
     if (manifests.length > 80 || git && !manifests.includes(member+"/package.json")) return [unavailable("Périmètre du workspace non vérifié.")];
     stage = "Confirmation du conteneur Node";
@@ -371,12 +384,13 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
       return {tag,image:images.get(tag)!};
     }
     await imageFor(profile);
-    const worker=await readFile(join(process.cwd(),"scripts/isolated-review.cjs"),"utf8");
+    const worker=await readFile(join(process.cwd(),"scripts/isolated-review.cjs"),"utf8")+
+      (railway ? await readFile(join(process.cwd(),"scripts/railway-rehearsal.cjs"),"utf8") : "");
     let tools:ReturnType<typeof prepareArchiveCli>|undefined;
     let runtime = node;
     const attempt = async (chosen:string[], correction?: CorrectionTrial, rehearsal?:Rehearsal, updateWorkspace=false, standalone=false):Promise<Trial> => {
       const prepared = await trialDirectory(work);
-      const cache = git && rehearsal ? await trialDirectory(work) : undefined;
+      const cache = railway || git && rehearsal ? await trialDirectory(work) : undefined;
       try {
         const aligned=rehearsal?.mode==="aligned" && manifest && artifacts && exact && active
           ? alignedNpm(manifest,artifacts,exact,active) : undefined;
@@ -385,7 +399,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         const attemptProfile={...profile,rehearsal,standalone,upgrades,node:aligned ? active! : node};
         const {tag,image}=await imageFor(attemptProfile);
         const args = offlineArguments(source,prepared,attemptProfile).map(a=>a===tag ? image : a);
-        if (cache) args.splice(1,0,...mount(cache,"/npm-cache"));
+        if (cache) args.splice(1,0,...mount(cache,railway?"/rail-tools":"/npm-cache"));
         const pkg = manifest && JSON.parse(aligned?.manifest ?? manifest);
         if (chosen.length && trialChanges(pkg,chosen,false).length!==chosen.length) return unavailable("Contraintes du manifeste non confirmées.");
         const scope = standalone ? "Application seule"+(chosen.length?" · "+chosen.length+" changement(s)":"") :
@@ -436,7 +450,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
         const independentEmit=git && !JSON.parse(preparedManifest).scripts?.build;
         let missingCli=false;
         const runBuild=(key:string,args:string[],scope:string,ordinary:boolean)=>reuseTrial(key,async()=>{
-          const output=await runCommand("docker",args,{timeout:660_000});
+          const output=railway==="adonis" ? await withTrialPostgres(args) : await runCommand("docker",args,{timeout:660_000});
           stage="Lecture du rapport isolé";
           return JSON.stringify(report.parse(JSON.parse(output)));
         },
@@ -444,6 +458,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
             if (git && !ordinary) missingCli=!!needsArchiveCli(raw);
             const result=trialReport(scope,raw,attemptProfile.node,aligned?.node || engine || undefined,upgrades);
             if (!rehearsal) runtime=JSON.parse(raw).node;
+            if (railway) return checkedRailway(checkedBuild(result,raw,"build",preparedManifest,resolved,false),raw,railway);
             return requireBuild ? checkedBuild(result,raw,ordinary?(independentEmit?"emit":"build"):git?"vercel-build":custom?"build:vercel":"build",
               preparedManifest,resolved,git) : result;
           });
@@ -468,6 +483,7 @@ export async function isolatedReviews(target: UpdateTarget, commit: string, depl
             .catch(()=>({...unavailable("Compilation indépendante non confirmée."),scope:label}));
           trials.push({...other,simulation:independentEmit?"emit":"export"});
         }
+        if (railway) return {...outcome,railway};
         return rehearsal ? {...outcome,simulation:standalone?"application":rehearsal.mode,
           ...(standalone && chosen.length && outcome.status==="passed" ? {testedChanges:chosen} : {})} : outcome;
       } catch {

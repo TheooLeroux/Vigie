@@ -212,6 +212,9 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     GIT_CONFIG_NOSYSTEM: "1", npm_config_offline: "true", NEXT_TELEMETRY_DISABLED: "1" };
   const passed = [];
   let missingTests = false;
+  const railway=profile.railway && require("/railway.cjs");
+  let http, testFailure;
+  if (railway) railway.configure(env,profile.railway);
   let server, fonts, calls;
   function nested() {
     if (!calls || !existsSync(join(calls,"calls"))) return {};
@@ -372,10 +375,17 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
         if (!Object.hasOwn(scripts, step)) continue;
         if (step === "test" && /no test specified/i.test(scripts[step])) continue;
         if (step==="vercel-build" && profile.git && rehearsal && env.npm_config_cache) calls=offlineTools(env,root);
-        try { invoke(step, "npm", ["run", step]); }
+        if (railway && step==="build" && profile.railway==="adonis") env.NODE_ENV="development";
+        try { invoke(step, railway && step==="build" ? "pnpm" : "npm", ["run", step]); }
         catch(error) {
           // A correction is a diagnostic only. Keep the missing suite visible,
           // and never turn this fallback into a successful installation check.
+          if (railway && step==="test") {
+            // Still inspect the production build. A failed suite remains blocking.
+            if (error.reason==="no-tests") missingTests=true;
+            else testFailure=error;
+            continue;
+          }
           if (profile.probe && step === "test" && error.reason === "no-tests" && scripts[build]) {
             missingTests = true;
             continue;
@@ -390,6 +400,10 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
           if (!fonts) throw Object.assign(new Error("fonts"),{step,reason:"fonts"});
         }
         passed.push(step);
+      }
+      if (railway && passed.includes("build")) {
+        http=railway.start(profile.railway,cwd,env,invoke,passed);
+        if (testFailure) throw testFailure;
       }
       if (missingBuild) {
         const compiler=[cwd,root].map(dir=>join(dir,"node_modules/typescript/bin/tsc")).find(file=>existsSync(file));
@@ -440,9 +454,9 @@ function exercise(profile, source = "/source", prepared = "/prepared", spawn = s
     }
     const fingerprints=profile.requireBuild ? {manifestHash:digest(join(cwd,"package.json")),
       lockHash:digest(join(root,profile.pnpm?"pnpm-lock.yaml":"package-lock.json"))} : {};
-    return { passed, ...nested(), ...(adjusted.length && {adjusted}), ...fingerprints, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
+    return { passed, ...(http && {http}), ...nested(), ...(adjusted.length && {adjusted}), ...fingerprints, ...(checks.length && {checks}), ...(fonts && {fonts}), ...(missingTests && {missingTests:true}), node: process.versions.node };
   } catch (error) {
-    return { passed, ...nested(), ...(adjusted.length && {adjusted}), ...(error.codes?.length && {codes:error.codes}), ...(error.missingExports?.length && {missingExports:error.missingExports}), ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
+    return { passed, ...(http && {http}), ...(testFailure && {testFailed:true}), ...nested(), ...(adjusted.length && {adjusted}), ...(error.codes?.length && {codes:error.codes}), ...(error.missingExports?.length && {missingExports:error.missingExports}), ...(error.lint?.length && {lint:error.lint}), ...(missingTests && {missingTests:true}), step: error.step || "setup", reason: error.reason || "exit", ...(error.matched && {matched:true}), node: process.versions.node };
   } finally { server?.kill(); }
 }
 module.exports = { exercise, typeCodes, exportFailures, hostedFailure, matchesDiagnostic, lintEvidence, lintLocations, hookSuggestions, verifiedFonts };

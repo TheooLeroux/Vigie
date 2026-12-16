@@ -5,8 +5,13 @@ export function UpdateTrials({review}:{review:NonNullable<UpdateResult["review"]
   if (!decision && !trials?.length && !correction) return null;
   const count=decision?.selected.length ?? 0;
   const pending=trials?.filter(t=>t.status!=="passed" && !t.scope.startsWith("Candidat ·")) ?? [];
+  const railway=trials?.filter(t=>t.railway && t.status==="passed").at(-1);
   const simulations=trials?.filter(t=>t.simulation && t.status==="passed");
   return <div className="update-trials">
+    {railway && <section>
+      <strong>Railway · démarrage vérifié sur copie</strong>
+      <p>{railway.scope} — {railway.message}</p>
+    </section>}
     {!!simulations?.length && <section>
       <strong>Vercel · essais réussis sur copie</strong>
       <ul>{simulations.map((t,i)=><li key={i}>{t.scope}
