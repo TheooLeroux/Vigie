@@ -5,7 +5,7 @@ import {createHash} from "node:crypto";
 import {createElement} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import {UpdateTrials} from "../src/components/update-trials";
-import {adonisComparison,alignedAdonis,temporaryAdonis,packageAdonis,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
+import {adonisComparison,alignedAdonis,nodeBuilder,checkAce,packageAdonis,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
 
 const buildCommand="pnpm install && pnpm build",startCommand="npx serve dist -s -l $PORT";
 const manifest={build:{builder:"NIXPACKS",buildCommand},deploy:{startCommand}};
@@ -91,14 +91,29 @@ test("Railpack distingue la variante Adonis et isole les variables fictives",()=
   assert.equal(direct.steps[1].commands[1].cmd,"pnpm run build");
   assert.match(direct.steps[1].commands.at(-1)!.cmd!,/--prod --frozen-lockfile --offline/);
   assert.match(direct.steps[0].commands.at(-1)!.cmd!,/--ignore-scripts/);
-  const fresh=temporaryAdonis(direct);
+  const fresh=nodeBuilder(direct);
   assert.deepEqual(fresh.deploy,direct.deploy);
-  assert.deepEqual(fresh.steps[0],direct.steps[0]);
-  assert.deepEqual(fresh.steps[1].variables,direct.steps[1].variables);
-  assert.deepEqual(fresh.steps[1].commands[0],direct.steps[1].commands[0]);
-  assert.match(fresh.steps[1].commands[1].cmd!,/mktemp -d.*cp -a.*pnpm run build.*build\/bin\/server.js.*mv/);
-  assert.deepEqual(fresh.steps[1].commands[2],direct.steps[1].commands[2]);
-  assert.equal(direct.steps[1].commands[1].cmd,"pnpm run build");
+  assert.deepEqual(fresh.steps[1],direct.steps[1]);
+  assert.deepEqual(fresh.steps[0].inputs,[{image:"node:24.24.0-bookworm"}]);
+  const [cache,...offline]=fresh.steps[0].commands;
+  assert.equal(cache.cmd,"mkdir -p /root/.cache");
+  assert.match(offline[0].cmd!,/pnpm@10.34.10 --ignore-scripts/);
+  assert.deepEqual(offline.slice(1,3).map(c=>c.src),["package.json","pnpm-lock.yaml"]);
+  assert.match(offline[3].cmd!,/sys\/class\/net/);
+  assert.match(offline[4].cmd!,/--frozen-lockfile --ignore-scripts --prod=false --offline/);
+  const online=nodeBuilder(warm);
+  assert.deepEqual(online.steps[1].commands,[{cmd:"true"}]);
+  assert.deepEqual(online.steps[0].commands.slice(0,4),[cache,...offline.slice(0,3)]);
+  assert.equal(online.steps[0].commands[4].cmd+" --offline",offline[4].cmd);
+  assert.doesNotMatch(JSON.stringify(online),/APP_KEY|DATABASE_URL|pnpm run build/);
+  assert.notDeepEqual(fresh.steps[0],direct.steps[0]);
+  const checked=checkAce(fresh);
+  assert.deepEqual(checked.steps[1].commands.map(c=>c.cmd),[
+    direct.steps[1].commands[0].cmd,"pnpm exec tsc --noEmit","node ace --help","pnpm run build",direct.steps[1].commands[2].cmd
+  ]);
+  assert.deepEqual(checked.deploy,fresh.deploy);
+  assert.match(buildIssue('process "node ace --help" did not complete successfully'),/chargement des commandes Ace/);
+  assert.match(buildIssue('process "pnpm exec tsc --noEmit" did not complete successfully'),/TypeScript sans génération/);
   const packaged=packageAdonis(plan);
   assert.deepEqual(packaged.deploy,deployed.deploy);
   assert.match(packaged.steps[1].commands[0].cmd!,/sys\/class\/net/);
@@ -131,4 +146,11 @@ test("Railpack distingue la cause du retour pnpm et indique la progression sans 
     assert.match(reason,/Dernier repère Adonis/);
     assert.doesNotMatch(reason,/private|127\.0\.0\.1|ELIFECYCLE|Échec d’une étape pnpm/);
   }
+});
+
+
+test("Les paquets installés avant Ace ne sont pas interprétés comme des erreurs de chargement",()=>{
+  const reason=buildIssue('#16 1.000 + @swc/core 1.0\n#16 1.100 + @adonisjs/assembler\n#19 2.200 > node ace build\n#19 2.300 unknown option secret\n#19 2.310 ELIFECYCLE\nprocess "pnpm run build" did not complete');
+  assert.match(reason,/valeur non reconnue, options/);
+  assert.doesNotMatch(reason,/secret|SWC|Assembler/);
 });
