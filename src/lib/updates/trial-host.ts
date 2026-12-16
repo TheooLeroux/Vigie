@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { intersects } from "semver";
+import { intersects, satisfies } from "semver";
 import { z } from "zod";
 import type { Trial } from "./isolated-review";
 import { runCommand } from "./process";
@@ -67,7 +67,26 @@ export function comparePlan(raw:unknown,manifest:unknown):Trial {
   return {scope,status:"passed",message:"Plan généré avec les commandes de construction et de démarrage attendues. Le démarrage de l’image fait l’objet d’un contrôle distinct."};
 }
 export const comparisonTools={node:"24.24.0",pnpm:"10.34.10"} as const;
-export async function prepareRailpack(work:string, manifest:unknown, pkg:string, lock:string,aligned=false):Promise<Trial[]> {
+// Plan generation deliberately uses a sanitized directory. Carry over
+// only a validated Node selector, never the contents of tool config files.
+export async function projectNode(source:string) {
+  const hints=[];
+  for(const name of [".nvmrc",".node-version",".tool-versions"]) {
+    const raw=await readFile(join(source,name),"utf8").catch(error=>{
+      if(error.code==="ENOENT") return undefined;
+      throw error;
+    });
+    if(raw===undefined) continue;
+    const value=name===".tool-versions"?raw.match(/^[ \t]*node(?:js)?[ \t]+([^\r\n]*)/m)?.[1]:raw;
+    if(value===undefined) continue;
+    const match=/^v?((?:20|22|24|26)(?:\.(?:0|[1-9]\d{0,2})){0,2})$/.exec(value.trim());
+    hints.push({name,version:match?.[1]});
+  }
+  const versions=new Set(hints.map(h=>h.version));
+  return {files:hints.map(h=>h.name),version:versions.size===1?hints[0].version:undefined};
+}
+
+export async function prepareRailpack(work:string, manifest:unknown, pkg:string, lock:string,aligned=false,source?:string):Promise<Trial[]> {
   const trials:Trial[]=[];
   try {
     const expected=commands.parse(manifest);
@@ -76,16 +95,26 @@ export async function prepareRailpack(work:string, manifest:unknown, pkg:string,
     const dir=join(work,"railpack"),out=join(work,"plan");
     await mkdir(dir); await mkdir(out);
     const parsed=JSON.parse(pkg);
+    const hint=!aligned && source && expected.deploy.startCommand.includes("migration:run")?await projectNode(source):undefined;
+    const requested=hint?.version;
+    if(hint?.files.length) trials.push({scope:"Sélection de Node",status:requested?"passed":"incomplete",
+      message:hint.files.join(", ")+(requested?" · Node "+requested+" demandé dès la préparation du plan.":" · version non reconnue ou indications divergentes. Aucun choix automatique.")});
     await writeFile(join(dir,"package.json"),JSON.stringify({name:"trial",scripts:{build:"true"},dependencies:parsed.dependencies,
       devDependencies:parsed.devDependencies,engines:parsed.engines,packageManager:parsed.packageManager}));
     await writeFile(join(dir,"pnpm-lock.yaml"),lock);
     await writeFile(join(dir,"railpack.json"),JSON.stringify({steps:{build:{commands:[expected.build.buildCommand]}},deploy:expected.deploy,
-      ...(aligned?{packages:comparisonTools}:{})}));
+      ...(aligned?{packages:comparisonTools}:requested?{packages:{node:requested}}:{})}));
     // Generate the build graph only. No project scripts, application files, credentials or runtime access.
     await runCommand("docker",["run","--rm","--platform=linux/amd64","--entrypoint=/railpack","--user",process.getuid!()+":"+process.getgid!(),
       "--cap-drop=ALL","--security-opt=no-new-privileges","--memory=512m","--cpus=1","--pids-limit=128","--env=HOME=/tmp",
       "--volume",dir+":/source:ro","--volume",out+":/plan",railpackFrontend,"prepare","--plan-out","/plan/railpack-plan.json","/source"],{timeout:90000});
-    trials.push(comparePlan(JSON.parse(await readFile(join(out,"railpack-plan.json"),"utf8")),manifest));
+    const raw=JSON.parse(await readFile(join(out,"railpack-plan.json"),"utf8"));
+    if(requested) {
+      const tools=raw.steps.find((s:{name:string})=>s.name==="packages:mise")?.assets?.["generated-mise-toml"];
+      const node=/^\s*node = "(\d+\.\d+\.\d+)"$/m.exec(tools)?.[1];
+      if(!node || !satisfies(node,requested) || parsed.engines?.node && !satisfies(node,parsed.engines.node)) throw Error();
+    }
+    trials.push(comparePlan(raw,manifest));
   } catch {
     trials.push({scope,status:"incomplete",message:"Les commandes ou la génération du plan Railpack restent à confirmer."});
   }

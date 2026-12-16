@@ -5,7 +5,7 @@ import {createHash} from "node:crypto";
 import {createElement} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import {UpdateTrials} from "../src/components/update-trials";
-import {adonisComparison,alignedAdonis,nodeBuilder,checkAce,packageAdonis,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
+import {adonisComparison,alignedAdonis,pinNode,nodeBuilder,checkAce,packageAdonis,buildIssue,isolatedPlans,runFinalImage,verifyReceipt} from "../src/lib/updates/railpack-rehearsal";
 
 const buildCommand="pnpm install && pnpm build",startCommand="npx serve dist -s -l $PORT";
 const manifest={build:{builder:"NIXPACKS",buildCommand},deploy:{startCommand}};
@@ -91,6 +91,12 @@ test("Railpack distingue la variante Adonis et isole les variables fictives",()=
   assert.equal(direct.steps[1].commands[1].cmd,"pnpm run build");
   assert.match(direct.steps[1].commands.at(-1)!.cmd!,/--prod --frozen-lockfile --offline/);
   assert.match(direct.steps[0].commands.at(-1)!.cmd!,/--ignore-scripts/);
+  const pinned=pinNode(direct);
+  assert.equal(pinned.steps[1].variables?.MISE_NODE_VERSION,"24.24.0");
+  assert.equal(pinned.deploy.variables?.MISE_NODE_VERSION,"24.24.0");
+  assert.deepEqual(pinned.steps[1].commands,direct.steps[1].commands);
+  assert.equal(pinned.deploy.startCommand,deployed.deploy.startCommand);
+  assert.doesNotMatch(JSON.stringify([direct,plan,warm]),/MISE_NODE_VERSION/);
   const fresh=nodeBuilder(direct);
   assert.deepEqual(fresh.deploy,direct.deploy);
   assert.deepEqual(fresh.steps[1],direct.steps[1]);
@@ -153,4 +159,13 @@ test("Les paquets installés avant Ace ne sont pas interprétés comme des erreu
   const reason=buildIssue('#16 1.000 + @swc/core 1.0\n#16 1.100 + @adonisjs/assembler\n#19 2.200 > node ace build\n#19 2.300 unknown option secret\n#19 2.310 ELIFECYCLE\nprocess "pnpm run build" did not complete');
   assert.match(reason,/valeur non reconnue, options/);
   assert.doesNotMatch(reason,/secret|SWC|Assembler/);
+});
+
+
+test("Les erreurs de sélection de Node précèdent le lancement effectif d’Ace",()=>{
+  const reason=buildIssue('> node ace build\nmise ERROR Failed to install core:node@22: client error (Connect): dns error\nmise ERROR Version: 2026.10.14\nELIFECYCLE\nprocess "pnpm run build" did not complete');
+  assert.match(reason,/mise.*version de Node/);
+  assert.doesNotMatch(reason,/base|pnpm|import|appelée/);
+  assert.match(buildIssue("mise ERROR Unable to resolve node version"),/version de Node/);
+  assert.doesNotMatch(buildIssue("failed to resolve reference"),/import/);
 });
