@@ -56,6 +56,18 @@ function probe() {
   })().catch(()=>process.exit(1));
 }
 
+// Use the service's installed pg client, inside the disconnected sandbox.
+// The digest only compares migration ledgers within this one exercise.
+async function ledger() {
+  const db=new (require("pg").Client)({connectionString:process.env.DATABASE_URL});
+  await db.connect();
+  try {
+    const {rows}=await db.query("SELECT to_jsonb(m)::text AS entry FROM public.adonis_schema m ORDER BY 1");
+    if (!rows.length) throw Error();
+    console.log(require("node:crypto").createHash("sha256").update(JSON.stringify(rows)).digest("hex"));
+  } finally { await db.end(); }
+}
+
 function start(recipe,cwd,env,invoke,passed) {
   const api=recipe==="adonis";
   const dir=api?join(cwd,"build"):cwd;
@@ -72,15 +84,28 @@ function start(recipe,cwd,env,invoke,passed) {
     passed.push("migration");
   } else if (!existsSync(join(dir,"dist/index.html")) || !readFileSync(join(dir,"dist/index.html")).length ||
       !existsSync(join(dir,"node_modules/.bin/serve"))) fail("http","missing");
-  const child=spawn(api?"node":"npx",api?["bin/server.js"]:["--offline","serve","dist","-s","-l",env.PORT],
-    {cwd:dir,env,stdio:"ignore",detached:true});
-  child.on("error",()=>{});
-  try {
-    const response=spawnSync("node",["-e","("+probe.toString()+")()",recipe],{cwd:dir,env,encoding:"utf8",timeout:35000});
-    const code=Number(response.stdout);
-    if (!child.pid || response.status!==0 || !Number.isInteger(code) || code<200 || code>=500) fail("http","response");
-    passed.push("http");
-    return code;
-  } finally { if (child.pid) try {process.kill(-child.pid,"SIGKILL");} catch { /* Already stopped. */ } }
+  function respond() {
+    const child=spawn(api?"node":"npx",api?["bin/server.js"]:["--offline","serve","dist","-s","-l",env.PORT],
+      {cwd:dir,env,stdio:"ignore",detached:true});
+    child.on("error",()=>{});
+    try {
+      const response=spawnSync("node",["-e","("+probe.toString()+")()",recipe],{cwd:dir,env,encoding:"utf8",timeout:35000});
+      const code=Number(response.stdout);
+      if (!child.pid || response.status!==0 || !Number.isInteger(code) || code<200 || code>=500) fail("http","response");
+      return code;
+    } finally { if (child.pid) try {process.kill(-child.pid,"SIGKILL");} catch { /* Already stopped. */ } }
+  }
+  const first=respond();
+  passed.push("http");
+  if (api) {
+    const fingerprint=()=>invoke("restart","node",["-e","("+ledger.toString()+")().catch(()=>process.exit(1))"],dir).trim();
+    const before=fingerprint();
+    invoke("restart","node",["ace","migration:run","--force"],dir);
+    const second=respond();
+    if (first!==second) fail("restart","response");
+    if (!/^[a-f0-9]{64}$/.test(before) || before!==fingerprint()) fail("restart","ledger");
+    passed.push("restart");
+  }
+  return first;
 }
 module.exports={configure,start,selectDatabase,testReason};
