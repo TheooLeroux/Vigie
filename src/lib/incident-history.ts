@@ -5,11 +5,12 @@ import { readActivity } from "./db";
 import { isPostgres } from "./storage";
 import type { Activity, Workspace } from "./types";
 import { updateStorage } from "./updates/storage";
+import { unavailableNpmPackage } from "./updates/assessment-schedule";
 
 export type Evidence = {
   projectId: string; createdAt: string; updatedAt: string; purpose?: string; stage: string;
   message?: string; targets: string[]; sources?: Record<string, string>; replacement?: boolean;
-  results: { id: string; stage: string; reason?: string; assessed?: boolean; restricted?: boolean; limited: boolean; blocked: boolean; preliminary: boolean; published: boolean; checkpoint?: "vercel" | "tailscale" }[];
+  results: { id: string; stage: string; reason?: string; assessed?: boolean; restricted?: boolean; limited: boolean; blocked: boolean; preliminary: boolean; published: boolean; checkpoint?: "vercel" | "tailscale"; npmFailure?: string; catalogChanges?: string[] }[];
 };
 export type AssessmentCounts = Record<"complete" | "limited" | "blocked" | "empty" | "failed", number>;
 
@@ -22,6 +23,8 @@ function receipt(postgres: boolean) {
   const active = "coalesce(" + field("previousDeploymentId") + ",'') <> ''";
   return `'published',coalesce(${field("deploymentId")},'') <> '' OR
       ${message} = 'Versions WordPress publiées et vérifiées.',
+    'npmFailure',CASE WHEN ${stage}='failed' AND ${message} LIKE 'Catalogue npm de % temporairement indisponible (HTTP %).' THEN ${message} END,
+    'catalogChanges',${postgres ? "r->'catalogSelection'->'changes'" : "json_extract(r.value,'$.catalogSelection.changes')"},
     'checkpoint',CASE
       WHEN ${stage}='failed' AND ${message} IN ('La récolte ne décrit plus la production Vercel active.',
         'La production Vercel a changé depuis le début du bilan.',
@@ -151,9 +154,21 @@ function guidance(item: Activity) {
 function recoveredRead(failed: Evidence, history: Evidence[]) {
   const failures = failed.results.filter(r => r.stage !== "completed");
   const [failure] = failures;
-  if (failures.length !== 1 || !failure.checkpoint || !failure.id ||
+  if (failures.length !== 1 || !failure.id ||
       failed.targets.length !== failed.results.length || new Set(failed.targets).size !== failed.targets.length ||
       !failed.targets.every(id => failed.results.some(r => r.id === id))) return;
+  const name = failure.npmFailure && unavailableNpmPackage(failure.npmFailure);
+  if (name && failed.sources?.[failure.id]) {
+    // A catalog can be reachable even when strict installation is blocked.
+    // Only a version selected for this exact package proves this read.
+    const next = history.find(run => run.purpose === "assessment" && run.stage === "completed" &&
+      run.createdAt > failed.updatedAt && run.sources?.[failure.id] === failed.sources?.[failure.id] &&
+      run.targets.filter(id => id === failure.id).length === 1 && run.results.filter(r => r.id === failure.id).length === 1 &&
+      run.results.some(r => r.id === failure.id && r.stage === "completed" && Array.isArray(r.catalogChanges) &&
+        r.catalogChanges.some(change => typeof change === "string" && change.startsWith(name + " · ") && change.includes(" → "))));
+    if (next) return { at: next.updatedAt, checkpoint: "npm" as const };
+  }
+  if (!failure.checkpoint) return;
   const next = history.find(run => run.purpose === "assessment" && run.createdAt > failed.updatedAt &&
     run.targets.includes(failure.id) && run.results.filter(r => r.id === failure.id).length === 1 &&
     run.results.some(r => r.id === failure.id && r.stage === "completed" && !r.blocked && r.checkpoint === failure.checkpoint));
@@ -243,7 +258,7 @@ export function incidentReport(rows: IncidentRow[], runs: Evidence[], now: numbe
     const [origin, advice] = guidance(item);
     const delayed = monitoring && !recoveredAt && now - Date.parse(item.createdAt) >= 60 * 60_000;
     const state = recoveredAt ? "recovered" : monitoring || failed || item.targetId || row.legacyTarget ? "open" : "unverified";
-    const followUp = state === "open" && !monitoring ? latestAssessment(history, failed || undefined,
+    const followUp = (state === "open" || read?.checkpoint === "npm") && !monitoring ? latestAssessment(history, failed || undefined,
       item.targetId || row.legacyTarget, item.createdAt, now, controls) : undefined;
     groups.set(key, { ...item, incident: { origin, area: investigationArea(origin), followUp, advice, state, recoveredWithWarnings: (assessment && retry && !read && retry.results.some(result => result.limited)) || undefined, firstAt: item.createdAt, count: 1, recoveredAt, verifiedPublication: row.publicationAt ? true : undefined, recoveredRead: read?.checkpoint, delayed } });
   }

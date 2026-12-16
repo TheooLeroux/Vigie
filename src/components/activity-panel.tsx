@@ -99,7 +99,7 @@ function IncidentDetails({ item }: { item: Activity }) {
       ? <p>Reprise le {formatDate(info.recoveredAt)} · {duration} après le dernier échec.
         {info.recoveredWithWarnings && " Le bilan a abouti avec des réserves. Aucune installation confirmée."}
         {info.verifiedPublication && " Publication Vercel vérifiée sur le même service."}
-        {info.recoveredRead && ` ${info.recoveredRead === "vercel" ? "Inventaire Vercel vérifié" : "Catalogue Tailscale consulté"}. Ce contrôle ne confirme aucune installation.`}</p>
+        {info.recoveredRead && ` ${({vercel: "Inventaire Vercel vérifié", tailscale: "Catalogue Tailscale consulté", npm: "Catalogue npm consulté pour le paquet concerné"})[info.recoveredRead]}. Ce contrôle ne confirme aucune installation.`}</p>
       : !info.followUp || info.followUp.status === "unknown" ? <p>{info.advice}</p>
       : <details><summary>Conseil lié à l’échec initial</summary><p>{info.advice}</p></details>}
   </div>;

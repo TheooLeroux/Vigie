@@ -240,7 +240,7 @@ export type Activity = {
     recoveredAt?: string;
     recoveredWithWarnings?: boolean;
     verifiedPublication?: boolean;
-    recoveredRead?: "vercel" | "tailscale";
+    recoveredRead?: "vercel" | "tailscale" | "npm";
     delayed: boolean;
     advice: string;
   };

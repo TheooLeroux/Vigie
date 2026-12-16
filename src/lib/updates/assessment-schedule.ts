@@ -7,6 +7,10 @@ export const renewalAge = assessmentInterval - 3 * hour;
 const retryDelays = [30 * 60_000, 3 * hour];
 export const interruptedAssessment = "Bilan préalable interrompu : aucun résultat actuel confirmé, aucune installation effectuée.";
 
+export function unavailableNpmPackage(message: string) {
+  return /^Catalogue npm de ((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+) temporairement indisponible \(HTTP (?:408|429|500|502|503|504)\)\.$/i.exec(message)?.[1];
+}
+
 function temporaryDelay(run: UpdateRun) {
   if (run.stage !== "failed" || run.assessmentOrigin === "maintenance" ||
       run.results.some(r => r.commit || r.deploymentId || r.backup || r.stage === "attention")) return;
@@ -20,7 +24,7 @@ function temporaryDelay(run: UpdateRun) {
     if (seconds !== undefined && Number.isFinite(seconds) && seconds >= 0) delay = Math.max(delay, seconds * 1000);
     // Older reports have no structured retry field. Do not match generic
     // HTTP errors: a 500 on a candidate homepage is a functional failure.
-    else if (!/^Catalogue npm de (?:@[a-z0-9._-]+\/)?[a-z0-9._-]+ temporairement indisponible \(HTTP (?:408|429|500|502|503|504)\)\.$/i.test(result.message)) return;
+    else if (!unavailableNpmPackage(result.message)) return;
   }
   return delay;
 }
